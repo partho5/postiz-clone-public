@@ -98,7 +98,7 @@ const NOT_STARTED_TEXT = 'The captions could not be started.';
 export interface AiCaptionCreated {
   id: string;
   status: AiCaptionStatus;
-  // credits held for the whole minutes of speech (0 under a minute)
+  // credits held for the whole minutes of speech (a recording under a minute is 1)
   cost: number;
   minutes: number;
 }
@@ -558,7 +558,7 @@ export class AiCaptionsService {
     return this.costOf(orgId, 1);
   }
 
-  // What the captions of this many seconds of speech cost this workspace now; 0 under a minute.
+  // What the captions of this many seconds of speech cost this workspace now; a recording under a minute costs 1.
   costOfSeconds(orgId: string, seconds: number) {
     return this.costOf(orgId, captionMinutes(seconds));
   }
@@ -857,7 +857,7 @@ export class AiCaptionsService {
     }
   }
 
-  // Holds the credits of a caption's whole minutes (none under a minute). Safe to repeat: the key is the caption's.
+  // Holds the credits of a caption's whole minutes (at least 1, for any speech). Safe to repeat: the key is the caption's.
   private async holdCredits(caption: {
     id: string;
     organizationId: string;
@@ -1033,7 +1033,7 @@ export class AiCaptionsService {
     return next.status;
   }
 
-  // The credits the whole minutes cost this workspace; 0 under a minute.
+  // The credits the whole minutes cost this workspace (at least 1 minute for any speech).
   private async costOf(orgId: string, minutes: number) {
     return minutes > 0
       ? (
@@ -1255,7 +1255,7 @@ export class AiCaptionsService {
     } as T;
   }
 
-  // Commits (`ok`) or gives back the credits held for a caption. Under a minute nothing was held. The workspace id
+  // Commits (`ok`) or gives back the credits held for a caption. Nothing was held for audio with no length. The workspace id
   // always goes with the key.
   private async settle(
     caption: { id: string; organizationId: string; audioSeconds: number | null },

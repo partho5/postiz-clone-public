@@ -8,8 +8,8 @@ import {
 describe('credits.ai-charging: captionMinutes', () => {
   it.each([
     [0, 0],
-    [0.4, 0],
-    [59.9, 0],
+    [0.4, 1],
+    [59.9, 1],
     [60, 1],
     [119.9, 1],
     [120, 2],
@@ -21,8 +21,14 @@ describe('credits.ai-charging: captionMinutes', () => {
     expect(captionMinutes(seconds)).toBe(minutes);
   });
 
-  it('never rounds up: a second short of the next minute is still the lower one', () => {
-    for (let minute = 1; minute <= 60; minute++) {
+  it('charges any speech at least one minute, and nothing when there is none', () => {
+    expect(captionMinutes(0.001)).toBe(1);
+    expect(captionMinutes(1)).toBe(1);
+    expect(captionMinutes(0)).toBe(0);
+  });
+
+  it('never rounds up above a minute: a second short of the next minute is still the lower one', () => {
+    for (let minute = 2; minute <= 60; minute++) {
       expect(captionMinutes(minute * 60 - 1)).toBe(minute - 1);
       expect(captionMinutes(minute * 60)).toBe(minute);
     }

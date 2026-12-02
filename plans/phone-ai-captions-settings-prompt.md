@@ -34,6 +34,14 @@ bug to close on the phone side.
   charged (that is the subtitle feature, which is a separate thing from AI post writing).
 - Both on: unchanged. Post texts are written for the channels (auto: the auto-publish channels; manual: `integrationIds`).
 
+### Price (changed 2026-12-02)
+
+1 credit per whole minute of speech, rounded down, **minimum 1 credit for any speech**: a recording under a minute now costs
+1 credit (it used to be free). The `cost` and `minutes` in the create answer and in `POST /public/v1/publish/charge`
+(`aiCaptionsSeconds`) already show this, so any "free under a minute" text or logic in the app must go; show the server's
+`cost`. The credit is held at create, committed on `/use`, and given back on `FAILED`, `NO_SPEECH` or `/release`. The price
+is the same with `aiCaption: false` (the transcript is what is charged for).
+
 Responses are unchanged: `202 { id, status: "PENDING", cost, minutes }`, or `200 { status: "SKIPPED", reason: "CREDITS" }`
 when the credits do not cover the job.
 

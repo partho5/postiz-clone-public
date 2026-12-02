@@ -33,7 +33,7 @@ export interface AiChargeRequest {
   userId?: string;
   kind: AiKind;
   // images: how many; clip: source minutes (rounded up); captions: whole minutes of speech, which the caller
-  // works out with captionMinutes (rounded down); edit: seconds of the recording, charged per started 3 minutes
+  // works out with captionMinutes (rounded down, at least 1); edit: seconds of the recording, charged per started 3 minutes
   quantity?: number;
   // edit: the level, which names the action
   editLevel?: AiEditLevel;

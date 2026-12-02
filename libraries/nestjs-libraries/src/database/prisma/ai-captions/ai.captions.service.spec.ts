@@ -413,20 +413,27 @@ describe('ai.video-captions: AiCaptionsService', () => {
       });
     });
 
-    it('costs nothing under a minute: nothing is held and the job still starts', async () => {
+    it('charges 1 credit for a recording under a minute: it is held and the job starts', async () => {
       const h = build({ seconds: 59.9 });
 
       const created = await create(h);
 
-      expect(created).toMatchObject({ status: 'PENDING', cost: 0, minutes: 0 });
-      expect(h.charging.reserve).not.toHaveBeenCalled();
-      expect(h.charging.estimate).not.toHaveBeenCalled();
+      expect(created).toMatchObject({ status: 'PENDING', cost: PRICE, minutes: 1 });
+      expect(h.charging.reserve).toHaveBeenCalledTimes(1);
+      expect(h.charging.reserve).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'captions', quantity: 1 })
+      );
       expect(h.start).toHaveBeenCalledTimes(1);
 
-      // and nothing is committed when it finishes
+      // and the one minute is committed once the caption is used
       await runJob(h, 'cap-1');
       expect(h.repo.captions[0].status).toBe('READY');
-      expect(h.charging.finish).not.toHaveBeenCalled();
+      expect(await h.service.useCaption(ORG, 'cap-1')).toBe('COMMITTED');
+      expect(h.charging.finish).toHaveBeenCalledWith(
+        'ai:captions:cap-1',
+        { ok: true, actualUnits: 1 },
+        ORG
+      );
     });
 
     it('reads the minutes from the audio, not from the request', async () => {
@@ -1069,14 +1076,19 @@ describe('ai.video-captions: AiCaptionsService', () => {
       expect(h.repo.captions[0].creditState).toBe('HELD');
     });
 
-    it('settles nothing for a recording under a minute, and nothing for an unknown caption', async () => {
+    it('gives back the one credit of a recording under a minute, and settles nothing for an unknown caption', async () => {
       const h = build({ seconds: 30 });
       await create(h);
 
       await h.service.failCaption('cap-1');
       await h.service.failCaption('nope');
 
-      expect(h.charging.finish).not.toHaveBeenCalled();
+      expect(h.charging.finish).toHaveBeenCalledTimes(1);
+      expect(h.charging.finish).toHaveBeenCalledWith(
+        'ai:captions:cap-1',
+        { ok: false },
+        ORG
+      );
       expect(h.repo.captions[0].status).toBe('FAILED');
     });
 
@@ -1148,15 +1160,19 @@ describe('ai.video-captions: AiCaptionsService', () => {
       }
     });
 
-    it('calls no finish for a recording under a minute, which held nothing, and still deletes the audio', async () => {
+    it('gives back the one credit of a recording under a minute when the job is dead, and deletes the audio', async () => {
       const h = build({ seconds: 30 });
       await create(h);
       idle(h, 4);
 
       expect((await h.service.get(ORG, 'cap-1')).status).toBe('FAILED');
 
-      expect(h.charging.reserve).not.toHaveBeenCalled();
-      expect(h.charging.finish).not.toHaveBeenCalled();
+      expect(h.charging.reserve).toHaveBeenCalledTimes(1);
+      expect(h.charging.finish).toHaveBeenCalledWith(
+        'ai:captions:cap-1',
+        { ok: false },
+        ORG
+      );
       expect(mockDeleteObject).toHaveBeenCalledWith(AUDIO_KEY);
     });
 
@@ -1749,13 +1765,17 @@ describe('ai.video-captions: AiCaptionsService', () => {
       expect(h.repo.captions[0].creditState).toBe('HELD');
     });
 
-    it('uses a recording under a minute without touching the credits', async () => {
+    it('commits the one credit of a recording under a minute when it is used', async () => {
       const h = await held({ seconds: 30 });
 
       expect(await h.service.useCaption(ORG, 'cap-1')).toBe('COMMITTED');
 
-      expect(h.charging.finish).not.toHaveBeenCalled();
-      expect(h.charging.reserve).not.toHaveBeenCalled();
+      expect(h.charging.finish).toHaveBeenCalledTimes(1);
+      expect(h.charging.finish).toHaveBeenCalledWith(
+        'ai:captions:cap-1',
+        { ok: true, actualUnits: 1 },
+        ORG
+      );
     });
 
     it('gives the held minutes back once when the recording is thrown away', async () => {
