@@ -8,8 +8,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import pLimit from 'p-limit';
 import {
   CaptionMessage,
-  OpenaiService,
-} from '@gitroom/nestjs-libraries/openai/openai.service';
+  EDIT_LLM_PROVIDER_LABEL,
+  EditLlmOption,
+  captionEditLlms,
+} from '@gitroom/nestjs-libraries/ai-video-edit/edit.llm';
+import { EditLlmService } from '@gitroom/nestjs-libraries/ai-video-edit/edit.llm.service';
 import {
   PromptBookService,
   ResolvedPrompt,
@@ -89,12 +92,48 @@ export interface GeneratedCaption {
   model: string;
 }
 
-// What the model wrote, tidied.
+// What the model wrote, tidied, and the model that wrote it.
 interface Draft {
   title: string;
   text: string;
   hashtags: string[];
+  model: string;
 }
+
+// Why no caption could be written, in words for the creator (the caption job shows it as its error). The first
+// writer and the fallback each add what went wrong with them; nothing from a provider's own answer is passed on.
+export class CaptionWriteError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CaptionWriteError';
+  }
+}
+
+// A writer that answered but wrote nothing usable.
+class CaptionWriteEmpty extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CaptionWriteEmpty';
+  }
+}
+
+// One failed try as a short phrase: the status an API answered, or that it took too long.
+const failureOf = (err: unknown) => {
+  const status = (err as { status?: number })?.status;
+  if (status === 401 || status === 402 || status === 403) {
+    return `key or billing refused (${status})`;
+  }
+  if (status === 429) {
+    return 'busy, rate limited (429)';
+  }
+  if (typeof status === 'number' && status >= 500) {
+    return `error on its side (${status})`;
+  }
+  if (/timeout|abort/i.test((err as Error)?.name ?? '')) {
+    return 'took too long to answer';
+  }
+  return err instanceof CaptionWriteEmpty ? 'wrote no caption text' : 'failed';
+};
 
 // The text with escaped `& < >`, one `<p>` per line.
 export const captionToHtml = (text: string) =>
@@ -209,7 +248,7 @@ export class AiCaptionsGenerator {
   // Receives the Prompt Book the prompts are read from and the client that writes the text.
   constructor(
     private _promptBookService: PromptBookService,
-    private _openaiService: OpenaiService
+    private _editLlmService: EditLlmService
   ) {}
 
   // The captions for the targets, at most MAX_PARALLEL at a time, in the order of the targets. A target
@@ -304,28 +343,63 @@ export class AiCaptionsGenerator {
       promptKey: platform.key,
       promptVersion: platform.version,
       promptSource: platform.source,
-      model: frame.model,
+      model: draft.model,
     };
   }
 
-  // Asks the model for the draft the messages lead to; fails when it writes no text.
+  // Asks the model the Prompt Book names for the draft the messages lead to, and Claude Haiku 5.5 when that one has no
+  // key, fails or writes no text (`captionEditLlms`). Fails with a `CaptionWriteError` that says why when none could.
   private async draft(
     frame: ResolvedPrompt,
     messages: CaptionMessage[]
   ): Promise<Draft> {
-    const written = await this._openaiService.writeCaption(
-      frame.model,
-      frame.settings.reasoningEffort,
+    const options = captionEditLlms(frame.model);
+    if (!options.length) {
+      throw new CaptionWriteError(
+        'The captions could not be written: no AI writer is set up on this server. Nothing was charged.'
+      );
+    }
+    const failures: string[] = [];
+    for (const [index, option] of options.entries()) {
+      try {
+        return await this.tryOption(
+          option,
+          // the fallback runs at its own effort, the first writer at the prompt's
+          index ? option.effort : frame.settings.reasoningEffort,
+          messages
+        );
+      } catch (err) {
+        this._logger.warn(
+          `Caption writer ${option.model} failed: ${(err as Error).message}`
+        );
+        failures.push(`${EDIT_LLM_PROVIDER_LABEL[option.provider]} ${failureOf(err)}`);
+      }
+    }
+    throw new CaptionWriteError(
+      `The captions could not be written: ${failures.join(', then ')}. Nothing was charged.`
+    );
+  }
+
+  // One try on one option: the draft it wrote; throws when it wrote no text.
+  private async tryOption(
+    option: EditLlmOption,
+    effort: ResolvedPrompt['settings']['reasoningEffort'],
+    messages: CaptionMessage[]
+  ): Promise<Draft> {
+    const written = await this._editLlmService.writeCaption(
+      option,
+      effort,
       messages
     );
     const text = (written?.text ?? '').replace(/\r\n?/g, '\n').trim();
     if (!text) {
-      throw new Error('The model wrote no caption text');
+      throw new CaptionWriteEmpty('The model wrote no caption text');
     }
     return {
       title: (written?.title ?? '').replace(/\s+/g, ' ').trim(),
       text,
       hashtags: cleanHashtags(written?.hashtags ?? []),
+      model: option.model,
     };
   }
 
@@ -339,7 +413,14 @@ export class AiCaptionsGenerator {
     try {
       return await this.draft(frame, [
         ...messages,
-        { role: 'assistant', content: JSON.stringify(draft) },
+        {
+          role: 'assistant',
+          content: JSON.stringify({
+            title: draft.title,
+            text: draft.text,
+            hashtags: draft.hashtags,
+          }),
+        },
         {
           role: 'user',
           content: `That text is too long. The text and its hashtags together must fit in ${room} characters. Write it again, shorter, in the same language, keeping the most important point. Return the same fields.`,

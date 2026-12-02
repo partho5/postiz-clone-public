@@ -55,7 +55,7 @@ Bootstrap ends by listing the `<-- FILL` keys still open in `deploy/.env`:
 | Mailgun | `MAILGUN_API_KEY`, `MAILGUN_DOMAIN` (verified sending domain), `MAILGUN_REGION` (`us`/`eu`), `EMAIL_FROM_ADDRESS` on that domain. Without it nobody can sign in. |
 | PayPal | `PAYPAL_MODE` (`live` or `sandbox`; picks `https://api-m.paypal.com` or `https://api-m.sandbox.paypal.com`, `PAYPAL_API_BASE` overrides it), `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID`, all from an app of that mode |
 | Cloudflare R2 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ACCESS_KEY`, `CLOUDFLARE_SECRET_ACCESS_KEY`, `CLOUDFLARE_BUCKETNAME`, `CLOUDFLARE_BUCKET_URL` |
-| optional | `OPENAI_API_KEY`, `META_MUSE_API_KEY` (AI captions and content plan: a Meta Model API key from https://dev.meta.ai; empty = only those features answer 503) and channel OAuth keys (names in the repo-root `.env.example`) |
+| optional | `OPENAI_API_KEY`, `META_MUSE_API_KEY` (AI captions, with `ANTHROPIC_API_KEY` as their fallback, and content plan: a Meta Model API key from https://dev.meta.ai; empty = only those features answer 503) and channel OAuth keys (names in the repo-root `.env.example`) |
 
 Write them into `deploy/.env` (never print them back), then run the same bootstrap command again: it does the first
 deploy through `deploy/scripts/remote-deploy.sh`, exactly as CI will later, and ends with `deploy: ok (<tier>)`. The

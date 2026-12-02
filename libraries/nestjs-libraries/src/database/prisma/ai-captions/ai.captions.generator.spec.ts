@@ -1,5 +1,5 @@
 // ai.video-captions (AC5): the generator that writes each platform's caption. Needs no network and no database:
-// the Prompt Book and the OpenAI client are stand-ins. Covers the character limits as validation counts them
+// the Prompt Book and the model client are stand-ins. Covers the character limits as validation counts them
 // (X weighs characters, Threads counts bytes), hashtags dropped first, the one shorten retry and the cut at a
 // word, the title rule of a settings class, the creator's own text and the room it leaves, HTML escaping, the
 // prompt built in one pass with a guard for a frame that lost a placeholder, and prompts resolved per workspace.
@@ -7,6 +7,7 @@ import {
   AiCaptionsGenerator,
   CaptionInput,
   CaptionTarget,
+  CaptionWriteError,
   captionToHtml,
 } from '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.generator';
 import { PROMPT_BOOK_DEFAULTS } from '@gitroom/nestjs-libraries/database/prisma/prompt-book/prompt.book.defaults';
@@ -14,8 +15,27 @@ import {
   PromptBookService,
   ResolvedPrompt,
 } from '@gitroom/nestjs-libraries/database/prisma/prompt-book/prompt.book.service';
-import { OpenaiService } from '@gitroom/nestjs-libraries/openai/openai.service';
+import { EditLlmService } from '@gitroom/nestjs-libraries/ai-video-edit/edit.llm.service';
 import { postTextLength } from '@gitroom/nestjs-libraries/integrations/post.text.limits';
+
+// The writers' keys: the model of a prompt runs when its provider has one, and Claude is the fallback.
+const savedKeys = {
+  openai: process.env.OPENAI_API_KEY,
+  anthropic: process.env.ANTHROPIC_API_KEY,
+  meta: process.env.META_MUSE_API_KEY,
+};
+const restoreKey = (name: string, value: string | undefined) =>
+  value === undefined ? delete process.env[name] : (process.env[name] = value);
+beforeEach(() => {
+  process.env.OPENAI_API_KEY = 'sk-test';
+  process.env.ANTHROPIC_API_KEY = 'sk-ant-test';
+  process.env.META_MUSE_API_KEY = 'muse-test';
+});
+afterAll(() => {
+  restoreKey('OPENAI_API_KEY', savedKeys.openai);
+  restoreKey('ANTHROPIC_API_KEY', savedKeys.anthropic);
+  restoreKey('META_MUSE_API_KEY', savedKeys.meta);
+});
 
 // The text of a prompt that is in the defaults file.
 const defaultBody = (key: string) =>
@@ -73,7 +93,7 @@ const build = (
   );
   const generator = new AiCaptionsGenerator(
     { resolve } as unknown as PromptBookService,
-    { writeCaption } as unknown as OpenaiService
+    { writeCaption } as unknown as EditLlmService
   );
   return { generator, writeCaption, resolve };
 };
@@ -144,7 +164,8 @@ describe('ai.video-captions: the generator', () => {
           .mockRejectedValueOnce(new Error('down'))
       );
       const [out] = await generator.generate('org-1', input([X]));
-      expect(writeCaption).toHaveBeenCalledTimes(2);
+      // the shorter text is asked of the writer and then of the fallback, which answers nothing either
+      expect(writeCaption).toHaveBeenCalledTimes(3);
       expect(out.text).toMatch(/^(lorem )*lorem$/);
       expect(postTextLength('x', out.html)).toBeLessThanOrEqual(280);
     });
@@ -393,9 +414,85 @@ describe('ai.video-captions: the generator', () => {
     it("calls the model with the frame's model and reasoning effort, and records the model", async () => {
       const { generator, writeCaption } = build(written('Caption'));
       const [out] = await generator.generate('org-1', input([X]));
-      expect(writeCaption.mock.calls[0][0]).toBe('frame-model');
+      expect(writeCaption.mock.calls[0][0]).toMatchObject({ model: 'frame-model' });
       expect(writeCaption.mock.calls[0][1]).toBe('low');
       expect(out.model).toBe('frame-model');
+    });
+  });
+
+  describe('writer and fallback', () => {
+    const failing = (status?: number, name = 'Error') => {
+      const err = Object.assign(new Error('provider said no'), { status, name });
+      return Promise.reject(err);
+    };
+
+    it('writes on Meta Muse when the prompt names a muse model', async () => {
+      const { generator, writeCaption, resolve } = build(written('Caption'));
+      resolve.mockImplementation(async (_org: string, key: string) => ({
+        key,
+        body: defaultBody(key.startsWith('captions.frame.') ? key : 'captions.video.default'),
+        version: 1,
+        source: 'default' as const,
+        model: 'muse-spark-1.3-contributor',
+        settings: { reasoningEffort: 'minimal' as const },
+      }));
+      const [out] = await generator.generate('org-1', input([X]));
+      expect(writeCaption.mock.calls[0][0]).toMatchObject({ provider: 'meta' });
+      expect(writeCaption.mock.calls[0][1]).toBe('minimal');
+      expect(out.model).toBe('muse-spark-1.3-contributor');
+    });
+
+    it('falls back to Claude Haiku 5.5 at high effort when the first writer fails, and records it', async () => {
+      const { generator, writeCaption } = build(
+        jest
+          .fn()
+          .mockImplementationOnce(() => failing(429))
+          .mockResolvedValueOnce(written('Saved by the fallback'))
+      );
+      const [out] = await generator.generate('org-1', input([X]));
+      expect(writeCaption).toHaveBeenCalledTimes(2);
+      expect(writeCaption.mock.calls[1][0]).toMatchObject({
+        model: 'claude-haiku-5-5',
+        provider: 'anthropic',
+      });
+      expect(writeCaption.mock.calls[1][1]).toBe('high');
+      expect(out.text).toBe('Saved by the fallback');
+      expect(out.model).toBe('claude-haiku-5-5');
+    });
+
+    it('falls back when the first writer has no key', async () => {
+      delete process.env.OPENAI_API_KEY;
+      const { generator, writeCaption } = build(written('From Claude'));
+      await generator.generate('org-1', input([X]));
+      expect(writeCaption).toHaveBeenCalledTimes(1);
+      expect(writeCaption.mock.calls[0][0]).toMatchObject({ provider: 'anthropic' });
+    });
+
+    it('says why in words for the creator when both writers fail', async () => {
+      const { generator } = build(
+        jest
+          .fn()
+          .mockImplementationOnce(() => failing(401))
+          .mockImplementationOnce(() => failing(undefined, 'APIConnectionTimeoutError'))
+      );
+      const err = await generator
+        .generate('org-1', input([X]))
+        .catch((e: Error) => e);
+      expect(err).toBeInstanceOf(CaptionWriteError);
+      expect((err as Error).message).toBe(
+        'The captions could not be written: OpenAI key or billing refused (401), then Claude took too long to answer. Nothing was charged.'
+      );
+      expect((err as Error).message).not.toContain('provider said no');
+    });
+
+    it('says no writer is set up when no key is set', async () => {
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.ANTHROPIC_API_KEY;
+      const { generator, writeCaption } = build(written('x'));
+      await expect(generator.generate('org-1', input([X]))).rejects.toThrow(
+        'no AI writer is set up'
+      );
+      expect(writeCaption).not.toHaveBeenCalled();
     });
   });
 

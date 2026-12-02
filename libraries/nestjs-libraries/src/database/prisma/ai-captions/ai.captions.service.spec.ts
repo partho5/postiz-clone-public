@@ -24,7 +24,10 @@ jest.mock(
 );
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.generator',
-  () => ({ AiCaptionsGenerator: class {} })
+  () => ({
+    AiCaptionsGenerator: class {},
+    CaptionWriteError: class CaptionWriteError extends Error {},
+  })
 );
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service',
@@ -346,19 +349,26 @@ const failure = async (call: Promise<unknown>) => {
 const codeOf = (err?: HttpException) => (err?.getResponse() as any)?.code;
 
 describe('ai.video-captions: AiCaptionsService', () => {
-  const savedOpenAiKey = process.env.OPENAI_API_KEY;
+  const savedKeys = {
+    META_MUSE_API_KEY: process.env.META_MUSE_API_KEY,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+  };
 
   beforeEach(() => {
-    process.env.OPENAI_API_KEY = 'sk-test';
+    process.env.META_MUSE_API_KEY = 'muse-test';
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-test';
     mockDeleteObject.mockReset();
     mockDeleteObject.mockResolvedValue(undefined);
   });
 
   afterAll(() => {
-    if (savedOpenAiKey === undefined) {
-      delete process.env.OPENAI_API_KEY;
-    } else {
-      process.env.OPENAI_API_KEY = savedOpenAiKey;
+    for (const [name, value] of Object.entries(savedKeys)) {
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
     }
   });
 
@@ -596,7 +606,7 @@ describe('ai.video-captions: AiCaptionsService', () => {
       expect(h.repo.captions).toHaveLength(0);
     });
 
-    it('answers 503 when the transcriber or OpenAI has no key', async () => {
+    it('answers 503 when the transcriber or every writer has no key', async () => {
       const noMuse = build();
       noMuse.transcription.isConfigured.mockReturnValue(false);
       const err = await failure(create(noMuse));
@@ -605,12 +615,16 @@ describe('ai.video-captions: AiCaptionsService', () => {
       expect(codeOf(err)).toBe('AI_CAPTIONS_NOT_CONFIGURED');
       expect(noMuse.charging.reserve).not.toHaveBeenCalled();
 
+      delete process.env.META_MUSE_API_KEY;
+      // Claude alone is enough: it is the fallback
+      expect((await create(build())).status).toBe('PENDING');
+      delete process.env.ANTHROPIC_API_KEY;
       delete process.env.OPENAI_API_KEY;
-      const noOpenAi = build();
-      expect(codeOf(await failure(create(noOpenAi)))).toBe(
+      const noWriter = build();
+      expect(codeOf(await failure(create(noWriter)))).toBe(
         'AI_CAPTIONS_NOT_CONFIGURED'
       );
-      expect(noOpenAi.charging.reserve).not.toHaveBeenCalled();
+      expect(noWriter.charging.reserve).not.toHaveBeenCalled();
     });
 
     it('refuses an audio the transcriber cannot take with 400 and no provider text', async () => {
@@ -869,6 +883,41 @@ describe('ai.video-captions: AiCaptionsService', () => {
         ORG
       );
       expect(mockDeleteObject).toHaveBeenCalledWith(AUDIO_KEY);
+    });
+
+    it('stops the job at once with the reason when no writer could write the texts', async () => {
+      const { CaptionWriteError } = jest.requireMock(
+        '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.generator'
+      );
+      const h = build();
+      await create(h);
+      await h.service.transcribeCaption('cap-1');
+      const reason =
+        'The captions could not be written: Meta Muse busy, rate limited (429), then Claude took too long to answer. Nothing was charged.';
+      h.generator.generate.mockRejectedValueOnce(new CaptionWriteError(reason));
+
+      const err: any = await h.service.generateCaption('cap-1').catch((e) => e);
+
+      // a stop is not retried, and its message is what the creator reads
+      expect(err.type).toBe('ai_captions_stop');
+      expect(err.nonRetryable).toBe(true);
+      expect(err.message).toBe(reason);
+
+      await h.service.failCaption('cap-1', err.message);
+      expect(h.repo.captions[0].status).toBe('FAILED');
+      expect(h.repo.captions[0].error).toBe(reason);
+    });
+
+    it('lets any other failure through, so the activity is retried', async () => {
+      const h = build();
+      await create(h);
+      await h.service.transcribeCaption('cap-1');
+      h.generator.generate.mockRejectedValueOnce(new Error('database down'));
+
+      const err: any = await h.service.generateCaption('cap-1').catch((e) => e);
+
+      expect(err.type).toBeUndefined();
+      expect(err.message).toBe('database down');
     });
 
     it('counts the words of a language written without spaces', async () => {
@@ -1371,7 +1420,8 @@ describe('ai.video-captions: AiCaptionsService', () => {
       const h = build();
       await create(h);
       h.transcription.transcribe.mockResolvedValueOnce({
-        text: 'hello world',
+        // three spoken words at least, or the job ends as NO_SPEECH
+        text: 'hello world friends',
         language: 'eng',
         segments: [
           {
@@ -1503,6 +1553,7 @@ describe('ai.video-captions: AiCaptionsService', () => {
         createdAt: new Date('2026-10-21T10:00:00Z'),
         transcript: SPEECH,
         segments: [{ startMs: 0, endMs: 5000, text: SPEECH }],
+        words: [],
         outputs: [
           {
             integrationId: 'int-yt',
@@ -1576,6 +1627,7 @@ describe('ai.video-captions: AiCaptionsService', () => {
         createdAt: new Date('2026-10-21T10:00:00Z'),
         transcript: SPEECH,
         segments: [{ startMs: 0, endMs: 5000, text: SPEECH }],
+        words: [],
         outputs: [],
       });
 

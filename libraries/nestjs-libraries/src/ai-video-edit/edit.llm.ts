@@ -59,6 +59,13 @@ export const EDIT_LLM_KEY_ENV: Record<EditLlmProvider, string> = {
   meta: 'META_MUSE_API_KEY',
 };
 
+// How each provider is named in words for a customer.
+export const EDIT_LLM_PROVIDER_LABEL: Record<EditLlmProvider, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Claude',
+  meta: 'Meta Muse',
+};
+
 // The option of a model name. A name that is not listed runs on the provider its name belongs to, at that provider's
 // default effort: `muse-` names Meta, `claude-` names Anthropic, every other name OpenAI (as before the options existed).
 export const resolveEditLlm = (model: string): EditLlmOption => {
@@ -106,6 +113,19 @@ export const directorEditLlm = () =>
   process.env.AI_EDIT_DIRECTOR_MODEL
     ? resolveEditLlm(process.env.AI_EDIT_DIRECTOR_MODEL)
     : decisionEditLlm();
+
+// The model that writes a caption when the first one cannot: Claude Haiku 5.5 at high effort, whatever the Prompt Book names.
+export const CAPTION_FALLBACK_MODEL = EDIT_FALLBACK_MODEL;
+
+// The options a caption is tried on, in order: the Prompt Book's model, then the fallback (left out when it is the same
+// model). Options whose provider has no key are left out too; none left = the captions are not configured.
+export const captionEditLlms = (model: string) => {
+  const first = resolveEditLlm(model);
+  const fallback = resolveEditLlm(CAPTION_FALLBACK_MODEL);
+  return [first, ...(first.model === fallback.model ? [] : [fallback])].filter(
+    editLlmConfigured
+  );
+};
 
 // The answer of the writer: a text and an optional icon search query per slot id.
 export const EditTextsSchema = z.object({
@@ -185,6 +205,27 @@ export type EditIconPicks = z.infer<typeof IconPicksSchema>;
 // What the director decided for an AI edit.
 export type EditDirection = z.infer<typeof EditDirectionSchema>;
 
+// The answer of the caption writer (ai.video-captions). No nullable field, so Meta's strict structured output takes it
+// as it is: an empty title stands for "none".
+export const CaptionSchema = z.object({
+  title: z
+    .string()
+    .describe('Title of the post, an empty string when there is none'),
+  text: z.string().describe('The caption itself, without hashtags'),
+  hashtags: z
+    .array(z.string())
+    .describe('Hashtags without the # sign, no spaces, no repeats'),
+});
+
+// One message of the conversation that writes a caption.
+export type CaptionMessage = { role: 'user' | 'assistant'; content: string };
+
+// What the model wrote for a caption; `hashtags` come without the # sign.
+export type CaptionDraft = z.infer<typeof CaptionSchema>;
+
+// The effort a Prompt Book prompt names; `minimal` is for the models that have it (the others take it as `low`).
+export type CaptionEffort = 'minimal' | EditLlmEffort;
+
 // The contract of a provider for the decision calls. Each answer is the schema's shape, or null when the model refused,
 // stopped early or answered nothing usable. `usage`, when given, gets what the call used, also when it fails.
 export interface EditLlmClient {
@@ -206,4 +247,10 @@ export interface EditLlmClient {
     messages: EditLlmMessage[],
     usage?: LlmUsage[]
   ): Promise<EditDirection | null>;
+  // The caption of a post, or null when the model refused or answered nothing usable.
+  writeCaption(
+    model: string,
+    effort: CaptionEffort,
+    messages: CaptionMessage[]
+  ): Promise<CaptionDraft | null>;
 }

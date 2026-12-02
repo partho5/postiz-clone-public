@@ -3,6 +3,9 @@ import { AnthropicService } from '@gitroom/nestjs-libraries/anthropic/anthropic.
 import { MuseChatService } from '@gitroom/nestjs-libraries/muse/muse.chat.service';
 import { OpenaiService } from '@gitroom/nestjs-libraries/openai/openai.service';
 import {
+  CaptionDraft,
+  CaptionEffort,
+  CaptionMessage,
   EditDirection,
   EditIconPicks,
   EditLlmClient,
@@ -76,6 +79,19 @@ export class EditLlmService {
       option.effort,
       messages,
       usage
+    );
+  }
+
+  // The caption of a post (ai.video-captions): the draft, or null when the model refused or answered nothing usable.
+  writeCaption(
+    option: EditLlmOption,
+    effort: CaptionEffort,
+    messages: CaptionMessage[]
+  ): Promise<CaptionDraft | null> {
+    return this._clients[option.provider].writeCaption(
+      option.model,
+      effort,
+      messages
     );
   }
 }

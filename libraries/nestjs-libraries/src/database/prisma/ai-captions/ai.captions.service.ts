@@ -11,13 +11,16 @@ import { Prisma, State } from '@prisma/client';
 import { ApplicationFailure, TypedSearchAttributes } from '@temporalio/common';
 import dayjs from 'dayjs';
 import { TemporalService } from 'nestjs-temporal-core';
+import { EDIT_LLM_KEY_ENV } from '@gitroom/nestjs-libraries/ai-video-edit/edit.llm';
 import {
+  AiCaptionChanges,
   AiCaptionsRepository,
   NewAiCaptionOutput,
 } from '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.repository';
 import {
   AiCaptionsGenerator,
   CaptionKind,
+  CaptionWriteError,
   CaptionTarget,
   captionToHtml,
   cutAtWord,
@@ -330,6 +333,10 @@ export class AiCaptionsService {
     }
 
     const channels = await this.liveChannels(orgId, integrationIds);
+    // the writer is needed only for the texts of channels; a transcript alone needs the transcriber
+    if (channels.length) {
+      this.requireWriter();
+    }
     const client = this._temporalService.client.getRawClient();
     if (!client) {
       throw new HttpException('AI captions are not available', 503);
@@ -735,20 +742,38 @@ export class AiCaptionsService {
       { status: 'GENERATING' }
     );
     const { channels, targets } = await this.plan(caption);
-    const written = await this._aiCaptionsGenerator.generate(
-      caption.organizationId,
-      {
-        transcript,
-        language: caption.language ?? undefined,
-        userText: caption.userText?.trim() || undefined,
-        targets,
-      }
-    );
+    const written = await this.writeTexts(caption, transcript, targets);
     await this._aiCaptionsRepository.replaceOutputs(
       caption.id,
       written.flatMap((output) => this.outputRows(output, channels))
     );
     return { noSpeech: false };
+  }
+
+  // The texts of the targets. When no writer could write them the reason (already in words for the customer) stops the
+  // job at once, the credits go back and the phone reads the reason; retrying would only wait for the same answer.
+  private async writeTexts(
+    caption: {
+      organizationId: string;
+      language: string | null;
+      userText: string | null;
+    },
+    transcript: string,
+    targets: CaptionTarget[]
+  ) {
+    try {
+      return await this._aiCaptionsGenerator.generate(caption.organizationId, {
+        transcript,
+        language: caption.language ?? undefined,
+        userText: caption.userText?.trim() || undefined,
+        targets,
+      });
+    } catch (err) {
+      if (err instanceof CaptionWriteError) {
+        throw new AiCaptionsStop(err.message);
+      }
+      throw err;
+    }
   }
 
   // The third activity: marks the job READY. The credits stay held (HELD) until the phone uses the caption or throws
@@ -852,11 +877,19 @@ export class AiCaptionsService {
     }
   }
 
-  // 503 AI_CAPTIONS_NOT_CONFIGURED when the transcriber's key or OpenAI's is missing.
+  // 503 AI_CAPTIONS_NOT_CONFIGURED when the transcriber's key is missing.
   private requireConfigured() {
+    if (!this._transcription.isConfigured()) {
+      throw new AiCaptionsNotConfigured();
+    }
+  }
+
+  // 503 AI_CAPTIONS_NOT_CONFIGURED when no model provider has a key. Which model a prompt runs on is the Prompt Book's
+  // (the owner may change it per prompt), so only a server with no key at all is refused here; one whose keys do not
+  // fit the prompt's model fails the job at once with the reason (`writeTexts`).
+  private requireWriter() {
     if (
-      !this._transcription.isConfigured() ||
-      !process.env.OPENAI_API_KEY?.trim()
+      !Object.values(EDIT_LLM_KEY_ENV).some((name) => process.env[name]?.trim())
     ) {
       throw new AiCaptionsNotConfigured();
     }
@@ -971,9 +1004,10 @@ export class AiCaptionsService {
       return caption?.status;
     }
     const written = (await this._aiCaptionsRepository.countOutputs(id)) > 0;
-    const next = written
-      ? { status: 'READY', error: null, creditState: 'HELD' }
-      : { status: 'FAILED', error: FAILED_TEXT };
+    const next: Pick<AiCaptionChanges, 'status' | 'error' | 'creditState'> =
+      written
+        ? { status: 'READY', error: null, creditState: 'HELD' }
+        : { status: 'FAILED', error: FAILED_TEXT };
     const taken = await this._aiCaptionsRepository.closeStale(
       caption.organizationId,
       id,

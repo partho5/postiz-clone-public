@@ -851,6 +851,14 @@ export class PublicIntegrationsController {
     userId: string | undefined,
     body: AiCaptionCreateDto
   ) {
+    // The phone's own settings: with AI caption off, or auto-publish off for an automatic publish, no text is written
+    // and nothing is kept for a publish, so the job costs the transcript alone.
+    if (
+      body.aiCaption === false ||
+      (body.mode === 'auto' && body.autoPublish === false)
+    ) {
+      return [];
+    }
     if (body.mode === 'manual') {
       return body.integrationIds || [];
     }

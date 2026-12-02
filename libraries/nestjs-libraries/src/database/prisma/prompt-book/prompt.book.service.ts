@@ -7,6 +7,7 @@ import { Prisma } from '@prisma/client';
 import { PromptBookRepository } from '@gitroom/nestjs-libraries/database/prisma/prompt-book/prompt.book.repository';
 import {
   PROMPT_BOOK_DEFAULTS,
+  LEGACY_PROMPT_BOOK_MODEL,
   PROMPT_BOOK_MODEL,
   PROMPT_BOOK_SETTINGS,
   PromptDefaultEntry,
@@ -129,12 +130,48 @@ export class PromptBookService implements OnModuleInit {
   // Receives the repository that stores the prompts.
   constructor(private _promptBookRepository: PromptBookRepository) {}
 
-  // Adds the defaults file's new keys at start-up and logs which, if any.
+  // Adds the defaults file's new keys at start-up and logs which, if any; then moves the prompts that are still on the
+  // starting model of before Muse.
   async onModuleInit() {
     const created = await this.seed();
     if (created.length) {
       this._logger.log(`Prompt Book seeded: ${created.join(', ')}`);
     }
+    const moved = await this.moveLegacyModel();
+    if (moved.length) {
+      this._logger.log(
+        `Prompt Book moved to ${PROMPT_BOOK_MODEL}: ${moved.join(', ')}`
+      );
+    }
+  }
+
+  // Saves a new version of every default whose newest version still runs on LEGACY_PROMPT_BOOK_MODEL, same text and
+  // settings, on PROMPT_BOOK_MODEL; a prompt the owner already moved to another model is never touched. Once moved,
+  // the next start finds nothing to do. Returns the keys moved.
+  async moveLegacyModel(): Promise<string[]> {
+    const latest = await this._promptBookRepository.latestDefaults(
+      PROMPT_BOOK_DEFAULTS.map((entry) => entry.key)
+    );
+    const moved: string[] = [];
+    for (const row of latest) {
+      if (row.model !== LEGACY_PROMPT_BOOK_MODEL) {
+        continue;
+      }
+      // null: another process moved it first
+      const created = await this._promptBookRepository.createDefault({
+        key: row.key,
+        version: row.version + 1,
+        body: row.body,
+        model: PROMPT_BOOK_MODEL,
+        settings: settingsOf(row.settings),
+        note: `Model moved from ${LEGACY_PROMPT_BOOK_MODEL}`,
+        createdById: null,
+      });
+      if (created) {
+        moved.push(row.key);
+      }
+    }
+    return moved;
   }
 
   // Stores the first version of every key of the defaults file that has no default yet; a key that has

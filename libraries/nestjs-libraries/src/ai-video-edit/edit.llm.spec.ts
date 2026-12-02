@@ -2,9 +2,11 @@
 // the icon picker, the key each option needs and the system message helper. The environment is set per test and restored
 // after.
 import {
+  CAPTION_FALLBACK_MODEL,
   EDIT_DECISION_MODEL,
   EDIT_FALLBACK_MODEL,
   EditLlmMessage,
+  captionEditLlms,
   decisionEditLlm,
   directorEditLlm,
   editLlmConfigured,
@@ -216,6 +218,51 @@ describe('ai.video-editing: splitSystem', () => {
     expect(split.rest).toEqual([
       { role: 'user', content: 'alpha' },
       { role: 'assistant', content: 'beta' },
+    ]);
+  });
+});
+
+describe('ai.video-captions: the caption writers', () => {
+  const MODELS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'META_MUSE_API_KEY'];
+  const kept: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const key of MODELS) {
+      kept[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+  afterEach(() => {
+    for (const key of MODELS) {
+      if (kept[key] === undefined) delete process.env[key];
+      else process.env[key] = kept[key];
+    }
+  });
+
+  it('tries the prompt\'s model, then Claude Haiku 5.5 at high effort', () => {
+    process.env.META_MUSE_API_KEY = 'set';
+    process.env.ANTHROPIC_API_KEY = 'set';
+    expect(CAPTION_FALLBACK_MODEL).toBe('claude-haiku-5-5');
+    expect(captionEditLlms('muse-spark-1.3-contributor')).toEqual([MUSE, HAIKU]);
+  });
+
+  it('leaves out an option whose key is unset: Claude alone when Muse has none', () => {
+    process.env.ANTHROPIC_API_KEY = 'set';
+    expect(captionEditLlms('muse-spark-1.3-contributor')).toEqual([HAIKU]);
+  });
+
+  it('has no fallback to try when the prompt already names it, and none at all without a key', () => {
+    process.env.ANTHROPIC_API_KEY = 'set';
+    expect(captionEditLlms('claude-haiku-5-5')).toEqual([HAIKU]);
+    delete process.env.ANTHROPIC_API_KEY;
+    expect(captionEditLlms('muse-spark-1.3-contributor')).toEqual([]);
+  });
+
+  it('runs an OpenAI model name on OpenAI first, never as the fallback', () => {
+    process.env.OPENAI_API_KEY = 'set';
+    process.env.ANTHROPIC_API_KEY = 'set';
+    expect(captionEditLlms('gpt-5-nano').map((o) => o.provider)).toEqual([
+      'openai',
+      'anthropic',
     ]);
   });
 });

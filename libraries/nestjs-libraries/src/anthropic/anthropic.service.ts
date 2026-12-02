@@ -3,6 +3,10 @@ import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import type { z } from 'zod/v4';
 import {
+  CaptionDraft,
+  CaptionEffort,
+  CaptionMessage,
+  CaptionSchema,
   EditDirection,
   EditDirectionSchema,
   EditIconPicks,
@@ -31,6 +35,8 @@ const WRITER_TIMEOUT_MS = 240 * 1000;
 const PICKER_TIMEOUT_MS = 60 * 1000;
 // The director runs in directEdit, in an activity with the writer's 10 minutes: the writer's timeout.
 const DIRECTOR_TIMEOUT_MS = WRITER_TIMEOUT_MS;
+// A caption call is two tries as well; the caption activity has 10 minutes for a few platforms, a draft and a shorter retry each.
+const CAPTION_TIMEOUT_MS = 120 * 1000;
 
 // The answer of a call as the schema's shape: only a finished answer that is valid JSON of that shape is an answer. A
 // refusal, a cut-off answer, an empty one or text that is not the shape is null (the text is never logged).
@@ -101,6 +107,21 @@ export class AnthropicService implements EditLlmClient {
       EditDirectionSchema,
       DIRECTOR_TIMEOUT_MS,
       usage
+    );
+  }
+
+  // The caption of a post (ai.video-captions). Claude has no `minimal` effort: it is `low`.
+  writeCaption(
+    model: string,
+    effort: CaptionEffort,
+    messages: CaptionMessage[]
+  ): Promise<CaptionDraft | null> {
+    return this.complete(
+      model,
+      effort === 'minimal' ? 'low' : effort,
+      messages,
+      CaptionSchema,
+      CAPTION_TIMEOUT_MS
     );
   }
 

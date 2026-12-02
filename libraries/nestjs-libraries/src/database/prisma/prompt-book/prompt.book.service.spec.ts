@@ -13,6 +13,7 @@ import { PromptBookRepository } from '@gitroom/nestjs-libraries/database/prisma/
 import { PromptBookService } from '@gitroom/nestjs-libraries/database/prisma/prompt-book/prompt.book.service';
 import {
   PROMPT_BOOK_DEFAULTS,
+  LEGACY_PROMPT_BOOK_MODEL,
   PROMPT_BOOK_MODEL,
 } from '@gitroom/nestjs-libraries/database/prisma/prompt-book/prompt.book.defaults';
 import { AUTO_DEFAULTS } from '@gitroom/nestjs-libraries/integrations/auto.publish.defaults';
@@ -206,6 +207,40 @@ describeDb('ai.video-captions: PromptBookService (Postgres)', () => {
           await worker.promptDefault.count({ where: { key: 'captions.text.nostr' } })
         ).toBe(edited.version);
         await worker.promptDefault.deleteMany({ where: { key: 'captions.text.nostr' } });
+        await service().seed();
+      });
+
+      it('moves a prompt still on the model of before Muse to the starting model, and leaves any other model alone', async () => {
+        const { userId } = await newWorkspace();
+        await service().saveDefault(userId, {
+          key: 'captions.text.nostr',
+          body: 'Old model text',
+          model: LEGACY_PROMPT_BOOK_MODEL,
+        });
+        await service().saveDefault(userId, {
+          key: 'captions.text.mastodon',
+          body: 'Owner model text',
+          model: 'gpt-5-mini',
+        });
+
+        const moved = await service().moveLegacyModel();
+
+        expect(moved).toContain('captions.text.nostr');
+        expect(moved).not.toContain('captions.text.mastodon');
+        expect(await storedDefault('captions.text.nostr')).toMatchObject({
+          body: 'Old model text',
+          model: PROMPT_BOOK_MODEL,
+          createdById: null,
+        });
+        expect(await storedDefault('captions.text.mastodon')).toMatchObject({
+          model: 'gpt-5-mini',
+        });
+        // moved once: the next start finds nothing to do
+        expect(await service().moveLegacyModel()).toEqual([]);
+
+        await worker.promptDefault.deleteMany({
+          where: { key: { in: ['captions.text.nostr', 'captions.text.mastodon'] } },
+        });
         await service().seed();
       });
 

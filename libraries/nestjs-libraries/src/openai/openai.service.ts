@@ -5,6 +5,10 @@ import { zodResponseFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 import type { ZodType } from 'zod/v4';
 import {
+  CaptionDraft,
+  CaptionEffort,
+  CaptionMessage,
+  CaptionSchema,
   EditDirection,
   EditDirectionSchema,
   EditIconPicks,
@@ -41,22 +45,6 @@ const ClipsPrompt = z.object({
     })
   ),
 });
-
-const CaptionPrompt = z.object({
-  title: z
-    .string()
-    .describe('Title of the post, an empty string when there is none'),
-  text: z.string().describe('The caption itself, without hashtags'),
-  hashtags: z
-    .array(z.string())
-    .describe('Hashtags without the # sign, no spaces, no repeats'),
-});
-
-// One message of the conversation that writes a caption.
-export type CaptionMessage = { role: 'user' | 'assistant'; content: string };
-
-// What the model wrote for a caption; `hashtags` come without the # sign.
-export type CaptionDraft = z.infer<typeof CaptionPrompt>;
 
 @Injectable()
 export class OpenaiService implements EditLlmClient {
@@ -109,7 +97,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
   // A later message may ask for a shorter version of an earlier answer.
   async writeCaption(
     model: string,
-    reasoningEffort: 'minimal' | 'low' | 'medium' | 'high',
+    reasoningEffort: CaptionEffort,
     messages: CaptionMessage[]
   ): Promise<CaptionDraft | null> {
     return (
@@ -121,7 +109,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
               ? { reasoning_effort: reasoningEffort }
               : {}),
             messages,
-            response_format: zodResponseFormat(CaptionPrompt, 'captionPrompt'),
+            response_format: zodResponseFormat(CaptionSchema, 'captionPrompt'),
           },
           // short enough for the activity's attempts to fit its timeout
           { timeout: 60 * 1000, maxRetries: 1 }

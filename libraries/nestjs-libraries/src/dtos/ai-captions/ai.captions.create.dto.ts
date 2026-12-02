@@ -2,6 +2,7 @@
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsNotEmpty,
   IsOptional,
@@ -46,4 +47,17 @@ export class AiCaptionCreateDto {
   @IsString()
   @MaxLength(10000)
   userText?: string;
+
+  // The phone's "AI caption" setting at the moment of the request. `false` = no text is written for any channel (and no
+  // credits are kept for a publish): the job makes the transcript and subtitles only. Missing = on (an app that does not
+  // send it yet).
+  @IsOptional()
+  @IsBoolean()
+  aiCaption?: boolean;
+
+  // The phone's "auto-publish" setting at the moment of the request. `false` with `mode` `auto` = nothing is published,
+  // so no text is written (as `aiCaption` false). Missing = on.
+  @IsOptional()
+  @IsBoolean()
+  autoPublish?: boolean;
 }

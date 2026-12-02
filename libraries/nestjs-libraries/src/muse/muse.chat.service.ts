@@ -11,6 +11,10 @@ import { zodResponseFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 import type { ZodType } from 'zod/v4';
 import {
+  CaptionDraft,
+  CaptionEffort,
+  CaptionMessage,
+  CaptionSchema,
   EditDirection,
   EditDirectionSchema,
   EditIconPicks,
@@ -181,11 +185,26 @@ export class MuseChatService implements EditLlmClient {
     );
   }
 
+  // The caption of a post (ai.video-captions): Meta takes every effort the Prompt Book names, `minimal` included.
+  writeCaption(
+    model: string,
+    effort: CaptionEffort,
+    messages: CaptionMessage[]
+  ): Promise<CaptionDraft | null> {
+    return this.completeEdit(
+      model,
+      effort,
+      messages,
+      CaptionSchema,
+      'captionPrompt'
+    );
+  }
+
   // The decision call of an AI edit: the schema's answer, or null when the model refused or answered nothing usable.
   // `usage`, when given, gets what the call used, also when it fails. A message, a prompt or an answer is never logged.
   private async completeEdit<T>(
     model: string,
-    effort: EditLlmEffort,
+    effort: CaptionEffort,
     messages: EditLlmMessage[],
     schema: ZodType<T>,
     name: string,
