@@ -33,6 +33,11 @@ export interface AiCaptionChanges {
   error?: string | null;
   // where the credits held for the caption stand (see the AiCaption model)
   creditState?: string;
+  // where the credit of the post text stands (see the AiCaption model)
+  textCreditState?: string;
+  // the channels and the typed text of a write-later request
+  integrationIds?: string[];
+  userText?: string | null;
   transcript?: string | null;
   segments?: Prisma.InputJsonValue;
   language?: string | null;
@@ -180,6 +185,28 @@ export class AiCaptionsRepository {
         updatedAt: { lt: before },
       },
       data,
+    });
+    return count === 1;
+  }
+
+  // Takes a READY caption into a write-later job (ai.video-captions): GENERATING, with the post text's credit held and
+  // the channels and typed text of the request. One write guarded on "still READY and its texts not used yet", so of two
+  // requests racing for the same caption only one takes it; true when this call did, i.e. the caller alone starts the
+  // workflow.
+  async claimTextWrite(
+    organizationId: string,
+    id: string,
+    data: { integrationIds: string[]; userText: string | null }
+  ) {
+    const { count } = await this._caption.model.aiCaption.updateMany({
+      where: {
+        id,
+        organizationId,
+        deletedAt: null,
+        status: 'READY',
+        textCreditState: { not: 'COMMITTED' },
+      },
+      data: { ...data, status: 'GENERATING', error: null, textCreditState: 'HELD' },
     });
     return count === 1;
   }

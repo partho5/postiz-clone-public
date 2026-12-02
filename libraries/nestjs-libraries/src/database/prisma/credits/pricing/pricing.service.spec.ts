@@ -75,6 +75,7 @@ describe('pricing file', () => {
         { key: 'ai.video.per_second', cost: 2, unit: 'SECOND', description: expect.any(String) },
         { key: 'ai.clip.per_minute', cost: 5, unit: 'ITEM', description: expect.any(String) },
         { key: 'ai.captions.per_minute', cost: 1, unit: 'ITEM', description: expect.any(String) },
+        { key: 'ai.captions.post', cost: 1, unit: 'ITEM', description: expect.any(String) },
         { key: 'ai.edit.basic', cost: 1, unit: 'ITEM', description: expect.any(String) },
         { key: 'ai.edit.standard', cost: 2, unit: 'ITEM', description: expect.any(String) },
         { key: 'ai.edit.heavy', cost: 3, unit: 'ITEM', description: expect.any(String) },

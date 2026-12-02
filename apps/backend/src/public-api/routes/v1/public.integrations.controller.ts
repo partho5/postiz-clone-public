@@ -54,6 +54,7 @@ import {
   AiCaptionsService,
 } from '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.service';
 import { AiCaptionCreateDto } from '@gitroom/nestjs-libraries/dtos/ai-captions/ai.captions.create.dto';
+import { AiCaptionWriteTextDto } from '@gitroom/nestjs-libraries/dtos/ai-captions/ai.captions.write.text.dto';
 import { AiVideoEditsService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edits.service';
 import { appVersionOf, requestIdOf } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.helpers';
 import { AiVideoEditCreateDto } from '@gitroom/nestjs-libraries/dtos/ai-video-edits/ai.video.edit.create.dto';
@@ -256,6 +257,7 @@ export class PublicIntegrationsController {
     });
     await this._aiCaptionsService.linkPosts(org.id, aiCaptionId, created);
     await this._aiCaptionsService.useCaption(org.id, aiCaptionId);
+    await this._aiCaptionsService.useCaptionText(org.id, aiCaptionId);
     return created;
   }
 
@@ -282,11 +284,12 @@ export class PublicIntegrationsController {
     @GetUserFromRequest() user?: User
   ) {
     Sentry.metrics.count('public_api-request', 1);
-    const [info, costPerMinute] = await Promise.all([
+    const [info, costPerMinute, postCost] = await Promise.all([
       this._autoPublishService.info(org.id, user?.id),
       this._aiCaptionsService.costPerMinute(org.id),
+      this._aiCaptionsService.postCost(org.id),
     ]);
-    return { ...info, aiCaptions: { costPerMinute } };
+    return { ...info, aiCaptions: { costPerMinute, postCost } };
   }
 
   @Post('/auto-publish')
@@ -303,6 +306,7 @@ export class PublicIntegrationsController {
     if (body.aiCaptionId) {
       await this._aiCaptionsService.linkPosts(org.id, body.aiCaptionId, created);
       await this._aiCaptionsService.useCaption(org.id, body.aiCaptionId);
+      await this._aiCaptionsService.useCaptionText(org.id, body.aiCaptionId);
     }
     return created;
   }
@@ -727,6 +731,30 @@ export class PublicIntegrationsController {
     return created;
   }
 
+  // Writes the post text of a recording whose transcript is kept already (ai.video-captions, write later): 202 with the
+  // job, 200 SKIPPED (CREDITS, or NO_CHANNELS when the phone's settings or the channels leave nothing to write for).
+  @Post('/ai-captions/:id/write-text')
+  @RequireScope('posts:write')
+  @RequireFeature('ai_captions')
+  async writeAiCaptionText(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User | undefined,
+    @Param('id') id: string,
+    @Body() body: AiCaptionWriteTextDto,
+    @Res({ passthrough: true }) res: Response
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    const created = await this._aiCaptionsService.writeText(
+      org.id,
+      user?.id,
+      id,
+      body,
+      await this.captionChannelIds(org.id, user?.id, body)
+    );
+    res.status('id' in created ? 202 : 200);
+    return created;
+  }
+
   // A caption job's status and, once READY, the text of each channel and subtitle timing data (404 for another workspace's).
   @Get('/ai-captions/:id')
   @RequireScope('posts:read')
@@ -849,7 +877,10 @@ export class PublicIntegrationsController {
   private async captionChannelIds(
     orgId: string,
     userId: string | undefined,
-    body: AiCaptionCreateDto
+    body: Pick<
+      AiCaptionCreateDto,
+      'mode' | 'integrationIds' | 'aiCaption' | 'autoPublish'
+    >
   ) {
     // The phone's own settings: with AI caption off, or auto-publish off for an automatic publish, no text is written
     // and nothing is kept for a publish, so the job costs the transcript alone.

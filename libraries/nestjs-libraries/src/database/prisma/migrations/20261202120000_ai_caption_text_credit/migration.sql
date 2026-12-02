@@ -1,0 +1,1 @@
+ALTER TABLE "AiCaption" ADD COLUMN "textCreditState" TEXT NOT NULL DEFAULT 'NONE';

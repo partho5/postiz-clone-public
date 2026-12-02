@@ -27,6 +27,7 @@ import {
   GeneratedCaption,
 } from '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.generator';
 import { AiCaptionCreateDto } from '@gitroom/nestjs-libraries/dtos/ai-captions/ai.captions.create.dto';
+import { AiCaptionWriteTextDto } from '@gitroom/nestjs-libraries/dtos/ai-captions/ai.captions.write.text.dto';
 import { MOBILE_UPLOAD_PURPOSE_AUDIO } from '@gitroom/nestjs-libraries/dtos/mobile-upload/mobile.upload.create.dto';
 import { AiChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
 import { CreditsService } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
@@ -75,6 +76,13 @@ export type AiCaptionCreditState =
   | 'RELEASED'
   | 'INCLUDED';
 
+// Where the flat credit of a caption's post text stands (the AiCaption model says what each means).
+export type AiCaptionTextCreditState =
+  | 'NONE'
+  | 'HELD'
+  | 'COMMITTED'
+  | 'RELEASED';
+
 // A job in progress that has not changed for this long is dead: its workflow was lost, or the process stopped
 // between holding the credits and starting it. A live job's whole run is about 80 minutes at the worst (3 tries of
 // 15 minutes to transcribe, 3 of 10 to write, the waits between them) plus up to 35 while the credits are settled,
@@ -93,20 +101,26 @@ const FAILED_TEXT = 'The captions could not be written for this recording.';
 const AUDIO_FAILED_TEXT = 'The audio of this recording could not be transcribed.';
 const NO_SPEECH_TEXT = 'No speech was found in this recording.';
 const NOT_STARTED_TEXT = 'The captions could not be started.';
+const TEXT_FAILED_TEXT = 'The post text could not be written for this recording.';
 
 // The answer of `create` for a job that was made (or made before: `status` is where it stands now).
 export interface AiCaptionCreated {
   id: string;
   status: AiCaptionStatus;
-  // credits held for the whole minutes of speech (a recording under a minute is 1)
+  // credits held for the whole job: the transcript and the post text
   cost: number;
+  // the whole minutes of speech (a recording under a minute is 1)
   minutes: number;
+  // the two parts of `cost`: the transcript (per minute) and the post text (flat, 0 when no text is written)
+  transcriptCost: number;
+  textCost: number;
 }
 
 // The answer of `create` when the credits for the captions and the publish do not both fit; nothing was held.
 export interface AiCaptionSkipped {
   status: 'SKIPPED';
-  reason: 'CREDITS';
+  // CREDITS: not enough to hold; NO_CHANNELS: no channel to write a post text for (`writeText` only)
+  reason: 'CREDITS' | 'NO_CHANNELS';
 }
 
 // Subtitle synchronization data for video playback and subtitle burn-in.
@@ -184,6 +198,9 @@ export class AiCaptionsStop extends ApplicationFailure {
 
 // The idempotency key of the credits held for a caption: its id, so the job holds them once.
 const creditsKey = (captionId: string) => `ai:captions:${captionId}`;
+// The idempotency key of the flat credit of its post text: a separate hold, so the transcript and the text are each
+// held, committed and given back on their own.
+const textCreditsKey = (captionId: string) => `ai:captions:text:${captionId}`;
 
 // A channel's stored additionalSettings (JSON text) as the array providers' maxLength reads; [] when missing or
 // not JSON.
@@ -353,18 +370,21 @@ export class AiCaptionsService {
     }
     const minutes = captionMinutes(seconds);
 
-    const [cost, publishCost, { available }] = await Promise.all([
-      this.costOf(orgId, minutes),
-      // no channel, no post to keep credits for
-      channels.length
-        ? this._publishChargingService
-            .preview(orgId, { integrationIds: channels.map((c) => c.id) })
-            .then((preview) => preview.amount)
-        : 0,
-      this._creditsService.balance(orgId),
-    ]);
+    // a flat credit for the text of all the channels, only when there is a channel to write for
+    const [transcriptCost, textCost, publishCost, { available }] =
+      await Promise.all([
+        this.costOf(orgId, minutes),
+        channels.length ? this.textCostOf(orgId) : 0,
+        // no channel, no post to keep credits for
+        channels.length
+          ? this._publishChargingService
+              .preview(orgId, { integrationIds: channels.map((c) => c.id) })
+              .then((preview) => preview.amount)
+          : 0,
+        this._creditsService.balance(orgId),
+      ]);
     // AI never takes credits a post needs
-    if (cost + publishCost > available) {
+    if (transcriptCost + textCost + publishCost > available) {
       return { status: 'SKIPPED', reason: 'CREDITS' };
     }
 
@@ -394,8 +414,14 @@ export class AiCaptionsService {
 
     try {
       await this.holdCredits(caption);
+      if (textCost > 0) {
+        await this.holdText(caption);
+      }
     } catch (err) {
-      // Nothing is held, so nothing is made: the audio may ask again
+      // Nothing may stay held, so nothing is made: the audio may ask again. The transcript's hold is given back when
+      // only the text's failed (a release that fails is released by the reconciliation job).
+      await this.settle(caption, false).catch(() => undefined);
+      await this.settleText(caption, false).catch(() => undefined);
       await this._aiCaptionsRepository.deleteCaption(orgId, caption.id);
       if (err instanceof HttpException && err.getStatus() === 402) {
         return { status: 'SKIPPED', reason: 'CREDITS' };
@@ -424,6 +450,8 @@ export class AiCaptionsService {
       );
       try {
         await this.settle(caption, false);
+        // the text credit too (the local row still says NONE)
+        await this.releaseText({ ...caption, textCreditState: textCost > 0 ? 'HELD' : 'NONE' });
       } catch (releaseErr) {
         // a hold that could not be released is released by the reconciliation job
         this._logger.error(
@@ -440,7 +468,152 @@ export class AiCaptionsService {
       throw new HttpException('AI captions are not available', 503);
     }
 
-    return { id: caption.id, status: 'PENDING', cost, minutes };
+    return {
+      id: caption.id,
+      status: 'PENDING',
+      cost: transcriptCost + textCost,
+      minutes,
+      transcriptCost,
+      textCost,
+    };
+  }
+
+  // Writes the post text of a recording whose transcript is kept already (`create` made it with no text, because AI
+  // caption was off then): one flat credit, held now, committed when a post is made from the text, given back when the
+  // job fails or the recording is thrown away. The transcript is not charged again. 202 with the job (it is GENERATING,
+  // then READY with its texts; a failure leaves it READY with `error` set and the text credit given back); the same
+  // answer for a repeat while its text is written or kept, holding nothing again. 200 SKIPPED when the credit and the
+  // publish do not both fit, or when there is no channel to write for. Refuses with 404 CAPTION_NOT_FOUND, 409
+  // CAPTION_NOT_READY (no kept transcript yet, or none ever: the job ended without speech or failed), 404
+  // CHANNEL_NOT_FOUND, and 503 when no writer has a key or the workflow cannot start.
+  async writeText(
+    orgId: string,
+    userId: string | undefined,
+    captionId: string,
+    body: AiCaptionWriteTextDto,
+    integrationIds: string[]
+  ): Promise<AiCaptionCreated | AiCaptionSkipped> {
+    const caption = await this.live(orgId, captionId);
+    if (!caption) {
+      throw this.notFound();
+    }
+    // its text is being written, or is written and waits to be used: the answer of the first request, nothing held
+    // again. A credit held with no job behind it (a start that failed and could not give it back) is not a repeat.
+    if (
+      (caption.status === 'GENERATING' && caption.textCreditState === 'HELD') ||
+      (['HELD', 'COMMITTED'].includes(caption.textCreditState) &&
+        caption.outputs.length > 0)
+    ) {
+      return this.textRepeated(orgId, caption);
+    }
+    if (caption.status !== 'READY' || caption.transcript === null) {
+      throw new AiCaptionsException(
+        409,
+        'CAPTION_NOT_READY',
+        'The caption has no transcript to write from'
+      );
+    }
+
+    const channels = await this.liveChannels(orgId, integrationIds);
+    if (!channels.length) {
+      return { status: 'SKIPPED', reason: 'NO_CHANNELS' };
+    }
+    this.requireWriter();
+    const client = this._temporalService.client.getRawClient();
+    if (!client) {
+      throw new HttpException('AI captions are not available', 503);
+    }
+
+    const [textCost, publishCost, { available }] = await Promise.all([
+      this.textCostOf(orgId),
+      this._publishChargingService
+        .preview(orgId, { integrationIds: channels.map((c) => c.id) })
+        .then((preview) => preview.amount),
+      this._creditsService.balance(orgId),
+    ]);
+    // AI never takes credits a post needs
+    if (textCost + publishCost > available) {
+      return { status: 'SKIPPED', reason: 'CREDITS' };
+    }
+    // the credit first (safe to repeat: the key is the caption's), then the one write that takes the caption
+    try {
+      await this.reserveText(caption);
+    } catch (err) {
+      if (err instanceof HttpException && err.getStatus() === 402) {
+        return { status: 'SKIPPED', reason: 'CREDITS' };
+      }
+      throw err;
+    }
+    const claimed = await this._aiCaptionsRepository.claimTextWrite(
+      orgId,
+      caption.id,
+      { integrationIds: channels.map((c) => c.id), userText: body.userText ?? null }
+    );
+    if (!claimed) {
+      // another request took the caption first: its job is the one that runs, and its credit must stay
+      const taken = await this.live(orgId, captionId);
+      if (!taken) {
+        throw this.notFound();
+      }
+      return this.textRepeated(orgId, taken);
+    }
+    // the texts of an earlier write are not this job's: a failed job must not look written
+    await this._aiCaptionsRepository.replaceOutputs(caption.id, []);
+
+    try {
+      await client.workflow.start('aiCaptionsWriteTextWorkflow', {
+        workflowId: `ai_captions_text_${caption.id}`,
+        taskQueue: 'main',
+        args: [{ captionId: caption.id }],
+        typedSearchAttributes: new TypedSearchAttributes([
+          {
+            key: organizationId,
+            value: orgId,
+          },
+        ]),
+      });
+    } catch (err) {
+      // no workflow means nothing will ever move the caption on
+      this._logger.error(
+        `Could not start the text workflow of caption ${caption.id}: ${
+          (err as Error).message
+        }`
+      );
+      try {
+        await this.releaseText({ ...caption, textCreditState: 'HELD' });
+      } catch (releaseErr) {
+        // a hold that could not be released is released by the reconciliation job
+        this._logger.error(
+          `Could not release the text credit of caption ${caption.id}: ${
+            (releaseErr as Error).message
+          }`
+        );
+      }
+      await this._aiCaptionsRepository.updateCaption(orgId, caption.id, {
+        status: 'READY',
+        error: NOT_STARTED_TEXT,
+      });
+      throw new HttpException('AI captions are not available', 503);
+    }
+
+    return {
+      id: caption.id,
+      status: 'GENERATING',
+      cost: textCost,
+      minutes: captionMinutes(caption.audioSeconds ?? 0),
+      transcriptCost: 0,
+      textCost,
+    };
+  }
+
+  // The answer of `writeText` for a caption whose text is written or being written: what this request holds is the text
+  // credit (the transcript was paid for by the create).
+  private async textRepeated(
+    orgId: string,
+    caption: Parameters<AiCaptionsService['repeated']>[1]
+  ) {
+    const held = await this.repeated(orgId, caption);
+    return { ...held, cost: held.textCost, transcriptCost: 0 };
   }
 
   // A caption as the phone reads it; 404 CAPTION_NOT_FOUND for another workspace's or a deleted one. The texts and
@@ -558,6 +731,11 @@ export class AiCaptionsService {
     return this.costOf(orgId, 1);
   }
 
+  // What the post text of a recording costs this workspace now: one flat credit for all its channels.
+  postCost(orgId: string) {
+    return this.textCostOf(orgId);
+  }
+
   // What the captions of this many seconds of speech cost this workspace now; a recording under a minute costs 1.
   costOfSeconds(orgId: string, seconds: number) {
     return this.costOf(orgId, captionMinutes(seconds));
@@ -656,6 +834,52 @@ export class AiCaptionsService {
     }
   }
 
+  // A post was made from the caption's text: commits the flat credit held for it, once. A hold the nightly
+  // reconciliation gave back is reserved again first. Answers where that credit stands afterwards, null for another
+  // workspace's or a deleted caption. It never throws: a credit that cannot be committed now stays HELD and the
+  // publish goes on; a caption whose text credit is not held is left as it is.
+  async useCaptionText(
+    orgId: string,
+    captionId: string
+  ): Promise<AiCaptionTextCreditState | null> {
+    try {
+      const caption = await this.owned(orgId, captionId);
+      if (!caption || caption.deletedAt) {
+        return null;
+      }
+      const state = caption.textCreditState as AiCaptionTextCreditState;
+      // only texts that exist are used: a credit given back is reserved again for them, as the transcript's is
+      const usable =
+        caption.status === 'READY' &&
+        (state === 'HELD' ||
+          (state === 'RELEASED' &&
+            (await this._aiCaptionsRepository.countOutputs(caption.id)) > 0));
+      if (!usable) {
+        return state;
+      }
+      try {
+        await this.settleText(caption, true);
+      } catch (err) {
+        if (!(err instanceof HttpException && err.getStatus() === 409)) {
+          throw err;
+        }
+        await this.reserveText(caption);
+        await this.settleText(caption, true);
+      }
+      await this._aiCaptionsRepository.updateCaption(orgId, caption.id, {
+        textCreditState: 'COMMITTED',
+      });
+      return 'COMMITTED';
+    } catch (err) {
+      this._logger.error(
+        `Could not commit the text credit of caption ${captionId}: ${
+          (err as Error).message
+        }`
+      );
+      return 'HELD';
+    }
+  }
+
   // The phone threw the recording away without using the caption: gives the held credits back. Answers where the
   // credits stand afterwards, null for another workspace's caption (a deleted one is still released). Never throws;
   // a caption that is not held is left as it is.
@@ -743,10 +967,12 @@ export class AiCaptionsService {
     );
     const { channels, targets } = await this.plan(caption);
     const written = await this.writeTexts(caption, transcript, targets);
-    await this._aiCaptionsRepository.replaceOutputs(
-      caption.id,
-      written.flatMap((output) => this.outputRows(output, channels))
-    );
+    const rows = written.flatMap((output) => this.outputRows(output, channels));
+    await this._aiCaptionsRepository.replaceOutputs(caption.id, rows);
+    // no text written for any channel: the credit for it goes back, nothing was done to be charged for
+    if (!rows.length) {
+      await this.releaseText(caption);
+    }
     return { noSpeech: false };
   }
 
@@ -808,6 +1034,7 @@ export class AiCaptionsService {
       // the credits first: a repeat of this step must find the job unfinished
       if (!written) {
         await this.settle(caption, false);
+        await this.releaseText(caption);
       }
       await this._aiCaptionsRepository.updateCaption(
         caption.organizationId,
@@ -818,6 +1045,67 @@ export class AiCaptionsService {
       );
     }
     await this.removeAudio(caption);
+  }
+
+  // The activity of a write-later job (`writeText`): writes the text of every channel from the kept transcript. A job
+  // that already ended, or a repeat, finds nothing to do. When no text could be written for any channel the credit
+  // goes back. A writer that fails stops the job with the reason (`writeTexts`).
+  async writeCaptionText(captionId: string) {
+    const caption = await this.job(captionId);
+    if (caption.status !== 'GENERATING' || caption.textCreditState !== 'HELD') {
+      return;
+    }
+    if (caption.transcript === null) {
+      throw new AiCaptionsStop(TEXT_FAILED_TEXT);
+    }
+    const { channels, targets } = await this.plan(caption);
+    const written = await this.writeTexts(
+      caption,
+      caption.transcript.trim(),
+      targets
+    );
+    const rows = written.flatMap((output) => this.outputRows(output, channels));
+    await this._aiCaptionsRepository.replaceOutputs(caption.id, rows);
+    if (!rows.length) {
+      await this.releaseText(caption);
+    }
+  }
+
+  // The second activity of a write-later job: the caption is READY again, its credit still held until a post is made
+  // from the text. Repeating it changes nothing.
+  async finishCaptionText(captionId: string) {
+    const caption = await this.job(captionId);
+    if (caption.status === 'GENERATING') {
+      // no text for any channel: READY again, with the reason (the credit was given back when it was found)
+      const written =
+        (await this._aiCaptionsRepository.countOutputs(caption.id)) > 0;
+      await this._aiCaptionsRepository.updateCaption(
+        caption.organizationId,
+        caption.id,
+        { status: 'READY', error: written ? null : TEXT_FAILED_TEXT }
+      );
+    }
+  }
+
+  // The failure path of a write-later job: the caption is READY again with the reason (its transcript and subtitles
+  // are fine), and the text credit is given back unless the texts were already saved. `error` is a text written for
+  // the customer (an AiCaptionsStop's).
+  async failCaptionText(captionId: string, error?: string) {
+    const caption = await this._aiCaptionsRepository.getCaptionById(captionId);
+    if (!caption || caption.status !== 'GENERATING') {
+      return;
+    }
+    const written =
+      (await this._aiCaptionsRepository.countOutputs(caption.id)) > 0;
+    // the credit first: a repeat of this step must find the job unfinished
+    if (!written) {
+      await this.releaseText(caption);
+    }
+    await this._aiCaptionsRepository.updateCaption(
+      caption.organizationId,
+      caption.id,
+      { status: 'READY', error: written ? null : error || TEXT_FAILED_TEXT }
+    );
   }
 
   // The workspace's caption by id, a deleted one included; null when it is not the workspace's.
@@ -839,14 +1127,19 @@ export class AiCaptionsService {
       if (!caption) {
         return null;
       }
-      if (caption.creditState !== 'HELD') {
-        return caption.creditState as AiCaptionCreditState;
+      const held = caption.creditState === 'HELD';
+      if (held) {
+        await this.settle(caption, false);
+        await this._aiCaptionsRepository.updateCaption(orgId, caption.id, {
+          creditState: to,
+        });
       }
-      await this.settle(caption, false);
-      await this._aiCaptionsRepository.updateCaption(orgId, caption.id, {
-        creditState: to,
-      });
-      return to;
+      // the post text's credit goes back with a recording thrown away; an AI edit that takes over the transcript
+      // leaves the texts, which are still to be used
+      if (to === 'RELEASED') {
+        await this.releaseText(caption);
+      }
+      return held ? to : (caption.creditState as AiCaptionCreditState);
     } catch (err) {
       this._logger.error(
         `Could not give back the credits of caption ${captionId}: ${
@@ -945,6 +1238,7 @@ export class AiCaptionsService {
       id: string;
       status: string;
       audioSeconds: number | null;
+      textCreditState: string;
       updatedAt: Date;
       deletedAt: Date | null;
     }
@@ -957,11 +1251,18 @@ export class AiCaptionsService {
       : caption.status;
     const minutes = captionMinutes(caption.audioSeconds ?? 0);
     const released = ['FAILED', 'NO_SPEECH'].includes(status);
+    const transcriptCost = released ? 0 : await this.costOf(orgId, minutes);
+    const textCost =
+      !released && ['HELD', 'COMMITTED'].includes(caption.textCreditState)
+        ? await this.textCostOf(orgId)
+        : 0;
     return {
       id: caption.id,
       status: status as AiCaptionStatus,
-      cost: released ? 0 : await this.costOf(orgId, minutes),
+      cost: transcriptCost + textCost,
       minutes,
+      transcriptCost,
+      textCost,
     };
   }
 
@@ -1004,8 +1305,14 @@ export class AiCaptionsService {
       return caption?.status;
     }
     const written = (await this._aiCaptionsRepository.countOutputs(id)) > 0;
+    // a caption whose transcript was already kept and settled (`creditState` moved on from SETTLED when the job
+    // first finished) that stopped while its post text was being written: it is READY again with the reason, and
+    // only the text's credit goes back
+    const rewrite = caption.creditState !== 'SETTLED';
     const next: Pick<AiCaptionChanges, 'status' | 'error' | 'creditState'> =
-      written
+      rewrite
+        ? { status: 'READY', error: written ? null : TEXT_FAILED_TEXT }
+        : written
         ? { status: 'READY', error: null, creditState: 'HELD' }
         : { status: 'FAILED', error: FAILED_TEXT };
     const taken = await this._aiCaptionsRepository.closeStale(
@@ -1022,7 +1329,10 @@ export class AiCaptionsService {
     );
     try {
       if (!written) {
-        await this.settle(caption, false);
+        if (!rewrite) {
+          await this.settle(caption, false);
+        }
+        await this.releaseText(caption);
       }
     } catch (err) {
       this._logger.error(
@@ -1269,6 +1579,72 @@ export class AiCaptionsService {
         caption.organizationId
       );
     }
+  }
+
+  // Reserves the flat credit of the post text. Safe to repeat: the key is the caption's.
+  private reserveText(caption: {
+    id: string;
+    organizationId: string;
+    userId: string | null;
+  }) {
+    return this._aiChargingService.reserve({
+      organizationId: caption.organizationId,
+      userId: caption.userId ?? undefined,
+      kind: 'caption_post',
+      idempotencyKey: textCreditsKey(caption.id),
+      metadata: { route: 'ai-captions' },
+    });
+  }
+
+  // Holds the flat credit of the post text and records it.
+  private async holdText(caption: {
+    id: string;
+    organizationId: string;
+    userId: string | null;
+  }) {
+    await this.reserveText(caption);
+    await this._aiCaptionsRepository.updateCaption(
+      caption.organizationId,
+      caption.id,
+      { textCreditState: 'HELD' }
+    );
+  }
+
+  // Commits (`ok`) or gives back the flat credit held for the post text.
+  private settleText(
+    caption: { id: string; organizationId: string },
+    ok: boolean
+  ) {
+    return this._aiChargingService.finish(
+      textCreditsKey(caption.id),
+      ok ? { ok: true, actualUnits: 1 } : { ok: false },
+      caption.organizationId
+    );
+  }
+
+  // Gives the flat credit of the post text back and records it; nothing happens unless it is held. The credit
+  // first: a repeat of this step must find it still held.
+  private async releaseText(caption: {
+    id: string;
+    organizationId: string;
+    textCreditState: string;
+  }) {
+    if (caption.textCreditState !== 'HELD') {
+      return;
+    }
+    await this.settleText(caption, false);
+    await this._aiCaptionsRepository.updateCaption(
+      caption.organizationId,
+      caption.id,
+      { textCreditState: 'RELEASED' }
+    );
+  }
+
+  // The flat credit the post text of a recording costs this workspace.
+  private async textCostOf(orgId: string) {
+    return (
+      await this._aiChargingService.estimate(orgId, { kind: 'caption_post' })
+    ).amount;
   }
 
   // Deletes the caption's audio from storage. A failure is only logged: the sweep of old audio is the backstop.

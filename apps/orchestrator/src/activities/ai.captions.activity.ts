@@ -39,4 +39,28 @@ export class AiCaptionsActivity {
   }) {
     return this._aiCaptionsService.failCaption(captionId, error);
   }
+
+  // Writes the post text of a recording whose transcript is kept (a write-later job).
+  @ActivityMethod()
+  async writeCaptionText({ captionId }: { captionId: string }) {
+    return this._aiCaptionsService.writeCaptionText(captionId);
+  }
+
+  // Marks the write-later job done: the caption is READY again with its texts.
+  @ActivityMethod()
+  async finishCaptionText({ captionId }: { captionId: string }) {
+    return this._aiCaptionsService.finishCaptionText(captionId);
+  }
+
+  // Ends a write-later job that did not finish; "error" is a text written for the customer to read.
+  @ActivityMethod()
+  async failCaptionText({
+    captionId,
+    error,
+  }: {
+    captionId: string;
+    error?: string;
+  }) {
+    return this._aiCaptionsService.failCaptionText(captionId, error);
+  }
 }

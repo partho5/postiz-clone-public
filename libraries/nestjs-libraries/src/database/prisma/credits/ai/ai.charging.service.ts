@@ -22,7 +22,14 @@ import { editBlocks } from '@gitroom/nestjs-libraries/database/prisma/credits/pr
 
 dayjs.extend(utc);
 
-export type AiKind = 'text' | 'image' | 'video' | 'clip' | 'captions' | 'edit';
+export type AiKind =
+  | 'text'
+  | 'image'
+  | 'video'
+  | 'clip'
+  | 'captions'
+  | 'caption_post'
+  | 'edit';
 
 // The levels of an AI video edit (ai.video-editing); each is its own action, ai.edit.<level>.
 export const AI_EDIT_LEVELS = ['basic', 'standard', 'heavy'] as const;
@@ -257,6 +264,9 @@ export class AiChargingService {
           actionKey: 'ai.captions.per_minute',
           units: this.wholeUnits(request.quantity ?? 1),
         };
+      case 'caption_post':
+        // one recording, all its channels
+        return { actionKey: 'ai.captions.post', units: 1 };
       case 'video':
         return {
           actionKey: 'ai.video.per_second',

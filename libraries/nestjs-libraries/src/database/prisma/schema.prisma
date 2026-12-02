@@ -377,7 +377,9 @@ model ClippingClip {
 // header (what the charge is worked out from). A transcript is plain text; segments are its timed pieces.
 // creditState: SETTLED (no hold waits: the default, and every job that ended without a held caption) | HELD (READY,
 // its credits held until the phone uses the caption) | COMMITTED (used) | RELEASED (thrown away unused) | INCLUDED
-// (an AI edit that reuses the transcript took it over). Soft-deleted from the web page.
+// (an AI edit that reuses the transcript took it over). textCreditState is the same for the flat credit of the post text
+// (a separate hold): NONE (nothing held: the default, and a job that wrote no text) | HELD (the texts are written and
+// wait to be used) | COMMITTED (a post was made from them) | RELEASED (given back). Soft-deleted from the web page.
 model AiCaption {
   id             String            @id @default(uuid())
   organizationId String
@@ -395,6 +397,7 @@ model AiCaption {
   language       String?
   audioSeconds   Int?
   creditState    String            @default("SETTLED")
+  textCreditState String           @default("NONE")
   deletedAt      DateTime?
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt

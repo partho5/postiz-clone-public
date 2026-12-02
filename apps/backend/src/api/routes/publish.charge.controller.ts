@@ -16,8 +16,8 @@ export class PublishChargeController {
   ) {}
 
   // Credits a save of these channels would reserve, the channels it adds and the ones it releases. With
-  // `aiCaptionsSeconds` it also says what the AI captions of that much speech cost (`aiCaptions`); `amount`
-  // stays the publish alone.
+  // `aiCaptionsSeconds` it also says what the transcript of that much speech costs (`aiCaptions`) and what the post
+  // text costs (`aiCaptionsPost`, one flat credit); `amount` stays the publish alone.
   @Post('/charge-preview')
   @HttpCode(200)
   async chargePreview(
@@ -33,6 +33,7 @@ export class PublishChargeController {
             org.id,
             body.aiCaptionsSeconds
           ),
+          aiCaptionsPost: await this._aiCaptionsService.postCost(org.id),
         };
   }
 }
