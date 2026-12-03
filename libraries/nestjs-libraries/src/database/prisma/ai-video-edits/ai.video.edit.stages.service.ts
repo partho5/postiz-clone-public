@@ -113,7 +113,7 @@ export class AiVideoEditStagesService {
   // A hand-over the workflow takes on in the background (`clef-windows`, `plan-request`, `broll-results`, `icon-checks`,
   // `picture-measures`, `sound-request`, `music-openings`): stores the request, signals the workflow once and answers
   // `{ accepted: true }`; a repeat of the same (edit, stage, task id) answers the stored answer and does nothing else.
-  async accept(orgId: string, id: string, stage: PhoneStage, body: { task_id?: string }) {
+  async accept(orgId: string, id: string, stage: PhoneStage, body: object & { task_id?: string }) {
     const taskId = body.task_id ?? '';
     const edit = await this.editOfFlowV2(orgId, id);
     const { fresh, answer } = await this.claim(edit.id, stage, taskId, body, ACCEPTED);
