@@ -10,6 +10,7 @@ import { MediaActivity } from '@gitroom/orchestrator/activities/media.activity';
 import { ClippingActivity } from '@gitroom/orchestrator/activities/clipping.activity';
 import { AiCaptionsActivity } from '@gitroom/orchestrator/activities/ai.captions.activity';
 import { AiVideoEditActivity } from '@gitroom/orchestrator/activities/ai.video.edit.activity';
+import { AiVideoEditV2Activity } from '@gitroom/orchestrator/activities/ai.video.edit.v2.activity';
 import { AiEditAssetActivity } from '@gitroom/orchestrator/activities/ai.edit.asset.activity';
 import { AiEditTraceActivity } from '@gitroom/orchestrator/activities/ai.edit.trace.activity';
 import { VideoModule } from '@gitroom/nestjs-libraries/videos/video.module';
@@ -37,6 +38,7 @@ const activities = [
   ClippingActivity,
   AiCaptionsActivity,
   AiVideoEditActivity,
+  AiVideoEditV2Activity,
   AiEditAssetActivity,
   AiEditTraceActivity,
   PublishChargingActivity,

@@ -1,0 +1,981 @@
+// AI video editing (ai.video-editing), flow v2: the steps of `aiVideoEditWorkflowV200` (guide V7). The workflow keeps the order and
+// the waits for the phone; each step here is one activity: it reads the phone's stored hand-overs, does the server's work, writes
+// the rows the poll answers from, and traces what it did under its stage name (Q30). A step that cannot do its work for a reason retrying cannot
+// change fails without a retry: the edit fails and the credits are given back (Q15).
+import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { ApplicationFailure } from '@temporalio/common';
+import { AiEditProgress, PHONE_TASK_RESULT, PhoneTaskKind, soundFlowOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/stages/ai.edit.stages';
+import { EditRequest, EditWord } from '@gitroom/nestjs-libraries/ai-video-edit/contract/edit.contract';
+import { ClefOmniClient } from '@gitroom/nestjs-libraries/ai-video-edit/clef.omni.client';
+import { PexelsClient } from '@gitroom/nestjs-libraries/ai-video-edit/assets/pexels.client';
+import { askWindows, clefWindowQuestions, clefWindows, windowState } from '@gitroom/nestjs-libraries/ai-video-edit/v2/clef/ai.edit.clef.windows';
+import { buildClefProfile, clefMoodPeakLines, clefMusicLine, clefProfileOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/clef/ai.edit.clef.profile';
+import { activityRows } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/ai.edit.abridge';
+import { TextOverlay, buildTextPrompt, parseOverlays } from '@gitroom/nestjs-libraries/ai-video-edit/v2/text/ai.edit.text';
+import {
+  EffectItem,
+  buildEffectsPrompts,
+  checkEffects,
+  dropPictures,
+  mergeEffects,
+  parseEffects,
+  parsePlainEffects,
+} from '@gitroom/nestjs-libraries/ai-video-edit/v2/effects/ai.edit.effects';
+import {
+  MIDDLE_MIN_MS,
+  PhoneClip,
+  brollStateOf,
+  buildBrollPrompt,
+  chunks as brollChunks,
+  factLine,
+  newBrollState,
+  parseBroll,
+  pickNext,
+  sentenceSpans,
+  settleClip,
+} from '@gitroom/nestjs-libraries/ai-video-edit/v2/broll/ai.edit.broll';
+import { BROLL_END_GUARD_S, BROLL_START_GUARD_S } from '@gitroom/nestjs-libraries/ai-video-edit/v2/layout/ai.edit.layout.constants';
+import { layoutOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/effects/ai.edit.effects';
+import { LayoutEventLog, cutPointsOf, punchTimes } from '@gitroom/nestjs-libraries/ai-video-edit/v2/layout/ai.edit.layout';
+import { CONTRACT_MIRROR } from '@gitroom/nestjs-libraries/ai-video-edit/v2/data/contract.mirror';
+import { COLOR_NAMES } from '@gitroom/nestjs-libraries/ai-video-edit/v2/registry/ai.edit.registry.constants';
+import {
+  VariationAnswer,
+  applyChoices,
+  coreItems,
+  parseChoices,
+  phoneTextOptions,
+  prepareVariation,
+  variationOf,
+} from '@gitroom/nestjs-libraries/ai-video-edit/v2/variation/ai.edit.variation';
+import { formatG } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/format';
+import { PyRandom } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/random';
+import { ClefLogRow, DroppedMoment, PlaceContext, SoundPlanItem, drawingWindows, effectCap, parseMoments, pickEffects, placeMoments, soundVisuals, speechSpans, visualLines } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound';
+import { MusicOpening, chooseOpening, musicShortlist, parseMusic } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.music';
+import { SoundAnswer, SoundPicks, effectAnswer, effectRow, inhalesDucked, musicAnswer, musicRow, soundBaseUrlOf, soundPicksOf, soundReport, soundSeedOf, soundUrlOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.answer';
+import { clefTags, closedLists, noClefTags, soundLibrary } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.library';
+import { momentsPrompt, musicPrompt } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.prompts';
+import { buildInputOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/build/ai.edit.build.input';
+import { PlanDoc } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/build/ai.edit.build';
+import { Decision, Placement } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/build/ai.edit.build.types';
+import { failureText, placementInOrder, runGates } from '@gitroom/nestjs-libraries/ai-video-edit/v2/gates/ai.edit.gates';
+import { buildWithPicturePriority } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/build/ai.edit.build.priority';
+import { assetForOf, measuredPictureOf, picturesStateOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/pictures/ai.edit.pictures.rounds';
+import { buildRegistry } from '@gitroom/nestjs-libraries/ai-video-edit/v2/registry/ai.edit.registry';
+import { spokenWords, transcript } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/ai.edit.transcript';
+import {
+  EventLogFile,
+  PlanInputsError,
+  planInputsOf,
+  SubtitleFile,
+  parseCuts,
+  storedPlanInputs,
+  trimmedInputs,
+} from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/ai.edit.plan.inputs';
+import { MOBILE_UPLOAD_PURPOSE_EDIT_PROXY } from '@gitroom/nestjs-libraries/dtos/mobile-upload/mobile.upload.create.dto';
+import { readObject } from '@gitroom/nestjs-libraries/upload/r2.uploader';
+import { AiVideoEditStageRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.stage.repository';
+import { AiVideoEditsRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edits.repository';
+import { AiVideoEditsService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edits.service';
+import { AiVideoEditPicturesService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.pictures.service';
+import { AiVideoEditModelService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.model.service';
+import {
+  TraceEntry,
+  TraceService,
+  TraceStep,
+} from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service';
+import {
+  activityTrace,
+  correlation,
+  failureCause,
+} from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.helpers';
+
+// How long one try of a model call may take (sim: common.py:post, 300 s). The SDK tries twice and the activity has 12 minutes.
+const MODEL_CALL_TIMEOUT_MS = 300 * 1000;
+
+// Statuses after which an edit is not failed again.
+const FINAL = ['READY', 'NO_SPEECH', 'FAILED'];
+
+// A task of the phone as a step asks for it: its kind and its items (guide S6).
+export interface AiEditPhoneAsk {
+  kind: PhoneTaskKind;
+  items: unknown[];
+}
+
+// The words as the phone keeps them (its subtitle file, guide S6): the spoken words with their times, in whole milliseconds. The
+// transcript's segments are not kept with the edit, so none are sent; the words are what the cuts read.
+const subtitleFile = (words: EditWord[], language: string | null) => ({
+  words: words.map((word) => ({ text: word.w, startMs: word.start_ms, endMs: word.end_ms, type: 'word' })),
+  segments: [],
+  language,
+});
+
+@Injectable()
+export class AiVideoEditFlowService {
+  private readonly _logger = new Logger(AiVideoEditFlowService.name);
+
+  // Receives the stage rows, the edit jobs, the service of today's steps (transcribing, settling), the trace, Clef, the model call, Pexels and the pictures.
+  constructor(
+    private _stages: AiVideoEditStageRepository,
+    private _edits: AiVideoEditsRepository,
+    private _aiVideoEditsService: AiVideoEditsService,
+    private _trace: TraceService,
+    private _clef: ClefOmniClient,
+    private _model: AiVideoEditModelService,
+    private _pexels: PexelsClient,
+    private _pictures: AiVideoEditPicturesService
+  ) {}
+
+  // Step 0: gets the words as today and, when the server transcribed the audio (no caption was named), answers them as `words`
+  // before the cuts (guide S7 step 0). `noSpeech` says the job ended without enough words (credits given back, as today).
+  async transcribe(editId: string): Promise<{ noSpeech: boolean }> {
+    const { noSpeech } = await this._aiVideoEditsService.transcribeEdit(editId);
+    if (noSpeech) {
+      return { noSpeech };
+    }
+    const edit = await this.job(editId);
+    if (!edit.aiCaptionId && Array.isArray(edit.words)) {
+      const file = subtitleFile(edit.words as unknown as EditWord[], edit.language);
+      await this._stages.put({
+        editId,
+        stage: 'words',
+        taskId: '',
+        request: { source: 'audio' },
+        answer: file as unknown as Prisma.InputJsonValue,
+      });
+    }
+    return { noSpeech };
+  }
+
+  // Keeps where the workflow stands, the `stage` of the poll answer.
+  async markStage(editId: string, stage: AiEditProgress) {
+    await this._stages.put({ editId, stage: 'progress', taskId: '', request: { stage }, answer: { stage } });
+  }
+
+  // Asks the phone for a task: writes the `phone_task` row (the poll answers it until the phone's answer row for that task
+  // id exists). Writing it again replaces the same row.
+  async askPhone(editId: string, taskId: string, kind: PhoneTaskKind, items: unknown[]) {
+    if (!PHONE_TASK_RESULT[kind]) {
+      throw ApplicationFailure.nonRetryable(`Unknown phone task ${String(kind)}`, 'ai_edit_unknown_task');
+    }
+    const edit = await this.job(editId);
+    await this._stages.put({
+      editId,
+      stage: 'phone_task',
+      taskId,
+      request: { kind, items } as unknown as Prisma.InputJsonValue,
+    });
+    await this.trace(edit, {
+      step: 'phone',
+      kind: 'decision',
+      payload: { decision: 'phone_task', task_kind: kind, task_id: taskId, item_count: items.length },
+    });
+  }
+
+  // The phone's check of the cuts (`gate-results`): whether it said go (the route answered `go` "render"). Traced with what the
+  // phone reported, which stays for the developer when the edit stops (Q15).
+  async gateResult(editId: string, taskId: string): Promise<{ go: boolean }> {
+    const edit = await this.job(editId);
+    const row = await this._stages.find(editId, 'gate-results', taskId);
+    const go = (row?.answer as { go?: string } | null)?.go === 'render';
+    const request = (row?.request ?? {}) as { gate?: string; ok?: boolean; fails?: string[] };
+    await this.trace(edit, {
+      step: 'gates',
+      kind: 'decision',
+      payload: { decision: go ? 'render' : 'stop', gate: request.gate ?? null, ok: request.ok ?? null, fails: request.fails ?? [] },
+    });
+    return { go };
+  }
+
+  // The edit's credits are settled for a job that ran to its end (as today's `finishEdit`). `reported` says the phone's render report
+  // came; without it (the phone never sent one) the edit is settled all the same: everything the server owed was answered.
+  async finish(editId: string, reported: boolean) {
+    const edit = await this.job(editId);
+    await this.trace(edit, {
+      step: 'sound',
+      kind: 'decision',
+      payload: { decision: 'finish', reason_code: reported ? 'render_reported' : 'render_report_missing' },
+    });
+    await this._aiVideoEditsService.finishEdit(editId);
+  }
+
+  // Ends an edit that failed (Q15): the `error` row carries a short code for the poll (and the customer's text, when the failing step wrote one), the stage and code go to the trace, and the
+  // credits are given back (the plan, if one was kept, is not delivered). `error` is the text for the customer when the failing step
+  // wrote one. An edit that already ended is left as it is.
+  async fail(editId: string, code: string, stage: string, error?: string) {
+    const edit = await this._edits.getEditById(editId);
+    if (!edit) {
+      return;
+    }
+    if (!FINAL.includes(edit.status)) {
+      await this._stages.put({ editId, stage: 'error', taskId: '', request: { code }, answer: { code, ...(error ? { message: error } : {}) } });
+      await this.trace(edit, { step: 'fail', kind: 'decision', ok: false, payload: { decision: 'flow_v2_failed', code, stage } });
+    }
+    await this._aiVideoEditsService.failEdit(editId, error, true);
+  }
+
+  // Step 1 (guide S7): the Clef profile of the source from the phone's window clips (`clef-windows`, task id `taskId`). Each clip is
+  // asked the sim's questions (6 at a time, 3 failed calls in a row switch Clef off, S10); the profile in SRC seconds is kept in the
+  // `clef_profile` row, the controls being the stored ones (Q4 a). No answer at all means no profile and the edit goes on without
+  // Clef. A repeat of the step (a retried activity) finds the row and does nothing.
+  clefProfile(editId: string, taskId: string) {
+    return this.run(editId, 'clef_profile', async () => {
+      const edit = await this.job(editId);
+      if ((await this._stages.find(editId, 'clef_profile', ''))?.answer) {
+        return;
+      }
+      const decide = (decision: string, payload?: object) =>
+        this.trace(edit, { step: 'clef_profile', kind: 'decision', payload: { decision, ...payload } });
+      if (!this._clef.isConfigured()) {
+        return decide('clef_off', { reason_code: 'not_configured' });
+      }
+      const request = (await this._stages.find(editId, 'clef-windows', taskId))?.request as unknown as
+        | { source_duration_s: number; windows: { t0_s: number; t1_s: number; upload_id: string }[] }
+        | undefined;
+      if (!request?.windows?.length) {
+        throw ApplicationFailure.nonRetryable('The Clef windows are missing', 'ai_edit_clef_windows_missing');
+      }
+      // the words of the SOURCE as the window state reads them
+      const words = Array.isArray(edit.words)
+        ? (edit.words as unknown as EditWord[]).map((word) => ({ text: word.w, startMs: word.start_ms }))
+        : null;
+      const dur = request.source_duration_s;
+      const ws = request.windows.map((w): [number, number] => [w.t0_s, w.t1_s]);
+      // the sim's own windows (the phone cuts the same ones); a video under 6 s has none, so no profile
+      const own = clefWindows(dur);
+      if (!own.length) {
+        return decide('clef_off', { reason_code: 'video_too_short', source_duration_s: dur });
+      }
+      const jobs = ws.map(([t0, t1], k) => ({
+        state: windowState(words, t0, t1),
+        video: async () => {
+          const upload = await this._edits.upload(edit.organizationId, request.windows[k].upload_id);
+          if (!upload || upload.purpose !== MOBILE_UPLOAD_PURPOSE_EDIT_PROXY || upload.status !== 'completed') {
+            throw new Error('The window clip is not an upload of this edit');
+          }
+          return readObject(upload.objectKey);
+        },
+      }));
+      const questions = clefWindowQuestions();
+      await this.trace(edit, {
+        step: 'clef_profile',
+        kind: 'input',
+        payload: {
+          source_duration_s: dur,
+          windows: ws.length,
+          windows_as_sim: own.length === ws.length && own.every((w, k) => Math.abs(w[0] - ws[k][0]) < 0.0015 && Math.abs(w[1] - ws[k][1]) < 0.0015),
+          questions: Object.keys(questions).length,
+          states: jobs.map((job) => job.state),
+        },
+      });
+      const started = Date.now();
+      const { answers, stats } = await askWindows(jobs, (video, state, asked) => this._clef.askClip(video, state, asked), questions);
+      const answered = answers.filter((answer) => answer !== null).length;
+      await this.trace(edit, {
+        step: 'clef_profile',
+        kind: 'output',
+        durationMs: Date.now() - started,
+        ok: answered > 0,
+        payload: { windows: ws.length, answered, ...stats, answers },
+      });
+      if (!answered) {
+        return decide('clef_off', { reason_code: 'no_window_answered' });
+      }
+      const profile = buildClefProfile(ws, answers, dur);
+      await this._stages.put({
+        editId,
+        stage: 'clef_profile',
+        taskId: '',
+        request: { task_id: taskId },
+        answer: profile as unknown as Prisma.InputJsonValue,
+      });
+      await decide('clef_profile', { video_mood: profile.video_mood.label, voice_energy: profile.voice_energy, families_on: profile.families_on });
+    });
+  }
+
+  // Steps 8-10 (round trip D, Q6 b): the stored plan request (`plan-request`, task id `taskId`: the phone's cuts.json) built into the planner's
+  // inputs: the time map's cuts, the trimmed words and event log in output time, and the Clef profile mapped to output time. Kept in the
+  // `plan_inputs` row for the plan steps (abridging and the transcript are made from it where a prompt needs them). The phone's own
+  // `trimmed` field is not read (the server builds them). A repeat of the step (a retried activity) finds the row and does nothing.
+  planPrepare(editId: string, taskId: string) {
+    return this.run(editId, 'plan_request', async () => {
+      const edit = await this.job(editId);
+      if ((await this._stages.find(editId, 'plan_inputs', ''))?.answer) {
+        return;
+      }
+      const row = await this._stages.find(editId, 'plan-request', taskId);
+      const body = row?.request as unknown as { cuts?: unknown; trimmed?: unknown } | undefined;
+      if (!body?.cuts) {
+        throw ApplicationFailure.nonRetryable('The plan request is missing', 'ai_edit_plan_request_missing');
+      }
+      if (!Array.isArray(edit.words)) {
+        throw ApplicationFailure.nonRetryable('The words of the edit are missing', 'ai_edit_words_missing');
+      }
+      const request = edit.request as unknown as EditRequest;
+      try {
+        const cuts = parseCuts(body.cuts);
+        const trimmed = trimmedInputs(cuts, {
+          sub: subtitleFile(edit.words as unknown as EditWord[], edit.language) as SubtitleFile,
+          eventlog: {
+            video: { duration_ms: cuts.source_ms, width: request.video.width, height: request.video.height },
+            activity_map: request.activity_map ?? [],
+            chapters: request.chapters ?? null,
+            facecam_track: request.facecam_track ?? [],
+          } as unknown as EventLogFile,
+        });
+        const profile = clefProfileOf((await this._stages.find(editId, 'clef_profile', ''))?.answer);
+        const stored = storedPlanInputs(cuts, trimmed, profile);
+        await this._stages.put({
+          editId,
+          stage: 'plan_inputs',
+          taskId: '',
+          request: { task_id: taskId },
+          answer: stored as unknown as Prisma.InputJsonValue,
+        });
+        await this.trace(edit, {
+          step: 'plan_request',
+          kind: 'decision',
+          payload: {
+            decision: 'plan_inputs',
+            source_ms: cuts.source_ms,
+            output_ms: stored.output_ms,
+            cuts: cuts.cuts.length,
+            words_in: edit.words.length,
+            words_out: trimmed.sub.words.length,
+            activity_events: trimmed.eventlog.activity_map.length,
+            chapters: trimmed.eventlog.chapters?.length ?? 0,
+            clef: !!stored.clef,
+            phone_trimmed_ignored: body.trimmed !== undefined,
+          },
+        });
+      } catch (err) {
+        throw err instanceof PlanInputsError ? ApplicationFailure.nonRetryable(err.message, 'ai_edit_plan_request_invalid') : err;
+      }
+    });
+  }
+
+  // Step 11 (guide S7): the text call, one Haiku call from the trimmed transcript, the busy times and the Clef mood (sim:
+  // run-textovertlay-suggets.py). The overlays it suggested are kept in the `plan_text` row for the variation and the plan. A failed call or
+  // an answer that is no JSON of the shape is made again with the same request, by the activity's retry policy (3 tries, Q14); then the
+  // edit fails and is refunded. `switches.text_overlays` off keeps no text and makes no call. A repeat of the step finds the row and does nothing.
+  planText(editId: string) {
+    return this.run(editId, 'text', async () => {
+      const edit = await this.job(editId);
+      if ((await this._stages.find(editId, 'plan_text', ''))?.answer) {
+        return;
+      }
+      const inputs = planInputsOf((await this._stages.find(editId, 'plan_inputs', ''))?.answer);
+      if (!inputs) {
+        throw ApplicationFailure.nonRetryable('The plan inputs are missing', 'ai_edit_plan_inputs_missing');
+      }
+      const switches = (edit.request as unknown as EditRequest).switches;
+      const keep = (overlays: unknown[], decision: string) =>
+        this._stages
+          .put({ editId, stage: 'plan_text', taskId: '', request: {}, answer: { overlays } as unknown as Prisma.InputJsonValue })
+          .then(() => this.trace(edit, { step: 'text', kind: 'decision', payload: { decision, overlays: overlays.length } }));
+      if (switches?.text_overlays === false) {
+        return keep([], 'text_off');
+      }
+      const prompt = buildTextPrompt({
+        words: inputs.sub.words,
+        activity: activityRows(inputs.eventlog),
+        clef: inputs.clef,
+        moodToText: switches?.clef_mood_to_text !== false,
+      });
+      const answer = await this._model.ask(edit, { step: 'text', call: 'text', prompt, timeoutMs: MODEL_CALL_TIMEOUT_MS, accept: parseOverlays });
+      await keep(parseOverlays(answer), 'text_overlays');
+    });
+  }
+
+  // Step 12 (guide S7): the effects call, from the trimmed transcript, the activity, the still stretches and the NO PICTURE times of the
+  // layout, the menu of the level (sim: run.py). One plain Haiku call and, when a Clef profile gave speaker moments or a known mood, the Clef
+  // call beside it; the Clef answer only adds to the plain one (`mergeEffects`), and a Clef call that fails or answers no JSON of the shape
+  // leaves the plain answer. A failed plain call, or an answer that is no JSON of the shape, is made again with the same request by the
+  // activity's retry policy (3 tries, Q14); then the edit fails and is refunded. The merged effects (and what the sim's `check` found, which
+  // only reports) are kept in the `plan_effects` row for the variation and the plan. Basic has no picture parts in its prompt (Q27 a); a
+  // picture the model names without them is dropped. A repeat of the step finds the row and does nothing.
+  planEffects(editId: string) {
+    return this.run(editId, 'effects', async () => {
+      const edit = await this.job(editId);
+      if ((await this._stages.find(editId, 'plan_effects', ''))?.answer) {
+        return;
+      }
+      const inputs = planInputsOf((await this._stages.find(editId, 'plan_inputs', ''))?.answer);
+      if (!inputs) {
+        throw ApplicationFailure.nonRetryable('The plan inputs are missing', 'ai_edit_plan_inputs_missing');
+      }
+      const request = edit.request as unknown as EditRequest;
+      let registry: ReturnType<typeof buildRegistry>;
+      try {
+        registry = buildRegistry({ level: edit.level, switches: request.switches, capabilities: request.capabilities });
+      } catch {
+        throw ApplicationFailure.nonRetryable('The level of the edit is not known', 'ai_edit_level_unknown');
+      }
+      const built = buildEffectsPrompts({
+        registry,
+        words: inputs.sub.words,
+        eventlog: inputs.eventlog,
+        cuts: inputs.cuts,
+        tm: inputs.tm,
+        clef: inputs.clef,
+        moodToText: request.switches?.clef_mood_to_text !== false,
+      });
+      // side by side as the sim does; a failure of the Clef call never fails the step
+      const plainCall = this._model.ask(edit, { step: 'effects', call: 'effects', prompt: built.plain, timeoutMs: MODEL_CALL_TIMEOUT_MS, accept: parsePlainEffects });
+      const clefCall = built.clef
+        ? this._model
+            .ask(edit, { step: 'effects', call: 'effects_clef', prompt: built.clef, timeoutMs: MODEL_CALL_TIMEOUT_MS })
+            .then((text): string | null => text, (): string | null => null)
+        : Promise.resolve(null);
+      const plain = parsePlainEffects(await plainCall);
+      const clefAnswer = await clefCall;
+      const clefItems = clefAnswer === null ? null : parseEffects(clefAnswer);
+      const merged = clefItems ? mergeEffects(plain, clefItems, built.spans, built.context, built.mood, transcript(inputs.sub.words)) : null;
+      const kept = registry.allowed.has('icon') ? (merged?.merged ?? plain) : dropPictures(merged?.merged ?? plain);
+      const problems = checkEffects(kept, built.context);
+      await this._stages.put({
+        editId,
+        stage: 'plan_effects',
+        taskId: '',
+        request: {},
+        answer: { effects: kept, clef_merge: merged?.info ?? null, problems } as unknown as Prisma.InputJsonValue,
+      });
+      await this.trace(edit, {
+        step: 'effects',
+        kind: 'decision',
+        payload: {
+          decision: 'effects',
+          level: edit.level,
+          plain: plain.length,
+          clef_call: !built.clef ? 'none' : clefAnswer === null ? 'failed' : clefItems ? 'merged' : 'bad_shape',
+          added: merged?.info.added.length ?? 0,
+          skipped: merged?.info.skipped.length ?? 0,
+          effects: kept.length,
+          pictures_dropped: (merged?.merged ?? plain).length - kept.length,
+          problems,
+        },
+      });
+    });
+  }
+
+  // Step 13 (Heavy, `apply_broll`): the B-roll call, from the trimmed transcript and one fact line per allowed chunk (sim: broll.py:run), made beside the
+  // effects call. Its choices are kept in the `plan_broll` row; `planBroll` then picks and asks for one clip at a time. The step never stops the edit
+  // (S10): no Pexels key, no chunk, a layout that cannot be read, or a failed call keep no choice and the edit goes on without B-roll. A bad answer is
+  // read as the sim reads it (no choice), never asked again. A repeat of the step finds the row and does nothing.
+  planBrollCall(editId: string) {
+    return this.run(editId, 'broll', async () => {
+      const edit = await this.job(editId);
+      if ((await this._stages.find(editId, 'plan_broll', ''))?.answer) {
+        return;
+      }
+      const inputs = planInputsOf((await this._stages.find(editId, 'plan_inputs', ''))?.answer);
+      if (!inputs) {
+        throw ApplicationFailure.nonRetryable('The plan inputs are missing', 'ai_edit_plan_inputs_missing');
+      }
+      const state = newBrollState(inputs.output_ms);
+      const keep = (decision: string, payload?: object) =>
+        this._stages
+          .put({ editId, stage: 'plan_broll', taskId: '', request: {}, answer: state as unknown as Prisma.InputJsonValue })
+          .then(() => this.trace(edit, { step: 'broll', kind: 'decision', payload: { decision, max: state.max, ...payload } }));
+      if (!this._pexels.isConfigured()) {
+        return keep('broll_off', { reason_code: 'not_configured' });
+      }
+      const words = spokenWords(inputs.sub.words);
+      const rows = brollChunks(words, inputs.output_ms);
+      if (!rows.length) {
+        state.log.push(
+          `the middle (${formatG(BROLL_START_GUARD_S)} s to ${formatG(inputs.output_ms / 1000 - BROLL_END_GUARD_S)} s) is shorter than ${formatG(MIDDLE_MIN_MS / 1000)} s or holds no whole sentence: no chunks, no model call`
+        );
+        return keep('broll_none', { reason_code: 'no_chunks' });
+      }
+      const layout = layoutOf(inputs.eventlog, words);
+      if (!layout) {
+        return keep('broll_off', { reason_code: 'layout_unreadable' });
+      }
+      for (const chunk of rows) {
+        chunk.facts = factLine(layout, chunk.start_ms, chunk.end_ms);
+      }
+      let answer: string;
+      try {
+        answer = await this._model.ask(edit, {
+          step: 'broll',
+          call: 'broll',
+          prompt: buildBrollPrompt(words, rows, state.max),
+          timeoutMs: MODEL_CALL_TIMEOUT_MS,
+        });
+      } catch (err) {
+        return keep('broll_off', { reason_code: 'model_call_failed', error_class: (err as Error)?.name ?? 'Error' });
+      }
+      Object.assign(state, parseBroll(answer, rows, words, sentenceSpans(words), state.max));
+      await keep('broll_choices', { chunks: state.chunks.length, needing: state.chunks.filter((c) => c.needs_broll).length, choices: state.choices.length, rejected: state.rejected });
+    });
+  }
+
+  // Steps 13-14, one round trip per clip (Q11 a, the sim's `used` set): settles the phone's answer to the task `answeredTaskId` (a `cut_broll` task: a
+  // clip that was cut is kept and its Pexels id is used from now on, any other answer leaves that choice without a clip), then picks the clip of the
+  // next choice (Pexels search `show`, then `show_backup`; none usable skips the choice) and answers it as the next `cut_broll` task with one item, or
+  // null when no choice is left. Nothing here stops the edit (S10). Everything is read from the `plan_broll` row and written back once at the end,
+  // so a repeat of the step settles nothing twice and asks for the same clip again.
+  planBroll(editId: string, answeredTaskId?: string): Promise<{ ask: AiEditPhoneAsk | null }> {
+    return this.run(editId, 'broll', async () => {
+      const edit = await this.job(editId);
+      const state = brollStateOf((await this._stages.find(editId, 'plan_broll', ''))?.answer);
+      if (!state) {
+        throw ApplicationFailure.nonRetryable('The B-roll choices are missing', 'ai_edit_broll_missing');
+      }
+      if (answeredTaskId !== undefined && state.pending) {
+        const result = (await this._stages.find(editId, 'broll-results', answeredTaskId))?.request as unknown as { clips?: PhoneClip[] } | undefined;
+        const chunk = state.pending.chunk;
+        const settled = state.answered.length;
+        settleClip(state, answeredTaskId, result?.clips);
+        if (state.answered.length > settled) {
+          await this.trace(edit, {
+            step: 'broll',
+            kind: 'decision',
+            payload: { decision: state.clips[chunk] ? 'broll_cut' : 'broll_not_cut', chunk, used: state.used.length, ...(state.clips[chunk] ? {} : { why: state.skipped[state.skipped.length - 1]?.why }) },
+          });
+        }
+      }
+      const logged = state.log.length;
+      // a step that already picked (and was tried again) asks for the same clip again
+      const item = state.pending ? state.pending.item : await pickNext(state, (query) => this._pexels.search(query));
+      await this._stages.put({ editId, stage: 'plan_broll', taskId: '', request: {}, answer: state as unknown as Prisma.InputJsonValue });
+      await this.trace(edit, {
+        step: 'broll',
+        kind: 'decision',
+        payload: { decision: item ? 'broll_pick' : 'broll_done', ...(item ? { chunk: item.chunk, pexels_id: item.pexels_id, n: item.n } : { clips: Object.keys(state.clips).length, skipped: state.skipped.length }), log: state.log.slice(logged) },
+      });
+      return { ask: item ? { kind: 'cut_broll', items: [item] } : null };
+    });
+  }
+
+  // Step 15 (guide S7, Q12 b): the variation call, made while the phone cuts the B-roll and the pictures are searched. The core decisions (the text overlays of
+  // `plan_text` and the effects of `plan_effects`, ids t1.. and e1.., moved onto their anchor words) go to one Haiku call that chooses how each looks; code keeps
+  // only the allowed values (sim: run-variation.py). The items with their variation are kept in the `plan_variation` row for the plan. A failed call, or an
+  // answer that is no JSON of the shape, is made again with the same request by the activity's retry policy (3 tries, Q14); then the edit fails and is refunded.
+  // A repeat of the step finds the row and does nothing.
+  planVariation(editId: string) {
+    return this.run(editId, 'variation', async () => {
+      const edit = await this.job(editId);
+      if ((await this._stages.find(editId, 'plan_variation', ''))?.answer) {
+        return;
+      }
+      const inputs = planInputsOf((await this._stages.find(editId, 'plan_inputs', ''))?.answer);
+      if (!inputs) {
+        throw ApplicationFailure.nonRetryable('The plan inputs are missing', 'ai_edit_plan_inputs_missing');
+      }
+      const overlays = ((await this._stages.find(editId, 'plan_text', ''))?.answer as { overlays?: TextOverlay[] } | null | undefined)?.overlays;
+      const effects = ((await this._stages.find(editId, 'plan_effects', ''))?.answer as { effects?: EffectItem[] } | null | undefined)?.effects;
+      if (!Array.isArray(overlays) || !Array.isArray(effects)) {
+        throw ApplicationFailure.nonRetryable('The text and effects decisions are missing', 'ai_edit_plan_decisions_missing');
+      }
+      const request = edit.request as unknown as EditRequest;
+      let registry: ReturnType<typeof buildRegistry>;
+      try {
+        registry = buildRegistry({ level: edit.level, switches: request.switches, capabilities: request.capabilities });
+      } catch {
+        throw ApplicationFailure.nonRetryable('The level of the edit is not known', 'ai_edit_level_unknown');
+      }
+      const words = spokenWords(inputs.sub.words);
+      const timingNotes: string[] = [];
+      const core = coreItems(
+        { overlays, effects, words, layout: layoutOf(inputs.eventlog, words), punchMs: punchTimes(inputs.cuts, inputs.tm), limitS: registry.stillLimitS },
+        timingNotes
+      );
+      const text = phoneTextOptions(request.capabilities);
+      const { items, options, prompt } = prepareVariation(core, text);
+      const answer = await this._model.ask(edit, { step: 'variation', call: 'variation', prompt, timeoutMs: MODEL_CALL_TIMEOUT_MS, accept: parseChoices });
+      const variationNotes: string[] = [];
+      applyChoices(items, options, parseChoices(answer), variationNotes);
+      const kept: VariationAnswer = {
+        palette: CONTRACT_MIRROR.palette.multi,
+        color_names: COLOR_NAMES,
+        items,
+        timing_notes: timingNotes,
+        variation_notes: variationNotes,
+      };
+      await this._stages.put({ editId, stage: 'plan_variation', taskId: '', request: {}, answer: kept as unknown as Prisma.InputJsonValue });
+      await this.trace(edit, {
+        step: 'variation',
+        kind: 'decision',
+        payload: {
+          decision: 'variation',
+          level: edit.level,
+          items: items.length,
+          texts: items.filter((i) => i.kind === 'text').length,
+          timing_notes: timingNotes,
+          variation_notes: variationNotes,
+        },
+      });
+    });
+  }
+
+  // Steps 17-19 (Standard, Heavy): one round of the pictures (`AiVideoEditPicturesService`). Round 0 searches (beside the variation); a later round
+  // reads the phone's answer to the task `answeredTaskId` (`check_icons` or `measure_pictures`) and goes on: the picks, then the measures. Answers
+  // the next task, or null when the pictures are done. The placement on the top band (Step 20) is `PlanBuild.placePictures`, run by `planBuild`
+  // from the `plan_pictures` row (`picturesStateOf`, `assetForOf`, `measuredPictureOf`).
+  planPictures(editId: string, round: number, answeredTaskId?: string): Promise<{ ask: AiEditPhoneAsk | null }> {
+    return this.run(editId, 'pictures', () => this._pictures.round(editId, round, answeredTaskId));
+  }
+
+  // Steps 16-24: the plan, to its end (sim: build-plan.py, `build_with_picture_priority`): the decisions of the variation, the pictures the phone measured and
+  // the B-roll it cut, built into the plan on the 9:16 layout (the pictures on the top band, the texts, the late guards, the B-roll, the picture-priority passes).
+  // The plan, its placement table, the pictures table and the smooth-zoom report are kept in the `plan_build` row for the gates and the answer; the build log
+  // goes to the trace only. The plan is no phone answer yet (`edit.plan` is set by `answerPlan`). A repeat of the step finds the row and does nothing.
+  planBuild(editId: string) {
+    return this.run(editId, 'build', async () => {
+      const edit = await this.job(editId);
+      if ((await this._stages.find(editId, 'plan_build', ''))?.answer) {
+        return;
+      }
+      const inputs = planInputsOf((await this._stages.find(editId, 'plan_inputs', ''))?.answer);
+      const variation = variationOf((await this._stages.find(editId, 'plan_variation', ''))?.answer);
+      if (!inputs || !variation) {
+        throw ApplicationFailure.nonRetryable('The plan inputs are missing', 'ai_edit_plan_inputs_missing');
+      }
+      const request = edit.request as unknown as EditRequest;
+      const registry = this.registryOf(edit);
+      // no pictures row (Basic, or the pictures are off): no picture has an asset; no B-roll row: no clip
+      const pictures = picturesStateOf((await this._stages.find(editId, 'plan_pictures', ''))?.answer);
+      const built = buildWithPicturePriority({
+        input: buildInputOf(inputs, variation, request.switches, registry.ecOn),
+        assetFor: pictures ? assetForOf(pictures) : () => false,
+        measureOf: pictures ? measuredPictureOf(pictures) : () => null,
+        broll: brollStateOf((await this._stages.find(editId, 'plan_broll', ''))?.answer),
+        meta: { sessionId: edit.sessionId, level: edit.level, contractVersion: CONTRACT_MIRROR.contract_version },
+        cuts: { source_ms: inputs.source_ms, output_ms: inputs.output_ms, cuts: inputs.cuts, tm: inputs.tm },
+      });
+      await this._stages.put({
+        editId,
+        stage: 'plan_build',
+        taskId: '',
+        request: {},
+        answer: {
+          plan: built.plan,
+          placement: built.placement,
+          // jsonb keeps no key order: the gates read the placement table in the build's order (`placementInOrder`)
+          placement_order: Object.keys(built.placement),
+          pictures: built.pictures,
+          smooth_zoom: built.smooth_zoom,
+        } as unknown as Prisma.InputJsonValue,
+      });
+      await this.trace(edit, {
+        step: 'build',
+        kind: 'decision',
+        payload: {
+          decision: 'plan',
+          level: edit.level,
+          items: built.plan.items.length,
+          assets: built.plan.assets.length,
+          pictures_placed: built.pictures.filter((p) => p.status !== 'left out').length,
+          pictures_left_out: built.pictures.filter((p) => p.status === 'left out').length,
+          shrunk: built.smooth_zoom?.shrunk ?? {},
+          log: built.log,
+        },
+      });
+    });
+  }
+
+  // Step 25: the server's gates on the plan (sim: `run-all.py:gates`, `check-word-sync.py` and `check-layout.py`), on what the build kept. The lines the sim prints
+  // go to the trace; a failing gate stops the edit with a failure that is not retried (Q15 a): the workflow fails it and gives the credits back, the trace stays
+  // for the developer. A repeat of the step runs the same gates on the same rows.
+  checkGates(editId: string) {
+    return this.run(editId, 'gates', async () => {
+      const edit = await this.job(editId);
+      const { built, inputs, variation } = await this.builtPlan(editId);
+      const request = edit.request as unknown as EditRequest;
+      const result = runGates({
+        decisions: variation.items as unknown as Decision[],
+        plan: built.plan,
+        placement: placementInOrder(built.placement, built.placement_order),
+        eventlog: inputs.eventlog as unknown as LayoutEventLog,
+        words: inputs.sub.words,
+        cutPoints: cutPointsOf(inputs.cuts, inputs.tm),
+        // the clips the phone cut (sim: the clip files of the run's folder)
+        cutAssets: new Set(Object.values(brollStateOf((await this._stages.find(editId, 'plan_broll', ''))?.answer)?.clips ?? {}).map((clip) => clip.asset_id)),
+        stillLimitS: this.registryOf(edit).stillLimitS,
+        firstSecondGuard: request.switches?.first_second_guard !== false,
+      });
+      await this.trace(edit, {
+        step: 'gates',
+        kind: 'output',
+        ok: result.ok,
+        payload: {
+          decision: result.ok ? 'gates_passed' : 'gates_failed',
+          word_sync: result.wordSync.lines,
+          layout: result.layout.lines,
+          fails: [...result.wordSync.fails, ...result.layout.fails],
+        },
+      });
+      if (!result.ok) {
+        throw ApplicationFailure.nonRetryable(failureText(result), 'ai_edit_gate_failed');
+      }
+    });
+  }
+
+  // Step 25: answers the `plan` row of the poll with the plan the build kept (plan.json, its assets inside; `PlanParser` reads `plan.assets`), once the gates
+  // passed. `edit.plan` stays unset until the end (the old READY path). Writing the row again replaces the same row.
+  answerPlan(editId: string) {
+    return this.run(editId, 'plan', async () => {
+      const edit = await this.job(editId);
+      const { built } = await this.builtPlan(editId);
+      await this._stages.put({ editId, stage: 'plan', taskId: '', request: {}, answer: built.plan as unknown as Prisma.InputJsonValue });
+      await this.trace(edit, {
+        step: 'plan',
+        kind: 'decision',
+        payload: { decision: 'plan_answered', items: built.plan.items.length, assets: built.plan.assets.length },
+      });
+    });
+  }
+
+  // What the build kept (`plan_build`) with the plan inputs and the variation it was built from; none of them is a reason retrying can change.
+  private async builtPlan(editId: string) {
+    const built = (await this._stages.find(editId, 'plan_build', ''))?.answer as unknown as
+      | { plan: PlanDoc; placement: Placement; placement_order?: string[] }
+      | null
+      | undefined;
+    const inputs = planInputsOf((await this._stages.find(editId, 'plan_inputs', ''))?.answer);
+    const variation = variationOf((await this._stages.find(editId, 'plan_variation', ''))?.answer);
+    if (!built?.plan || !inputs || !variation) {
+      throw ApplicationFailure.nonRetryable('The plan is missing', 'ai_edit_plan_inputs_missing');
+    }
+    return { built, inputs, variation };
+  }
+
+  // The effect registry of the edit's level and switches; a level the edit does not know is a reason retrying cannot change.
+  private registryOf(edit: { level: string; request: Prisma.JsonValue }) {
+    const request = edit.request as unknown as EditRequest;
+    try {
+      return buildRegistry({ level: edit.level, switches: request.switches, capabilities: request.capabilities });
+    } catch {
+      throw ApplicationFailure.nonRetryable('The level of the edit is not known', 'ai_edit_level_unknown');
+    }
+  }
+
+  // Steps 29-30 (guide S7): the sound calls after the phone's `sound-request` (task id `taskId`: the render's length and the voice loudness). The
+  // moments call (not at Basic; `switches.sound_effects`) and the music call (`switches.music_bed`) run side by side, as the sim's; code snaps each moment
+  // onto its word or visual and picks a library file for it with `Random(seed)`, and shortlists the music tracks and puts the best five in the order
+  // `Random(seed + 1)` gives (seed = crc32(edit id) % 100000, Q20). What was picked is kept in the `sound_picks` row; the answer is the `measure_openings`
+  // task for the phone (the candidates in order), or null when there is no music to check. A failed call, or an answer that is no JSON of the shape, is
+  // made again with the same request by the activity's retry policy (3 tries, Q14); then the edit fails and is refunded. Without
+  // AI_EDIT_SOUNDS_BASE_URL no file can be served: the edit has no sound (traced), as an edit without Clef or B-roll keys. A repeat of the step finds
+  // the row and answers the same task.
+  soundCalls(editId: string, taskId: string): Promise<{ ask: AiEditPhoneAsk | null }> {
+    return this.run(editId, 'sound', async () => {
+      const edit = await this.job(editId);
+      const kept = soundPicksOf((await this._stages.find(editId, 'sound_picks', ''))?.answer);
+      if (kept) {
+        return { ask: kept.ask };
+      }
+      const asked = (await this._stages.find(editId, 'sound-request', taskId))?.request as unknown as { duration_s?: number; voice_lufs?: number } | undefined;
+      if (typeof asked?.duration_s !== 'number' || typeof asked?.voice_lufs !== 'number') {
+        throw ApplicationFailure.nonRetryable('The sound request is missing', 'ai_edit_sound_request_missing');
+      }
+      const { built, inputs } = await this.builtPlan(editId);
+      const request = edit.request as unknown as EditRequest;
+      const flow = soundFlowOf({ level: edit.level, switches: request.switches, options: request.options });
+      const seed = soundSeedOf(edit.id);
+      const durationS = asked.duration_s;
+      const picks: SoundPicks = {
+        seed,
+        duration_s: durationS,
+        voice_lufs: asked.voice_lufs,
+        cap: effectCap(durationS),
+        effects: [],
+        dropped: [],
+        notes: [],
+        clef_sfx: [],
+        shortlist: null,
+        ask: null,
+      };
+      const keep = async (decision: string, payload?: object) => {
+        await this._stages.put({ editId, stage: 'sound_picks', taskId: '', request: { task_id: taskId }, answer: picks as unknown as Prisma.InputJsonValue });
+        await this.trace(edit, { step: 'sound', kind: 'decision', payload: { decision, seed, ...payload } });
+        return { ask: picks.ask };
+      };
+      const base = soundBaseUrlOf(process.env.AI_EDIT_SOUNDS_BASE_URL);
+      if (!base) {
+        this._logger.warn('AI_EDIT_SOUNDS_BASE_URL is not set: the edit has no sound');
+        return keep('sound_off', { reason_code: 'base_url_missing' });
+      }
+      if (!flow.effects && !flow.music) {
+        return keep('sound_off', { reason_code: 'switches_off' });
+      }
+
+      const lib = soundLibrary();
+      const lists = closedLists(lib);
+      const tags = flow.clefTags ? clefTags() : noClefTags();
+      const words = spokenWords(inputs.sub.words);
+      const transcribed = transcript(inputs.sub.words);
+      const vis = soundVisuals(built.plan.items as unknown as SoundPlanItem[]);
+      // the Clef profile in output time (sim: sound.py PROFILE; null without Clef)
+      const momentsText = flow.effects ? momentsPrompt(lists.sfx, picks.cap, transcribed, visualLines(vis), clefMoodPeakLines(inputs.clef)) : null;
+      const musicText = flow.music ? musicPrompt(lists.music, transcribed, clefMusicLine(inputs.clef)) : null;
+      const [momentsAnswer, musicAnswerText] = await Promise.all([
+        momentsText === null ? null : this._model.ask(edit, { step: 'sound', call: 'moments', prompt: momentsText, timeoutMs: MODEL_CALL_TIMEOUT_MS, accept: parseMoments }),
+        musicText === null ? null : this._model.ask(edit, { step: 'sound', call: 'music', prompt: musicText, timeoutMs: MODEL_CALL_TIMEOUT_MS, accept: parseMusic }),
+      ]);
+
+      const rngFx = new PyRandom(seed);
+      const rngMu = new PyRandom(seed + 1);
+      const ctx: PlaceContext = {
+        words,
+        vis,
+        drawing: drawingWindows(activityRows(inputs.eventlog)),
+        cutPointsS: punchTimes(inputs.cuts, inputs.tm).map((p) => p / 1000),
+        durationS,
+      };
+      const rawMoments = momentsAnswer === null ? [] : parseMoments(momentsAnswer);
+      const placedMoments = placeMoments(rawMoments, lists.sfx, ctx, picks.notes);
+      const visEffect = new Map(vis.map((v) => [v.id, v.effect]));
+      for (const m of placedMoments.kept) {
+        if (m.visual_id) {
+          m.visual_effect = visEffect.get(m.visual_id);
+        }
+      }
+      const dropped: DroppedMoment[] = placedMoments.dropped;
+      const clefSfx: ClefLogRow[] = [];
+      const placed = pickEffects(placedMoments.kept, { lib, tags, spans: speechSpans(words), durationS, drawing: ctx.drawing, cutPointsS: ctx.cutPointsS }, rngFx, dropped, picks.notes, clefSfx);
+      picks.effects = placed.map((p) => effectRow(p, asked.voice_lufs as number));
+      picks.dropped = dropped;
+      picks.clef_sfx = clefSfx;
+      if (musicAnswerText !== null) {
+        picks.shortlist = musicShortlist(parseMusic(musicAnswerText), lib, tags, durationS, rngMu, picks.notes);
+        const items = picks.shortlist.candidates.map((candidate) => {
+          const f = lib.music.find((item) => item.id === candidate.id)!;
+          return {
+            file_id: f.id,
+            url: soundUrlOf(base, f),
+            sha256: f.sha256,
+            start_s: candidate.start_s,
+            beat_ms: f.beat_ms || 0,
+            loop_end_ms: f.loop_end_ms || f.duration_ms,
+            duration_ms: f.duration_ms,
+          };
+        });
+        picks.ask = items.length ? { kind: 'measure_openings', items } : null;
+      }
+      return keep('sound_picks', {
+        moments_asked: momentsAnswer === null ? null : rawMoments.length,
+        moments_kept: placedMoments.kept.length,
+        effects: picks.effects.length,
+        music_candidates: picks.shortlist?.candidates.length ?? null,
+      });
+    });
+  }
+
+  // Step 31 (guide S7), Q19: the music opening rule and the `sound` row of the poll, after the phone's `music-openings` (task id `answeredTaskId`, when
+  // the music was asked): the first candidate whose opening is within 3 dB of its body wins, else the closest. The `sound` row (guide S6 item 9) has the
+  // effects and the music with the numbers of the mix, each file's URL and sha256, and the inhales to turn down (output seconds); no envelope (Q22 a).
+  // The sim's whole `sounds.json` record goes to the trace. Writing the row again replaces the same row.
+  soundAnswer(editId: string, answeredTaskId?: string) {
+    return this.run(editId, 'sound', async () => {
+      const edit = await this.job(editId);
+      const picks = soundPicksOf((await this._stages.find(editId, 'sound_picks', ''))?.answer);
+      if (!picks) {
+        throw ApplicationFailure.nonRetryable('The sound picks are missing', 'ai_edit_sound_picks_missing');
+      }
+      const inputs = planInputsOf((await this._stages.find(editId, 'plan_inputs', ''))?.answer);
+      const request = edit.request as unknown as EditRequest;
+      const flow = soundFlowOf({ level: edit.level, switches: request.switches, options: request.options });
+      const tags = flow.clefTags ? clefTags() : noClefTags();
+      const lib = soundLibrary();
+      const base = soundBaseUrlOf(process.env.AI_EDIT_SOUNDS_BASE_URL);
+      const notes = [...picks.notes];
+      const answer: SoundAnswer = {
+        seed: picks.seed,
+        effects: [],
+        music: null,
+        inhales_ducked_s: inhalesDucked(inputs?.inhales_kept_src, inputs?.tm ?? null),
+      };
+      let music: ReturnType<typeof musicRow> | null = null;
+      if (base) {
+        answer.effects = picks.effects.map((row) => {
+          const item = lib.sfx.find((f) => f.id === row.file_id)!;
+          return effectAnswer(row, item, soundUrlOf(base, item));
+        });
+        if (picks.shortlist) {
+          const openings = answeredTaskId
+            ? (((await this._stages.find(editId, 'music-openings', answeredTaskId))?.request as unknown as { openings?: MusicOpening[] } | undefined)?.openings ?? [])
+            : [];
+          const choice = chooseOpening(picks.shortlist, lib, openings);
+          if (choice) {
+            if (choice.note) {
+              notes.push(choice.note);
+            }
+            music = musicRow(picks.shortlist, choice, picks.duration_s, picks.voice_lufs, tags);
+            answer.music = musicAnswer(music, choice.f, soundUrlOf(base, choice.f));
+          }
+        }
+      }
+      await this._stages.put({ editId, stage: 'sound', taskId: '', request: {}, answer: answer as unknown as Prisma.InputJsonValue });
+      await this.trace(edit, {
+        step: 'sound',
+        kind: 'output',
+        payload: {
+          decision: 'sound_answered',
+          ...soundReport({
+            seed: picks.seed,
+            cap: picks.cap,
+            durationS: picks.duration_s,
+            voiceLufs: picks.voice_lufs,
+            effects: answer.effects.length ? picks.effects : [],
+            music,
+            dropped: picks.dropped,
+            notes,
+            cutPointsS: inputs ? punchTimes(inputs.cuts, inputs.tm).map((p) => p / 1000) : [],
+            inhales: answer.inhales_ducked_s,
+            tags: Object.keys(tags.tags).length ? tags : null,
+            clefSfx: picks.clef_sfx,
+            clefMusic: picks.shortlist?.clef_music ?? [],
+          }),
+        },
+      });
+    });
+  }
+
+  // Runs a step: a `metric` row with its duration when it ends, an `error` row (codes only) when it throws; the error goes on
+  // as it came, so Temporal retries or fails it as the workflow's policy says (Q14).
+  private async run<T>(editId: string, step: TraceStep, work: () => Promise<T> | T): Promise<T> {
+    const edit = await this.job(editId);
+    const started = Date.now();
+    try {
+      const result = await work();
+      await this.trace(edit, { step, kind: 'metric', durationMs: Date.now() - started, ok: true });
+      return result;
+    } catch (err) {
+      await this.trace(edit, {
+        step,
+        kind: 'error',
+        durationMs: Date.now() - started,
+        ok: false,
+        payload: failureCause(err, step, activityTrace().attempt),
+      });
+      throw err;
+    }
+  }
+
+  // The edit a step works on; a missing one is a reason retrying cannot change.
+  private async job(editId: string) {
+    const edit = await this._edits.getEditById(editId);
+    if (!edit) {
+      throw ApplicationFailure.nonRetryable('Edit not found', 'ai_video_edit_stop');
+    }
+    return edit;
+  }
+
+  // Appends a trace row with the ids that tie it to the edit and the workflow run; never fails the step.
+  private async trace(edit: { id: string; sessionId: string }, entry: TraceEntry) {
+    try {
+      const activity = activityTrace();
+      await this._trace.record(edit.id, {
+        ...entry,
+        attempt: entry.attempt ?? activity.attempt,
+        payload: { ...correlation(edit, undefined, activity), ...(entry.payload as object | undefined) },
+      });
+    } catch (err) {
+      this._logger.warn(`A trace row could not be recorded: ${(err as Error)?.name}`);
+    }
+  }
+}

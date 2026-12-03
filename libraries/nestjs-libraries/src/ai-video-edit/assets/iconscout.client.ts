@@ -75,6 +75,32 @@ export const readHits = (json: any, kind: AssetKind): IconscoutHit[] => {
   return hits;
 };
 
+// AI edit flow v2 (guide V4, sim: build-plan.py:search): one search result the pick call can show: the item's uuid, its name and its file url (a PNG for a
+// static icon, the mp4 preview for a clip).
+export interface IconscoutItem {
+  id: string;
+  name: string;
+  url: string;
+}
+
+// The items of a search answer as the sim reads them (`search`): `response.items` is a list or a map with `data`; each item needs a `uuid` and a `name` and a
+// file url: a clip's `urls.thumb` (an mp4), a static icon's `urls.png_256`, else `png_128`. The caller keeps the first of them (the phone checks a static
+// icon on a dark background, the clip's first 8 are kept as they come).
+export const readItems = (json: any, lottie: boolean): IconscoutItem[] => {
+  const items = json?.response?.items;
+  const list: any[] = Array.isArray(items) ? items : Array.isArray(items?.data) ? items.data : [];
+  const out: IconscoutItem[] = [];
+  for (const item of list) {
+    const urls = item?.urls && typeof item.urls === 'object' ? item.urls : {};
+    const url: string = (lottie ? urls.thumb : urls.png_256 || urls.png_128) || '';
+    const ok = lottie ? typeof url === 'string' && pathOf(url).endsWith('.mp4') : !!url;
+    if (item?.uuid && item?.name && ok && typeof url === 'string') {
+      out.push({ id: item.uuid, name: item.name, url });
+    }
+  }
+  return out;
+};
+
 @Injectable()
 export class IconscoutClient {
   // The network call: the global fetch (a test sets another).
@@ -101,6 +127,20 @@ export class IconscoutClient {
       headers: { 'Client-ID': process.env.ICONSCOUT_CLIENT_ID! },
     });
     return readHits(await this.json(response), kind);
+  }
+
+  // AI edit flow v2 (guide V4, sim: build-plan.py:search): the same GET as the sim: `item`, `icon` or `lottie`, 20 per page, page 1, and for a static icon only
+  // the free ones (a premium thumbnail carries a watermark). Throws IconscoutError on a refusal, a timeout or an answer that is not one.
+  async searchItems(query: string, lottie: boolean): Promise<IconscoutItem[]> {
+    const params = new URLSearchParams({ query, product_type: 'item', asset: lottie ? 'lottie' : 'icon', per_page: '20', page: '1' });
+    if (!lottie) {
+      params.set('price', 'free');
+    }
+    const response = await this.call(`${API}/search?${params}`, {
+      method: 'GET',
+      headers: { 'Client-ID': process.env.ICONSCOUT_CLIENT_ID!, Accept: 'application/json' },
+    });
+    return readItems(await this.json(response), lottie);
   }
 
   // Downloads the file of a hit: the url of the search answer, fetched directly (no key, no credits). Throws

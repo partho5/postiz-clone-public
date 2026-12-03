@@ -9,6 +9,7 @@ import {
   IsInt,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -259,6 +260,124 @@ export class AiEditChapterDto {
   region?: AiEditRectDto;
 }
 
+// The flow v2 switches (guide S9, Q25): every sim switch in snake case plus the production ones. Booleans, except `ec_effects`
+// (the effect ids of the collection that are on). An absent switch keeps the sim's default.
+export const AI_EDIT_BOOLEAN_SWITCHES = [
+  'silence_trim',
+  'clef',
+  'clef_mood_to_text',
+  'smooth_zoom',
+  'effect_variety',
+  'zoom_blur',
+  'effect_collection',
+  'effect_variations',
+  'nonlinear_pace',
+  'first_second_guard',
+  'apply_broll',
+  'pictures',
+  'music_bed',
+  'sound_effects',
+  'clef_profile',
+  'text_overlays',
+];
+export const AI_EDIT_SWITCH_NAMES = [...AI_EDIT_BOOLEAN_SWITCHES, 'ec_effects'];
+
+// Most effect ids `ec_effects` may carry.
+export const AI_EDIT_MAX_EC_EFFECTS = 100;
+
+// A switches object names only switches this server knows (the route's pipe does not strip unknown keys).
+@ValidatorConstraint({ name: 'knownSwitchNames' })
+class KnownSwitchNames implements ValidatorConstraintInterface {
+  // True when every key is a switch name.
+  validate(value: unknown) {
+    return (
+      !!value &&
+      typeof value === 'object' &&
+      Object.keys(value).every((key) => AI_EDIT_SWITCH_NAMES.includes(key))
+    );
+  }
+
+  // The message of a switches object with another key.
+  defaultMessage() {
+    return `switches may only name: ${AI_EDIT_SWITCH_NAMES.join(', ')}`;
+  }
+}
+
+// The switches object of the request: one optional field per name of `AI_EDIT_SWITCH_NAMES`.
+export class AiEditSwitchesDto {
+  @IsOptional()
+  @IsBoolean()
+  silence_trim?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  clef?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  clef_mood_to_text?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  smooth_zoom?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  effect_variety?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  zoom_blur?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  effect_collection?: boolean;
+
+  // the ON list of the effect collection (effect ids)
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(AI_EDIT_MAX_EC_EFFECTS)
+  @IsString({ each: true })
+  @Matches(CAPABILITY_NAME, { each: true })
+  ec_effects?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  effect_variations?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  nonlinear_pace?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  first_second_guard?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  apply_broll?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  pictures?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  music_bed?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  sound_effects?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  clef_profile?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  text_overlays?: boolean;
+}
+
 // The user's switches.
 export class AiEditOptionsDto {
   @IsBoolean()
@@ -320,6 +439,25 @@ export class AiEditRequestDto {
   @Type(() => AiEditChapterDto)
   @ValidateNested({ each: true })
   chapters?: AiEditChapterDto[];
+
+  // `"v2"` asks for the flow v2 (the phone does the media work, the server plans); absent is today's flow, unchanged
+  @IsOptional()
+  @IsIn(['v2'])
+  flow?: 'v2';
+
+  // flow v2 only: the feature switches (S9); absent keeps the sim's defaults
+  @IsOptional()
+  @IsObject()
+  @Validate(KnownSwitchNames)
+  @Type(() => AiEditSwitchesDto)
+  @ValidateNested()
+  switches?: AiEditSwitchesDto;
+
+  // flow v2 only: the event log's `video.duration_ms`
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  event_log_duration_ms?: number;
 }
 
 // One AI edit of a recording at one level: where its words come from (a READY caption of the recording, else a

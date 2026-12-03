@@ -38,6 +38,20 @@ const DIRECTOR_TIMEOUT_MS = WRITER_TIMEOUT_MS;
 // A caption call is two tries as well; the caption activity has 10 minutes for a few platforms, a draft and a shorter retry each.
 const CAPTION_TIMEOUT_MS = 120 * 1000;
 
+// AI edit flow v2 (guide V4, sim: common.py:ask_claude): a free-text call writes at most 64000 tokens, thinking included, and names the
+// API version the sim used.
+const TEXT_MAX_TOKENS = 64000;
+const TEXT_API_VERSION = '2026-10-21';
+
+// One free-text call of flow v2: the prompt, and pictures (each after its text label, as URL blocks) shown before it.
+export interface EditTextRequest {
+  model: string;
+  effort: EditLlmEffort;
+  prompt: string;
+  images?: { label: string; url: string }[];
+  timeoutMs: number;
+}
+
 // The answer of a call as the schema's shape: only a finished answer that is valid JSON of that shape is an answer. A
 // refusal, a cut-off answer, an empty one or text that is not the shape is null (the text is never logged).
 const readAnswer = <T>(
@@ -123,6 +137,63 @@ export class AnthropicService implements EditLlmClient {
       CaptionSchema,
       CAPTION_TIMEOUT_MS
     );
+  }
+
+  // AI edit flow v2 (guide V4, sim: common.py:ask_claude): one call that answers free text, not a schema. Throws on a refusal or a call
+  // that failed (the caller decides what a missing answer means); a cut-off answer (max_tokens) is returned as it is, as the sim does.
+  async askText(request: EditTextRequest, usage?: LlmUsage[]): Promise<string> {
+    const startedAt = Date.now();
+    const inputChars = request.prompt.length + (request.images ?? []).reduce((sum, image) => sum + image.label.length, 0);
+    const content = request.images?.length
+      ? [
+          ...request.images.flatMap((image) => [
+            { type: 'text' as const, text: image.label },
+            { type: 'image' as const, source: { type: 'url' as const, url: image.url } },
+          ]),
+          { type: 'text' as const, text: request.prompt },
+        ]
+      : request.prompt;
+    let recorded = false;
+    try {
+      const response = await new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }).messages.create(
+        {
+          model: request.model,
+          max_tokens: TEXT_MAX_TOKENS,
+          thinking: { type: 'adaptive' },
+          output_config: { effort: request.effort },
+          messages: [{ role: 'user', content }],
+        },
+        { timeout: request.timeoutMs, maxRetries: 1, headers: { 'anthropic-version': TEXT_API_VERSION } }
+      );
+      const text = response.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+      const cached = response.usage.cache_read_input_tokens ?? 0;
+      const written = response.usage.cache_creation_input_tokens ?? 0;
+      usage?.push(
+        llmUsage({
+          model: response.model || request.model,
+          reported: {
+            input_tokens: response.usage.input_tokens + cached + written,
+            output_tokens: response.usage.output_tokens,
+            cached_tokens: cached,
+          },
+          inputChars,
+          outputChars: text.length,
+          startedAt,
+          ok: response.stop_reason !== 'refusal',
+          images: request.images?.length,
+        })
+      );
+      recorded = true;
+      if (response.stop_reason === 'refusal') {
+        throw new Error('The model refused');
+      }
+      return text;
+    } catch (err) {
+      if (!recorded) {
+        usage?.push(llmUsage({ model: request.model, inputChars, startedAt, ok: false }));
+      }
+      throw err;
+    }
   }
 
   private async complete<T>(

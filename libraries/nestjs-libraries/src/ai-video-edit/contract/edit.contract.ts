@@ -180,6 +180,11 @@ export interface EditRequest {
     note?: string;
     region?: { x: number; y: number; w: number; h: number };
   }[];
+  // Flow v2 (guide S6, S9): `"v2"` when the phone asks for it, the feature switches (names of S9, Q25) and the event log's
+  // `video.duration_ms`. Absent on every older phone, which gets today's flow.
+  flow?: 'v2';
+  switches?: { [name: string]: boolean | string[] | undefined; ec_effects?: string[] };
+  event_log_duration_ms?: number;
 }
 
 // One spoken word of the transcript, `i` counted from 0 over words only.

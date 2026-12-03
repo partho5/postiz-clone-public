@@ -25,7 +25,20 @@ export type TraceStep =
   | 'settle'
   | 'fail'
   | 'render_report'
-  | 'usage';
+  | 'usage'
+  // flow v2 (guide S6, S7, Q30): the stage of the workflow a row belongs to; `phone` is a hand-over with the phone
+  | 'phone'
+  | 'clef_profile'
+  | 'pause_labels'
+  | 'plan_request'
+  | 'text'
+  | 'effects'
+  | 'broll'
+  | 'variation'
+  | 'pictures'
+  | 'build'
+  | 'gates'
+  | 'sound';
 export type TraceKind = 'input' | 'output' | 'decision' | 'error' | 'metric';
 
 // `off` writes nothing, `meta` keeps counts, codes, sizes and hashes, `full` keeps the whole redacted JSON.

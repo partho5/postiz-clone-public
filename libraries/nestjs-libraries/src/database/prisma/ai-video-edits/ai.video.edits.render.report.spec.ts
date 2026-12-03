@@ -131,6 +131,17 @@ const report = (over: Record<string, unknown> = {}) =>
     ...over,
   });
 
+// The post-render checks as the app's PostChecks.toJson sends them: codes and numbers only.
+const POST_CHECKS = {
+  ok: false,
+  failed: 1,
+  checks: [
+    { name: 'sound_peak', ok: true, value: -3.2 },
+    { name: 'audio_lag', ratio: '9:16', ok: false, value: 142 },
+    { name: 'cuts_14', ratio: '4:5', ok: true },
+  ],
+};
+
 let savedMode: string | undefined;
 beforeEach(() => {
   savedMode = process.env.AI_EDIT_TRACE;
@@ -199,6 +210,67 @@ describe('ai.video-editing: render report', () => {
     expect(h.repository.rows).toHaveLength(2);
   });
 
+  it('tells the workflow of an edit of flow v2 that the render was reported, once per new report, and never fails for it', async () => {
+    const h = build();
+    h.edits.edits[0].request = { ...input.request, flow: 'v2' };
+    const signal = jest.fn().mockResolvedValue(undefined);
+    const temporal = { client: { getRawClient: () => ({ workflow: { getHandle: jest.fn(() => ({ signal })) } }) } };
+    const service = new AiVideoEditsService(h.edits as any, {} as any, {} as any, temporal as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace);
+
+    await service.renderReport(ORG, EDIT, report());
+    await service.renderReport(ORG, EDIT, report());
+
+    expect(signal).toHaveBeenCalledTimes(1);
+    expect(signal).toHaveBeenCalledWith('aiEditStage', { stage: 'render-report', taskId: 'attempt-1' });
+    signal.mockRejectedValue(new Error('no workflow'));
+    await expect(service.renderReport(ORG, EDIT, report({ attemptId: 'attempt-2' }))).resolves.toEqual({ ok: true, duplicate: false });
+  });
+
+  it('does not signal for an edit of today\'s flow', async () => {
+    const h = build();
+    const getRawClient = jest.fn();
+    const temporal = { client: { getRawClient } };
+    const service = new AiVideoEditsService(h.edits as any, {} as any, {} as any, temporal as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace);
+
+    await service.renderReport(ORG, EDIT, report());
+
+    expect(getRawClient).not.toHaveBeenCalled();
+  });
+
+  it('stores the post-render checks with the receipt, in full and in meta mode, and never lets them change the row or the edit', async () => {
+    for (const mode of ['full', 'meta']) {
+      process.env.AI_EDIT_TRACE = mode;
+      const h = build();
+
+      await expect(
+        h.service.renderReport(ORG, EDIT, report({ outputs: [{ ratio: '9:16', ok: true }], warnings: [], post_render_checks: POST_CHECKS }))
+      ).resolves.toEqual({ ok: true, duplicate: false });
+
+      const [row] = h.repository.rows;
+      expect(row).toMatchObject({ step: 'render_report', ok: true });
+      expect(row.payload.post_render_checks).toEqual({
+        ok: false,
+        failed: 1,
+        count: 3,
+        checks: {
+          c1: { code: 'sound_peak', ok: true, value: -3.2 },
+          c2: { code: 'audio_lag', ratio: '9:16', ok: false, value: 142 },
+          c3: { code: 'cuts_14', ratio: '4:5', ok: true },
+        },
+      });
+      // a failed check changes nothing of the edit
+      expect(h.edits.edits[0]).toMatchObject({ status: 'READY', cost: 3, error: null });
+    }
+  });
+
+  it('keeps a receipt without the field exactly as before', async () => {
+    const h = build();
+
+    await h.service.renderReport(ORG, EDIT, report());
+
+    expect(h.repository.rows[0].payload).not.toHaveProperty('post_render_checks');
+  });
+
   it('answers the phone even when the trace cannot be written', async () => {
     const h = build();
     h.repository.failAppend = new Error('db down');
@@ -253,6 +325,38 @@ describe('ai.video-editing: render report body', () => {
     ['no attempt id', { attemptId: undefined }],
   ])('rejects %s', async (_name, over) => {
     expect((await check({ ...valid, ...over })).length).toBeGreaterThan(0);
+  });
+
+  it('accepts the post-render checks as the app sends them, and a receipt without them', async () => {
+    expect(await check({ ...valid, post_render_checks: POST_CHECKS })).toEqual([]);
+    expect(await check({ ...valid, post_render_checks: { ok: true, failed: 0, checks: [] } })).toEqual([]);
+    expect(await check(valid)).toEqual([]);
+  });
+
+  it('accepts 60 post-render checks', async () => {
+    const checks = Array.from({ length: 60 }, (_, i) => ({ name: `check_${i}`, ok: true }));
+    expect(await check({ ...valid, post_render_checks: { ok: true, failed: 0, checks } })).toEqual([]);
+  });
+
+  const checks = (over: Record<string, unknown>) => ({ ...POST_CHECKS, ...over });
+  const oneCheck = (over: Record<string, unknown>) => checks({ checks: [{ name: 'audio_lag', ok: true, ...over }] });
+
+  it.each([
+    ['61 post-render checks', checks({ checks: Array.from({ length: 61 }, () => ({ name: 'sound_peak', ok: true })) })],
+    ['a string value', oneCheck({ value: '142' })],
+    ['an infinite value', oneCheck({ value: Infinity })],
+    ['a NaN value', oneCheck({ value: NaN })],
+    ['a check name over 64 characters', oneCheck({ name: 'a'.repeat(65) })],
+    ['a check name that is text', oneCheck({ name: 'the sound is too loud' })],
+    ['a ratio over 8 characters', oneCheck({ ratio: '123456789' })],
+    ['a check without ok', checks({ checks: [{ name: 'audio_lag' }] })],
+    ['a negative failed count', checks({ failed: -1 })],
+    ['a failed count that is not an integer', checks({ failed: 1.5 })],
+    ['no checks list', { ok: true, failed: 0 }],
+    ['an unknown field in the summary', checks({ message: 'text' })],
+    ['an unknown field in a check', oneCheck({ message: 'text' })],
+  ])('rejects %s in post_render_checks', async (_name, post) => {
+    expect((await check({ ...valid, post_render_checks: post })).length).toBeGreaterThan(0);
   });
 });
 

@@ -124,3 +124,85 @@ describe('ai.video-editing: request chapters', () => {
     expect((await check(list(AI_EDIT_MAX_CHAPTERS + 1))).length).toBeGreaterThan(0);
   });
 });
+
+// TS2-01: the flow v2 fields of the engine request (`flow`, `switches`, `event_log_duration_ms`). Absent `flow` is today's flow.
+describe('ai.video-editing: request flow v2 fields', () => {
+  const request = goldenRequest(GOLDEN_FIXTURES[0]);
+  const body = (extra: Record<string, unknown> = {}) => ({
+    sessionId: '2f1d1c9e-6f0a-4c55-9a39-0d3c6f1f8a11',
+    level: 'basic',
+    aiCaptionId: 'caption-1',
+    request: { ...request, ...extra },
+  });
+  // plain validation, as the create route's global pipe runs it (unknown keys are not stripped there)
+  const check = (extra: Record<string, unknown> = {}) => validate(plainToInstance(AiVideoEditCreateDto, body(extra)));
+  const allSwitches = {
+    silence_trim: true,
+    clef: true,
+    clef_mood_to_text: false,
+    smooth_zoom: true,
+    effect_variety: false,
+    zoom_blur: true,
+    effect_collection: true,
+    ec_effects: ['f_roll', 'tr_whip'],
+    effect_variations: true,
+    nonlinear_pace: true,
+    first_second_guard: true,
+    apply_broll: false,
+    pictures: true,
+    music_bed: true,
+    sound_effects: true,
+    clef_profile: true,
+    text_overlays: true,
+  };
+
+  it('accepts a request without any v2 field (an older phone)', async () => {
+    expect(await check()).toEqual([]);
+  });
+
+  it('accepts flow v2 with every switch and the event log duration', async () => {
+    expect(await check({ flow: 'v2', switches: allSwitches, event_log_duration_ms: 61000 })).toEqual([]);
+  });
+
+  it('accepts flow v2 with no switches, with some, and with an empty object', async () => {
+    expect(await check({ flow: 'v2' })).toEqual([]);
+    expect(await check({ flow: 'v2', switches: { clef: false } })).toEqual([]);
+    expect(await check({ flow: 'v2', switches: {} })).toEqual([]);
+  });
+
+  it('keeps the v2 fields on the instance, so the workflow can read them', () => {
+    const dto = plainToInstance(AiVideoEditCreateDto, body({ flow: 'v2', switches: allSwitches, event_log_duration_ms: 5 }));
+    expect(dto.request.flow).toBe('v2');
+    expect(dto.request.switches?.ec_effects).toEqual(['f_roll', 'tr_whip']);
+    expect(dto.request.event_log_duration_ms).toBe(5);
+  });
+
+  it('refuses a flow other than v2', async () => {
+    expect((await check({ flow: 'v3' })).length).toBeGreaterThan(0);
+    expect((await check({ flow: 2 })).length).toBeGreaterThan(0);
+  });
+
+  it('refuses an unknown switch name, with the create route pipe and with the strict one', async () => {
+    expect((await check({ flow: 'v2', switches: { ...allSwitches, turbo: true } })).length).toBeGreaterThan(0);
+    const strict = await validate(plainToInstance(AiVideoEditCreateDto, body({ flow: 'v2', switches: { turbo: true } })), {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+    expect(strict.length).toBeGreaterThan(0);
+  });
+
+  it('refuses a switch of the wrong type', async () => {
+    expect((await check({ flow: 'v2', switches: { clef: 'yes' } })).length).toBeGreaterThan(0);
+    expect((await check({ flow: 'v2', switches: { pictures: 1 } })).length).toBeGreaterThan(0);
+    expect((await check({ flow: 'v2', switches: { ec_effects: true } })).length).toBeGreaterThan(0);
+    expect((await check({ flow: 'v2', switches: { ec_effects: [1] } })).length).toBeGreaterThan(0);
+    expect((await check({ flow: 'v2', switches: { ec_effects: ['Bad Name'] } })).length).toBeGreaterThan(0);
+    expect((await check({ flow: 'v2', switches: 'all' })).length).toBeGreaterThan(0);
+  });
+
+  it('refuses an event log duration that is not a whole number of at least 0', async () => {
+    expect((await check({ flow: 'v2', event_log_duration_ms: 1.5 })).length).toBeGreaterThan(0);
+    expect((await check({ flow: 'v2', event_log_duration_ms: -1 })).length).toBeGreaterThan(0);
+    expect((await check({ flow: 'v2', event_log_duration_ms: '5' })).length).toBeGreaterThan(0);
+  });
+});

@@ -225,3 +225,58 @@ describe('ai.video-editing: AnthropicService decision calls', () => {
     expect(await new AnthropicService().directEdit('claude-haiku-5-5', 'high', MESSAGES)).toBeNull();
   });
 });
+
+// AI edit flow v2 (guide V4, sim: common.py:ask_claude): the free-text call.
+describe('AI edit flow v2: AnthropicService.askText', () => {
+  beforeEach(() => mockCreate.mockReset());
+
+  it('sends the sim request (adaptive thinking, 64000 tokens, the sim API version) and returns the text', async () => {
+    mockCreate.mockResolvedValue(response('{"warmup": "yes"}'));
+    const usage: any[] = [];
+
+    const text = await new AnthropicService().askText(
+      { model: 'claude-haiku-5-5', effort: 'high', prompt: 'the prompt', timeoutMs: 120000 },
+      usage
+    );
+
+    expect(text).toBe('{"warmup": "yes"}');
+    const [body, options] = mockCreate.mock.calls[0];
+    expect(body).toEqual({
+      model: 'claude-haiku-5-5',
+      max_tokens: 64000,
+      thinking: { type: 'adaptive' },
+      output_config: { effort: 'high' },
+      messages: [{ role: 'user', content: 'the prompt' }],
+    });
+    expect(options).toEqual({ timeout: 120000, maxRetries: 1, headers: { 'anthropic-version': '2026-10-21' } });
+    expect(usage).toHaveLength(1);
+    expect(usage[0]).toMatchObject({ ok: true, estimated: false, input_tokens: 1264, output_tokens: 300 });
+  });
+
+  it('shows each picture as a URL block after its text label, before the prompt', async () => {
+    mockCreate.mockResolvedValue(response('x'));
+    await new AnthropicService().askText({
+      model: 'claude-haiku-5-5',
+      effort: 'high',
+      prompt: 'pick',
+      images: [{ label: 'a', url: 'https://x/1.png' }],
+      timeoutMs: 1000,
+    });
+    expect(mockCreate.mock.calls[0][0].messages[0].content).toEqual([
+      { type: 'text', text: 'a' },
+      { type: 'image', source: { type: 'url', url: 'https://x/1.png' } },
+      { type: 'text', text: 'pick' },
+    ]);
+  });
+
+  it('throws on a refusal and on a failed call, each noted once in the usage', async () => {
+    mockCreate.mockResolvedValueOnce(response('no', { stop_reason: 'refusal' }));
+    mockCreate.mockRejectedValueOnce(new Error('boom'));
+    const usage: any[] = [];
+    const request = { model: 'claude-haiku-5-5', effort: 'high' as const, prompt: 'p', timeoutMs: 1000 };
+
+    await expect(new AnthropicService().askText(request, usage)).rejects.toThrow('The model refused');
+    await expect(new AnthropicService().askText(request, usage)).rejects.toThrow('boom');
+    expect(usage.map((u) => u.ok)).toEqual([false, false]);
+  });
+});

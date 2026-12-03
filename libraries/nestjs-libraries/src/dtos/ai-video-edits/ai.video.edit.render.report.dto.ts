@@ -8,6 +8,7 @@ import {
   IsDefined,
   IsIn,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
   Matches,
@@ -36,6 +37,9 @@ export const RENDER_WARNING_CODES = [
 
 // Most warnings and outputs one receipt may carry.
 export const RENDER_MAX_WARNINGS = 50;
+
+// Most post-render checks one receipt may carry (the phone's check-sound, audio lag and check-cuts results).
+export const RENDER_MAX_CHECKS = 60;
 
 // An id or a code: letters, digits and `. _ : -`.
 const CODE = /^[A-Za-z0-9._:-]{1,64}$/;
@@ -83,6 +87,47 @@ export class AiEditRenderWarningDto {
   item_id?: string;
 }
 
+// One post-render check the phone ran on the rendered files: its code, the ratio it ran on (per-file checks run once per
+// selected ratio), whether it passed and the number it measured. Codes and numbers only.
+export class AiEditPostRenderCheckDto {
+  @IsString()
+  @MaxLength(64)
+  @Matches(CODE)
+  name: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(8)
+  @Matches(CODE)
+  ratio?: string;
+
+  @IsBoolean()
+  ok: boolean;
+
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  value?: number;
+}
+
+// The phone's post-render checks as one summary. Stored with the receipt only: a failed check never fails, refunds or
+// changes the status of the edit.
+export class AiEditPostRenderChecksDto {
+  @IsBoolean()
+  ok: boolean;
+
+  @IsInt()
+  @Min(0)
+  @Max(Number.MAX_SAFE_INTEGER)
+  failed: number;
+
+  @IsDefined()
+  @IsArray()
+  @ArrayMaxSize(RENDER_MAX_CHECKS)
+  @Type(() => AiEditPostRenderCheckDto)
+  @ValidateNested({ each: true })
+  checks: AiEditPostRenderCheckDto[];
+}
+
 // The receipt of one render attempt of the plan the phone was served.
 export class AiVideoEditRenderReportDto {
   // one value per attempt: a second receipt with the same one is ignored
@@ -120,4 +165,10 @@ export class AiVideoEditRenderReportDto {
   @Type(() => AiEditRenderWarningDto)
   @ValidateNested({ each: true })
   warnings: AiEditRenderWarningDto[];
+
+  // sent by the app from card TA2-13 on; an older app does not send it
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AiEditPostRenderChecksDto)
+  post_render_checks?: AiEditPostRenderChecksDto;
 }

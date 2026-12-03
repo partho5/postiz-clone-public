@@ -57,6 +57,18 @@ import { AiCaptionCreateDto } from '@gitroom/nestjs-libraries/dtos/ai-captions/a
 import { AiCaptionWriteTextDto } from '@gitroom/nestjs-libraries/dtos/ai-captions/ai.captions.write.text.dto';
 import { AiVideoEditsService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edits.service';
 import { appVersionOf, requestIdOf } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.helpers';
+import { AiVideoEditStagesService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.stages.service';
+import {
+  AiEditBrollResultsDto,
+  AiEditClefWindowsDto,
+  AiEditGateResultsDto,
+  AiEditIconChecksDto,
+  AiEditMusicOpeningsDto,
+  AiEditPauseLabelsDto,
+  AiEditPictureMeasuresDto,
+  AiEditPlanRequestDto,
+  AiEditSoundRequestDto,
+} from '@gitroom/nestjs-libraries/dtos/ai-video-edits/ai.video.edit.stage.dto';
 import { AiVideoEditCreateDto } from '@gitroom/nestjs-libraries/dtos/ai-video-edits/ai.video.edit.create.dto';
 import { AiVideoEditRenderReportDto } from '@gitroom/nestjs-libraries/dtos/ai-video-edits/ai.video.edit.render.report.dto';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -85,6 +97,9 @@ import { ScopeGuard } from '@gitroom/backend/services/auth/scopes/scope.guard';
 import { RequireFeature } from '@gitroom/backend/services/auth/scopes/require.feature';
 import { FeatureGuard } from '@gitroom/backend/services/auth/scopes/feature.guard';
 
+// The body pipe of the AI edit flow v2 hand-overs: only the fields the DTO names, a 400 for any other.
+const aiEditStageBody = new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true });
+
 @ApiTags('Public API')
 @Controller('/public/v1')
 @UseGuards(ScopeGuard, FeatureGuard)
@@ -105,7 +120,8 @@ export class PublicIntegrationsController {
     private _appCredentialsService: AppCredentialsService,
     private _autoPublishPlatformsService: AutoPublishPlatformsService,
     private _aiCaptionsService: AiCaptionsService,
-    private _aiVideoEditsService: AiVideoEditsService
+    private _aiVideoEditsService: AiVideoEditsService,
+    private _aiVideoEditStagesService: AiVideoEditStagesService
   ) {}
 
   @Post('/upload')
@@ -842,7 +858,7 @@ export class PublicIntegrationsController {
     @Headers('x-app-version') appVersion?: string | string[]
   ) {
     Sentry.metrics.count('public_api-request', 1);
-    return this._aiVideoEditsService.get(org.id, id, appVersionOf(appVersion));
+    return this._aiVideoEditStagesService.poll(org.id, id, appVersionOf(appVersion));
   }
 
   // The phone's receipt of one render attempt of an edit's plan (ai.video-editing): codes, ids and numbers only (a field
@@ -861,6 +877,120 @@ export class PublicIntegrationsController {
   ) {
     Sentry.metrics.count('public_api-request', 1);
     return this._aiVideoEditsService.renderReport(org.id, id, body, requestIdOf(requestId));
+  }
+
+  // The AI edit flow v2 hand-overs (ai.video-editing, guide S6): one route per stage, for the workspace's own edit of flow v2
+  // (404 EDIT_NOT_FOUND, 400 EDIT_NOT_FLOW_V2, 409 EDIT_ENDED otherwise). Each stores the phone's request and signals the edit's
+  // workflow once; a repeat of the same (edit, stage, task id) answers the stored answer and does nothing else. Scope
+  // `posts:write`, as the other `/ai-edits` writes.
+  @Post('/ai-edits/:id/clef-windows')
+  @HttpCode(200)
+  @RequireScope('posts:write')
+  postAiEditClefWindows(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body(aiEditStageBody) body: AiEditClefWindowsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiVideoEditStagesService.accept(org.id, id, 'clef-windows', body);
+  }
+
+  // The pause labels and the warm-up: the one hand-over answered at once (`labels`, `label_notes`, `warmup_words`, `warmup_note`).
+  @Post('/ai-edits/:id/pause-labels')
+  @HttpCode(200)
+  @RequireScope('posts:write')
+  postAiEditPauseLabels(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body(aiEditStageBody) body: AiEditPauseLabelsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiVideoEditStagesService.labelPauses(org.id, id, body);
+  }
+
+  @Post('/ai-edits/:id/plan-request')
+  @HttpCode(200)
+  @RequireScope('posts:write')
+  postAiEditPlanRequest(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body(aiEditStageBody) body: AiEditPlanRequestDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiVideoEditStagesService.accept(org.id, id, 'plan-request', body);
+  }
+
+  @Post('/ai-edits/:id/broll-results')
+  @HttpCode(200)
+  @RequireScope('posts:write')
+  postAiEditBrollResults(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body(aiEditStageBody) body: AiEditBrollResultsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiVideoEditStagesService.accept(org.id, id, 'broll-results', body);
+  }
+
+  @Post('/ai-edits/:id/icon-checks')
+  @HttpCode(200)
+  @RequireScope('posts:write')
+  postAiEditIconChecks(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body(aiEditStageBody) body: AiEditIconChecksDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiVideoEditStagesService.accept(org.id, id, 'icon-checks', body);
+  }
+
+  @Post('/ai-edits/:id/picture-measures')
+  @HttpCode(200)
+  @RequireScope('posts:write')
+  postAiEditPictureMeasures(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body(aiEditStageBody) body: AiEditPictureMeasuresDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiVideoEditStagesService.accept(org.id, id, 'picture-measures', body);
+  }
+
+  // The phone's check of the cuts before the render: answers `go` ("render" | "stop").
+  @Post('/ai-edits/:id/gate-results')
+  @HttpCode(200)
+  @RequireScope('posts:write')
+  postAiEditGateResults(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body(aiEditStageBody) body: AiEditGateResultsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiVideoEditStagesService.gate(org.id, id, body);
+  }
+
+  @Post('/ai-edits/:id/sound-request')
+  @HttpCode(200)
+  @RequireScope('posts:write')
+  postAiEditSoundRequest(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body(aiEditStageBody) body: AiEditSoundRequestDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiVideoEditStagesService.accept(org.id, id, 'sound-request', body);
+  }
+
+  @Post('/ai-edits/:id/music-openings')
+  @HttpCode(200)
+  @RequireScope('posts:write')
+  postAiEditMusicOpenings(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body(aiEditStageBody) body: AiEditMusicOpeningsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiVideoEditStagesService.accept(org.id, id, 'music-openings', body);
   }
 
   // The answer of the use and release routes: where the caption's credits stand; 404 when there is no such caption.

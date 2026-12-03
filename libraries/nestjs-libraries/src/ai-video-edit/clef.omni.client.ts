@@ -27,6 +27,10 @@ export const CLEF_MODEL = 'clef-omni';
 // The model's id at the provider (Cloudflare Workers AI), as the usage ledger names it.
 export const CLEF_MODEL_ID = `@cf/cloudflare/${CLEF_MODEL}`;
 
+// The call's address (the account is the workspace of the Cloudflare AI token).
+const clefUrl = () =>
+  `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/cloudflare/${CLEF_MODEL}`;
+
 // The body of one call: the piece embedded as a data URI, and the questions.
 const requestBody = (video: Buffer, questions: ClefQuestion[]) => ({
   model: CLEF_MODEL,
@@ -60,10 +64,60 @@ const readAnswers = (json: any): ClefAnswers => {
   return out;
 };
 
+// Flow v2 (guide Step 1, V4): the sim's `clef.py:ask`. The request is the model's schema: `state` (text or an object), the
+// questions as an object by id with `instructions` (and `criteria`), the clip as a data URL in `videos`. The answers are one
+// object per question: `{noul}`, `{choice, probabilities}` or `{score, probabilities}`.
+export interface ClefClipQuestion {
+  type: 'noul' | 'choice' | 'score';
+  instructions: string;
+  criteria?: string[] | { [option: string]: string };
+}
+export type ClefClipQuestions = { [id: string]: ClefClipQuestion };
+export type ClefClipAnswer = { [field: string]: unknown };
+export type ClefClipAnswers = { [id: string]: ClefClipAnswer };
+
+// How long the second try waits (sim: `clef.py:_transport`).
+const RETRY_WAIT_MS = 2000;
+
+const isNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+
+// Whether an answer has the shape its question's type promises (sim: `clef.py:_valid`).
+const validAnswer = (question: ClefClipQuestion, answer: unknown): boolean => {
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) {
+    return false;
+  }
+  const a = answer as ClefClipAnswer;
+  if (question.type === 'noul') {
+    return isNumber(a.noul) && a.noul >= 0 && a.noul <= 1;
+  }
+  if (question.type === 'choice') {
+    const criteria = question.criteria;
+    const p = a.probabilities;
+    return (
+      !!criteria &&
+      typeof criteria === 'object' &&
+      !Array.isArray(criteria) &&
+      typeof a.choice === 'string' &&
+      a.choice in criteria &&
+      !!p &&
+      typeof p === 'object' &&
+      !Array.isArray(p) &&
+      Object.entries(p).every(([k, v]) => k in criteria && isNumber(v))
+    );
+  }
+  if (question.type === 'score') {
+    return isNumber(a.score) && a.probabilities !== undefined && a.probabilities !== null;
+  }
+  return false;
+};
+
 @Injectable()
 export class ClefOmniClient {
   // The network call: the global fetch (a test sets another).
   fetchImpl: typeof fetch = (...args) => fetch(...args);
+
+  // The wait before the second try (a test sets a shorter one).
+  sleepImpl: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   // Whether the account and token are set; without them perception is skipped.
   isConfigured() {
@@ -92,18 +146,15 @@ export class ClefOmniClient {
       );
     let response: Response;
     try {
-      response = await this.fetchImpl(
-        `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/cloudflare/${CLEF_MODEL}`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${process.env.CLOUDFLARE_AI_TOKEN}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(requestBody(video, questions)),
-          signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
-        }
-      );
+      response = await this.fetchImpl(clefUrl(), {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${process.env.CLOUDFLARE_AI_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(requestBody(video, questions)),
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      });
     } catch (err) {
       // the message names no body: only that the call did not complete
       note(undefined, false);
@@ -130,5 +181,62 @@ export class ClefOmniClient {
     }
     note(reported, true, answers);
     return answers;
+  }
+
+  // Asks the questions about one clip of flow v2 (sim: `clef.py:ask` without its cache and failure count, which the caller keeps):
+  // the timeout is 90 s; one more try after 2 s on 429, 5xx, a network error or a timeout; an answer that is not valid for its
+  // question is dropped. Answers `null` when Clef is not set up, the call failed or no answer was valid (the caller counts that
+  // as one failure). Never throws and never logs the address, the token or the clip.
+  async askClip(
+    video: Buffer,
+    state: string | object,
+    questions: ClefClipQuestions
+  ): Promise<{ answers: ClefClipAnswers; inputTokens: number } | null> {
+    if (!this.isConfigured()) {
+      return null;
+    }
+    const body = JSON.stringify({ model: CLEF_MODEL, state, questions, videos: [`data:video/mp4;base64,${video.toString('base64')}`] });
+    for (const attempt of [0, 1]) {
+      let retry = false;
+      try {
+        const response = await this.fetchImpl(clefUrl(), {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_AI_TOKEN}`, 'Content-Type': 'application/json' },
+          body,
+          signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+        });
+        if (!response.ok) {
+          retry = response.status === 429 || response.status >= 500;
+        } else {
+          return this.readClip((await response.json())?.result, questions);
+        }
+      } catch (err) {
+        // a body that is not JSON is not tried again; the call that did not complete is
+        retry = (err as Error).name !== 'SyntaxError';
+      }
+      if (!retry || attempt === 1) {
+        return null;
+      }
+      await this.sleepImpl(RETRY_WAIT_MS);
+    }
+    return null;
+  }
+
+  // The valid answers of one `result`, and what the call read in tokens; null when there is none.
+  private readClip(result: any, questions: ClefClipQuestions) {
+    if (!result || typeof result !== 'object' || !result.answers || typeof result.answers !== 'object') {
+      return null;
+    }
+    const answers: ClefClipAnswers = {};
+    for (const [id, question] of Object.entries(questions)) {
+      if (id in result.answers && validAnswer(question, result.answers[id])) {
+        answers[id] = result.answers[id];
+      }
+    }
+    if (!Object.keys(answers).length) {
+      return null;
+    }
+    const tokens = result.usage?.input_tokens;
+    return { answers, inputTokens: isNumber(tokens) ? Math.trunc(tokens) : 0 };
   }
 }

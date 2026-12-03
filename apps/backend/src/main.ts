@@ -80,6 +80,21 @@ async function start() {
     }
   );
 
+  // The AI edit flow v2 hand-overs: `plan-request` carries the whole cuts.json (words and cuts, ids and numbers), `pause-labels`
+  // the pauses of the recording; the other routes are small and keep the default limit.
+  app.use(
+    '/public/v1/ai-edits/:id/plan-request',
+    (req: any, res: any, next: any) => {
+      json({ limit: '4mb' })(req, res, next);
+    }
+  );
+  app.use(
+    '/public/v1/ai-edits/:id/pause-labels',
+    (req: any, res: any, next: any) => {
+      json({ limit: '1mb' })(req, res, next);
+    }
+  );
+
   // The phone's render receipt is codes and ids: a body over 64 KB is refused (413) before it is read.
   app.use(
     '/public/v1/ai-edits/:id/render-report',

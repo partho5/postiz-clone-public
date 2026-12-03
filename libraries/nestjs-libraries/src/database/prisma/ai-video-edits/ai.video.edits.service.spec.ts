@@ -374,6 +374,25 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       });
     });
 
+    it('starts the versioned flow v2 workflow with the level and the switches for a request of flow v2, today\'s workflow for every other', async () => {
+      const v2 = build();
+
+      await create(v2, { request: { ...REQUEST, flow: 'v2', switches: { pictures: false } } });
+
+      const [name, options] = v2.start.mock.calls[0];
+      expect(name).toBe('aiVideoEditWorkflowV200');
+      expect(options).toMatchObject({
+        workflowId: 'ai_video_edit_edit-1',
+        taskQueue: 'main',
+        args: [{ editId: 'edit-1', level: 'basic', switches: { pictures: false } }],
+      });
+      const old = build();
+
+      await create(old);
+
+      expect(old.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV101');
+    });
+
     it('charges the length the request plans for when it is longer than the audio', async () => {
       const h = build({ seconds: 10 });
 
@@ -665,6 +684,31 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       });
       expect(h.charging.finish).toHaveBeenCalledTimes(1);
       expect(h.charging.finish).toHaveBeenCalledWith('ai:edit:edit-1', { ok: false }, ORG);
+    });
+  });
+
+  describe('failEdit with a refund (flow v2, Q15)', () => {
+    it('gives the credits back even when a plan was kept, and does not deliver it', async () => {
+      const h = build();
+      await create(h);
+      h.repo.edits[0].plan = { items: [] };
+
+      await h.service.failEdit('edit-1', undefined, true);
+
+      expect(h.repo.edits[0]).toMatchObject({ status: 'FAILED' });
+      expect(h.charging.finish).toHaveBeenCalledTimes(1);
+      expect(h.charging.finish).toHaveBeenCalledWith('ai:edit:edit-1', { ok: false }, ORG);
+    });
+
+    it('still keeps a plan and commits the credits when no refund is asked for (today\'s workflows)', async () => {
+      const h = build();
+      await create(h);
+      h.repo.edits[0].plan = { items: [] };
+
+      await h.service.failEdit('edit-1');
+
+      expect(h.repo.edits[0]).toMatchObject({ status: 'READY' });
+      expect(h.charging.finish).toHaveBeenCalledWith('ai:edit:edit-1', { ok: true }, ORG);
     });
   });
 

@@ -145,4 +145,111 @@ describe('ai.video-editing: ClefOmniClient', () => {
       expect(usage).toEqual([]);
     });
   });
+
+  // Flow v2 (guide Step 1, V4): the sim's clef.py:ask on one window clip.
+  describe('askClip (flow v2)', () => {
+    const questions = {
+      energy: { type: 'score', instructions: 'How lively.', criteria: ['flat', 'normal', 'lively'] },
+      gesture: { type: 'noul', instructions: 'Hands.' },
+      stress: { type: 'choice', instructions: 'Which word.', criteria: { w1: 'one', w2: 'two' } },
+    } as const;
+    const valid = {
+      energy: { score: 1.2, probabilities: [0.1, 0.7, 0.2] },
+      gesture: { noul: 0.4 },
+      stress: { choice: 'w1', probabilities: { w1: 0.6, w2: 0.4 } },
+    };
+    const clip = (client: ClefOmniClient) => client.askClip(Buffer.from('clip'), { transcript_with_times_in_clip: ['0.0s Hi'] }, questions as any);
+    const make = () => {
+      const client = new ClefOmniClient();
+      client.sleepImpl = jest.fn().mockResolvedValue(undefined);
+      return client;
+    };
+
+    it('sends the model schema: the questions by id with `instructions`, the state and the clip as a data URL', async () => {
+      const client = make();
+      const fetchMock = respond({ result: { answers: valid, usage: { input_tokens: 2250 } } });
+      client.fetchImpl = fetchMock as any;
+
+      expect(await clip(client)).toEqual({ answers: valid, inputTokens: 2250 });
+
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/cloudflare/clef-omni');
+      expect(init.headers.Authorization).toBe('Bearer token');
+      expect(JSON.parse(init.body)).toEqual({
+        model: 'clef-omni',
+        state: { transcript_with_times_in_clip: ['0.0s Hi'] },
+        questions,
+        videos: [`data:video/mp4;base64,${Buffer.from('clip').toString('base64')}`],
+      });
+    });
+
+    it('drops an answer that is not valid for its question and keeps the others', async () => {
+      const client = make();
+      client.fetchImpl = respond({
+        result: {
+          answers: {
+            energy: { score: 1.2 },
+            gesture: { noul: 1.5 },
+            stress: { choice: 'w9', probabilities: { w1: 0.6 } },
+          },
+        },
+      }) as any;
+      expect(await clip(client)).toBeNull();
+
+      client.fetchImpl = respond({ result: { answers: { ...valid, gesture: { noul: 1.5 }, stress: { choice: 'w1', probabilities: { w3: 0.2 } } } } }) as any;
+      expect(await clip(client)).toEqual({ answers: { energy: valid.energy }, inputTokens: 0 });
+    });
+
+    it.each([429, 500, 503])('tries once more after 2 s on %s and answers what the second call gave', async (status) => {
+      const client = make();
+      const fetchMock = jest
+        .fn()
+        .mockResolvedValueOnce({ ok: false, status, json: async () => ({}) })
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ result: { answers: valid } }) });
+      client.fetchImpl = fetchMock as any;
+
+      expect(await clip(client)).toMatchObject({ answers: valid });
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(client.sleepImpl).toHaveBeenCalledWith(2000);
+    });
+
+    it('tries once more after a network error or a timeout, then gives up with null', async () => {
+      const client = make();
+      const fetchMock = jest.fn().mockRejectedValue(Object.assign(new Error('timed out'), { name: 'TimeoutError' }));
+      client.fetchImpl = fetchMock as any;
+
+      expect(await clip(client)).toBeNull();
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not try again on a 4xx other than 429, or on an answer that is not JSON', async () => {
+      const client = make();
+      client.fetchImpl = respond({}, 400) as any;
+      expect(await clip(client)).toBeNull();
+      expect(client.fetchImpl).toHaveBeenCalledTimes(1);
+
+      const notJson = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError('Unexpected token');
+        },
+      });
+      client.fetchImpl = notJson as any;
+      expect(await clip(client)).toBeNull();
+      expect(notJson).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers null without a call when Clef is not set up', async () => {
+      const client = make();
+      const fetchMock = respond({ result: { answers: valid } });
+      client.fetchImpl = fetchMock as any;
+      delete process.env.CLOUDFLARE_AI_TOKEN;
+
+      expect(await clip(client)).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
 });

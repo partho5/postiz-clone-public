@@ -123,6 +123,7 @@ import { PlanSetupSessionKind } from '@gitroom/nestjs-libraries/database/prisma/
 import { ContentPlanSetupService } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.setup.service';
 import { VideoSetSessionKind } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.video.set.kind';
 import { ClefOmniClient } from '@gitroom/nestjs-libraries/ai-video-edit/clef.omni.client';
+import { PexelsClient } from '@gitroom/nestjs-libraries/ai-video-edit/assets/pexels.client';
 import { EditAssetsService } from '@gitroom/nestjs-libraries/ai-video-edit/assets/edit.assets.service';
 import { EditLlmService } from '@gitroom/nestjs-libraries/ai-video-edit/edit.llm.service';
 import { AnthropicService } from '@gitroom/nestjs-libraries/anthropic/anthropic.service';
@@ -131,6 +132,12 @@ import { AiEditAssetsRepository } from '@gitroom/nestjs-libraries/database/prism
 import { AiVideoEditsRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edits.repository';
 import { AiVideoEditTraceRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.repository';
 import { TraceService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service';
+import { AiEditPictureCacheRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.edit.picture.cache.repository';
+import { AiVideoEditStageRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.stage.repository';
+import { AiVideoEditModelService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.model.service';
+import { AiVideoEditPicturesService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.pictures.service';
+import { AiVideoEditStagesService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.stages.service';
+import { AiVideoEditFlowService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.flow.service';
 import { AiVideoEditsService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edits.service';
 import { TrackerRepository } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.repository';
 import { TrackerService } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.service';
@@ -270,6 +277,7 @@ import { TrackerService } from '@gitroom/nestjs-libraries/database/prisma/activi
     ContentPlanSetupService,
     VideoSetSessionKind,
     ClefOmniClient,
+    PexelsClient,
     IconscoutClient,
     AiEditAssetsRepository,
     EditAssetsService,
@@ -278,6 +286,12 @@ import { TrackerService } from '@gitroom/nestjs-libraries/database/prisma/activi
     AiVideoEditTraceRepository,
     TraceService,
     AiVideoEditsService,
+    AiVideoEditStageRepository,
+    AiEditPictureCacheRepository,
+    AiVideoEditModelService,
+    AiVideoEditStagesService,
+    AiVideoEditPicturesService,
+    AiVideoEditFlowService,
     TrackerRepository,
     TrackerService,
   ],

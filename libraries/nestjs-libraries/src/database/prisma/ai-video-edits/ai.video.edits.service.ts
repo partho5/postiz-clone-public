@@ -10,6 +10,7 @@ import { createHash } from 'crypto';
 import { ApplicationFailure, TypedSearchAttributes } from '@temporalio/common';
 import dayjs from 'dayjs';
 import { TemporalService } from 'nestjs-temporal-core';
+import { AI_EDIT_STAGE_SIGNAL, AiEditStageSignal } from '@gitroom/nestjs-libraries/ai-video-edit/v2/stages/ai.edit.stages';
 import { CLEF_MODEL, ClefOmniClient } from '@gitroom/nestjs-libraries/ai-video-edit/clef.omni.client';
 import { iconQueries, slotTexts, usedAssets } from '@gitroom/nestjs-libraries/ai-video-edit/assets/edit.asset.files';
 import {
@@ -214,7 +215,7 @@ export class AiVideoEditsStop extends ApplicationFailure {
 const creditsKey = (editId: string) => `ai:edit:${editId}`;
 
 // The id of the workflow that runs an edit.
-const workflowIdOf = (editId: string) => `ai_video_edit_${editId}`;
+export const workflowIdOf = (editId: string) => `ai_video_edit_${editId}`;
 
 // The longest recording an edit takes, in seconds (AI_EDIT_MAX_SECONDS, default 600).
 const maxSeconds = () => {
@@ -469,10 +470,12 @@ export class AiVideoEditsService {
     );
 
     try {
-      await client.workflow.start('aiVideoEditWorkflowV101', {
+      // the flow v2 request (guide D6.14) gets its own versioned workflow, every other request today's
+      const v2 = body.request.flow === 'v2';
+      await client.workflow.start(v2 ? 'aiVideoEditWorkflowV200' : 'aiVideoEditWorkflowV101', {
         workflowId: workflowIdOf(edit.id),
         taskQueue: 'main',
-        args: [{ editId: edit.id }],
+        args: [v2 ? { editId: edit.id, level: body.level, switches: body.request.switches } : { editId: edit.id }],
         typedSearchAttributes: new TypedSearchAttributes([
           {
             key: organizationId,
@@ -612,11 +615,53 @@ export class AiVideoEditsService {
           warnings: Object.fromEntries(
             warnings.map((w, i) => [`w${i + 1}`, { code: w.code, ...(w.item_id ? { item_id: w.item_id } : {}) }])
           ),
+          // the phone's post-render checks, stored only: they never change the row's `ok`, the edit's status or its credits
+          ...(body.post_render_checks ? { post_render_checks: this.postRenderChecksOf(body.post_render_checks) } : {}),
         },
       },
       requestId
     );
+    await this.signalRenderReport(edit, body.attemptId);
     return { ok: true, duplicate: false };
+  }
+
+  // The post-render checks as the receipt row keeps them: keyed (`c1`, `c2`...) with the check's name under `code`, so the `meta`
+  // form of the row keeps the codes, the ratios and the numbers.
+  private postRenderChecksOf(checks: NonNullable<AiVideoEditRenderReportDto['post_render_checks']>) {
+    const list = Array.isArray(checks.checks) ? checks.checks : [];
+    return {
+      ok: checks.ok,
+      failed: checks.failed,
+      count: list.length,
+      checks: Object.fromEntries(
+        list.map((c, i) => [
+          `c${i + 1}`,
+          {
+            code: c.name,
+            ...(c.ratio ? { ratio: c.ratio } : {}),
+            ok: c.ok,
+            ...(typeof c.value === 'number' ? { value: c.value } : {}),
+          },
+        ])
+      ),
+    };
+  }
+
+  // Tells the workflow of an edit of flow v2 that the phone reported its render (it settles the credits then). Best effort: a
+  // workflow that is no longer running (it gave up waiting) has nothing to tell, and the report is kept all the same.
+  private async signalRenderReport(edit: StoredEdit, attemptId: string) {
+    if (this.request(edit)?.flow !== 'v2') {
+      return;
+    }
+    try {
+      const signal: AiEditStageSignal = { stage: 'render-report', taskId: attemptId };
+      await this._temporalService.client
+        .getRawClient()
+        ?.workflow.getHandle(workflowIdOf(edit.id))
+        .signal(AI_EDIT_STAGE_SIGNAL, signal);
+    } catch (err) {
+      this._logger.warn(`Could not signal the workflow of edit ${edit.id} (render-report): ${(err as Error)?.name}`);
+    }
   }
 
   // Whether the edit already has a receipt of this attempt, or its receipts are at the limit (then a new one is not kept).
@@ -1214,14 +1259,14 @@ export class AiVideoEditsService {
   // (an AiVideoEditsStop's); without one the stored error is a generic one. The uploads are deleted on every ending.
   // The internal cause (the step, the error class and code, whether it was retryable) the failing step kept in `log`
   // is written beside that text, in `log.failure` and in a `fail` trace row; a failure no step caught (a timeout, a
-  // cancellation) has none.
-  async failEdit(editId: string, error?: string) {
+  // cancellation) has none. `refund` (flow v2, Q15) gives the credits back whatever plan was kept: the edit failed.
+  async failEdit(editId: string, error?: string, refund = false) {
     const edit = await this._aiVideoEditsRepository.getEditById(editId);
     if (!edit) {
       return;
     }
     if (!FINAL_STATUSES.includes(edit.status as EditStatus)) {
-      const planned = edit.plan !== null;
+      const planned = !refund && edit.plan !== null;
       // the credits first: a repeat of this step must find the job unfinished
       await this.settle(
         edit,

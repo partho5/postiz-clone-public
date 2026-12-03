@@ -468,6 +468,7 @@ model AiVideoEdit {
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
   traces         AiVideoEditTrace[]
+  stages         AiVideoEditStage[]
 
   @@unique([organizationId, sessionId, level])
   @@index([organizationId, createdAt])
@@ -496,6 +497,37 @@ model AiVideoEditTrace {
 
   @@unique([editId, seq])
   @@index([createdAt])
+}
+
+// One hand-over of an AI edit of flow v2 (ai.video-editing), between the phone and the server, kept by (edit, stage,
+// task id): `stage` is the route name (`clef-windows`, `pause-labels`, `plan-request`, `broll-results`, `icon-checks`,
+// `picture-measures`, `gate-results`, `sound-request`, `music-openings`) or a row the server writes for the poll
+// (`progress`, `phone_task`, `words`, `plan`, `sound`, `error`); `taskId` is the phone task it answers, "" when none.
+// `request` is what the phone sent (or what the server asks of it), `answer` what the route answered (null while the
+// server is still making it), so a repeat of the same hand-over is answered from the row and does nothing else.
+model AiVideoEditStage {
+  id        String      @id @default(uuid())
+  editId    String
+  edit      AiVideoEdit @relation(fields: [editId], references: [id], onDelete: Cascade)
+  stage     String
+  taskId    String      @default("")
+  request   Json
+  answer    Json?
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@unique([editId, stage, taskId])
+}
+
+// The server-wide picture cache of the AI edit flow v2 (ai.video-editing, guide Q9 a): the picture the pick call chose for a visual, shared by every
+// edit and workspace so a repeated visual skips the IconScout search and the pick. `key` is `icon:<visual>` or `lottie:<visual>`; `asset` is
+// {id, name, url, lottie, ms?, art?} (IconScout ids, urls, a clip's length and the art numbers the phone measured: nothing of a customer's), or null
+// for a visual no result fitted (the sim caches that too). Seeded from the sim's 56 entries on first use.
+model AiEditPictureCache {
+  key       String   @id
+  asset     Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 // An icon or mp4 clip file of a stock provider (ai.video-editing), downloaded once into R2 and shared by every

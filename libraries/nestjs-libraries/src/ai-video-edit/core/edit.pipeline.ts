@@ -50,7 +50,7 @@ const CALM_INSIDE_SENTENCE_MS = 1000;
 // The planner's timing half: the output timeline and the candidate slots on it. Perception asks about the same
 // slots the assembler then plans on, so both read them from here. A calm direction (SOURCE times) keeps the cuts at
 // the sentence ends: its sentence ends are the last words of its sentence moments; any other case cuts as before.
-const structure = (request: EditRequest, words: EditWord[], direction?: Direction | null) => {
+export const structure = (request: EditRequest, words: EditWord[], direction?: Direction | null) => {
   const duration = request.video.duration_ms;
   const spans = protectedSpans(request.activity_map, duration);
   const calm =
