@@ -206,3 +206,45 @@ describe('ai.video-editing: request flow v2 fields', () => {
     expect((await check({ flow: 'v2', event_log_duration_ms: '5' })).length).toBeGreaterThan(0);
   });
 });
+
+// Flow v2 sends no proxy pieces (the Clef window clips of `clef-windows` replace them, guide S7 step 1): `proxyUploadIds` is required
+// only for Standard and Heavy of today's flow.
+describe('ai.video-editing: proxyUploadIds of the create body', () => {
+  const request = goldenRequest(GOLDEN_FIXTURES[0]);
+  const body = (level: string, flow?: 'v2', proxyUploadIds?: unknown) => ({
+    sessionId: '2f1d1c9e-6f0a-4c55-9a39-0d3c6f1f8a11',
+    level,
+    aiCaptionId: 'caption-1',
+    ...(proxyUploadIds === undefined ? {} : { proxyUploadIds }),
+    request: { ...request, ...(flow ? { flow } : {}) },
+  });
+  // plain validation, as the create route's global pipe runs it
+  const check = (b: Record<string, unknown>) => validate(plainToInstance(AiVideoEditCreateDto, b));
+
+  it.each(['standard', 'heavy'])('accepts %s of flow v2 with no proxyUploadIds', async (level) => {
+    expect(await check(body(level, 'v2'))).toEqual([]);
+  });
+
+  it.each(['standard', 'heavy'])('accepts %s of flow v2 with an empty list or a list that is sent (ignored)', async (level) => {
+    expect(await check(body(level, 'v2', []))).toEqual([]);
+    expect(await check(body(level, 'v2', ['up-1', 'up-2']))).toEqual([]);
+  });
+
+  it.each(['standard', 'heavy'])('still refuses %s of today\'s flow with no proxyUploadIds, or an empty list', async (level) => {
+    const missing = await check(body(level));
+    expect(missing.length).toBeGreaterThan(0);
+    expect(missing.some((e) => e.property === 'proxyUploadIds')).toBe(true);
+    expect((await check(body(level, undefined, []))).some((e) => e.property === 'proxyUploadIds')).toBe(true);
+  });
+
+  it.each(['standard', 'heavy'])('accepts %s of today\'s flow with proxy pieces', async (level) => {
+    expect(await check(body(level, undefined, ['up-1']))).toEqual([]);
+  });
+
+  it('accepts basic with and without proxyUploadIds in both flows (unchanged)', async () => {
+    expect(await check(body('basic'))).toEqual([]);
+    expect(await check(body('basic', 'v2'))).toEqual([]);
+    expect(await check(body('basic', undefined, []))).toEqual([]);
+    expect(await check(body('basic', undefined, ['up-1']))).toEqual([]);
+  });
+});

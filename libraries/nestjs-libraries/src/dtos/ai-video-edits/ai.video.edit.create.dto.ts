@@ -486,10 +486,13 @@ export class AiVideoEditCreateDto {
   @MaxLength(100)
   audioUploadId?: string;
 
-  // completed `edit_proxy` uploads in time order; required for Standard and Heavy (Basic reads none)
+  // completed `edit_proxy` uploads in time order; required for Standard and Heavy of today's flow (Basic reads none). Flow v2 sends
+  // none (the Clef window clips of `clef-windows` replace the proxy pieces, guide S7 step 1): there it is optional and, when sent,
+  // ignored and not checked.
   @ValidateIf(
     (dto: AiVideoEditCreateDto) =>
-      dto.level !== 'basic' || !!dto.proxyUploadIds?.length
+      dto.request?.flow !== 'v2' &&
+      (dto.level !== 'basic' || !!dto.proxyUploadIds?.length)
   )
   @IsArray()
   @ArrayMinSize(1)

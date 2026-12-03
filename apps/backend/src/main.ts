@@ -95,6 +95,15 @@ async function start() {
     }
   );
 
+  // The create call (POST /public/v1/ai-edits only, not the stage routes below it) carries the event log's activity map and facecam
+  // track (up to 2000 entries each, about 230 bytes an entry): more than the default 100 kb JSON limit.
+  app.use('/public/v1/ai-edits', (req: any, res: any, next: any) => {
+    if (req.method === 'POST' && (req.path === '/' || req.path === '')) {
+      return json({ limit: '1mb' })(req, res, next);
+    }
+    next();
+  });
+
   // The phone's render receipt is codes and ids: a body over 64 KB is refused (413) before it is read.
   app.use(
     '/public/v1/ai-edits/:id/render-report',

@@ -346,9 +346,12 @@ export class AiVideoEditsService {
         `The video is longer than ${Math.floor(maxSeconds() / 60)} minutes`
       );
     }
-    // Basic reads no proxy: pieces it is sent are left to the sweep of old uploads
+    // Basic reads no proxy, and neither does flow v2 (its Clef window clips come with `clef-windows`): pieces they are sent
+    // are left to the sweep of old uploads
+    const v2 = body.request.flow === 'v2';
+    const sentProxies = Array.isArray(body.proxyUploadIds) ? body.proxyUploadIds : [];
     const proxyUploadIds =
-      body.level === 'basic' ? [] : [...new Set(body.proxyUploadIds || [])];
+      body.level === 'basic' || v2 ? [] : [...new Set(sentProxies)];
     await this.requireProxies(orgId, proxyUploadIds);
 
     // The decision calls of the level need their provider's key: without it the edit is refused here, before anything
@@ -427,7 +430,7 @@ export class AiVideoEditsService {
           decision: replaced ? 'replaced_failed_edit' : 'new_edit',
           caption_reuse: !!body.aiCaptionId,
           uploads_accepted: proxyUploadIds.length + (body.aiCaptionId ? 0 : 1),
-          proxies_ignored: body.level === 'basic' ? new Set(body.proxyUploadIds || []).size : 0,
+          proxies_ignored: body.level === 'basic' || v2 ? new Set(sentProxies).size : 0,
         },
       },
       requestId
@@ -471,7 +474,6 @@ export class AiVideoEditsService {
 
     try {
       // the flow v2 request (guide D6.14) gets its own versioned workflow, every other request today's
-      const v2 = body.request.flow === 'v2';
       await client.workflow.start(v2 ? 'aiVideoEditWorkflowV200' : 'aiVideoEditWorkflowV101', {
         workflowId: workflowIdOf(edit.id),
         taskQueue: 'main',

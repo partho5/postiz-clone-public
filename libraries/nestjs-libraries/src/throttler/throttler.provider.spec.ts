@@ -30,6 +30,20 @@ describe('ThrottlerBehindProxyGuard: upload bucket', () => {
     expect(counted).toHaveBeenCalledTimes(1);
   });
 
+  it('does not count the upload of an edit proxy (the Clef window clips of an AI edit), but counts the audio and the media', async () => {
+    const withBody = (body: unknown) =>
+      ({
+        switchToHttp: () => ({ getRequest: () => ({ method: 'POST', url: '/public/v1/upload/multipart', body }) }),
+      } as any);
+
+    await expect(guard.canActivate(withBody({ filename: 'c.mp4', size: 1, purpose: 'edit_proxy' }))).resolves.toBe(true);
+    expect(counted).not.toHaveBeenCalled();
+
+    await guard.canActivate(withBody({ filename: 'a.wav', size: 1, purpose: 'transcript_audio' }));
+    await guard.canActivate(withBody({ filename: 'a.mp4', size: 1 }));
+    expect(counted).toHaveBeenCalledTimes(2);
+  });
+
   it('does not count parts, status, complete, abort or the plain upload', async () => {
     const requests: Array<[string, string]> = [
       ['POST', '/public/v1/upload'],

@@ -33,7 +33,12 @@ export class ThrottlerBehindProxyGuard extends ThrottlerGuard {
   public override async canActivate(
     context: ExecutionContext
   ): Promise<boolean> {
-    const { url, method } = context.switchToHttp().getRequest<Request>();
+    const { url, method, body } = context.switchToHttp().getRequest<Request>();
+    // The Clef window clips of an AI edit of flow v2 (one small upload per 5 s of the recording, up to a hundred for one edit) are not
+    // counted: at most 4 stay pending at a time and the sweep deletes the unused ones, so the hourly limit would only stop long recordings
+    if (isPublicUploadCreation(method, url) && body?.purpose === MOBILE_UPLOAD_PURPOSE_EDIT_PROXY) {
+      return true;
+    }
     if (
       isPublicPostCreation(method, url) ||
       isPublicComment(method, url) ||

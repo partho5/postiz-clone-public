@@ -393,6 +393,29 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(old.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV101');
     });
 
+    it.each(['standard', 'heavy'])('starts a %s edit of flow v2 with no proxy pieces, keeping none and starting the v2 workflow', async (level) => {
+      const h = build();
+
+      const created = await create(h, { level, request: { ...REQUEST, flow: 'v2' } });
+
+      expect(created).toEqual(expect.objectContaining({ id: 'edit-1', status: 'PENDING' }));
+      expect(h.repo.edits[0]).toMatchObject({ level, proxyUploadIds: [] });
+      expect(h.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV200');
+    });
+
+    it('ignores the proxy pieces a flow v2 request names, even an unfinished one, and traces how many', async () => {
+      const h = build();
+      h.repo.uploads[1].status = 'pending';
+
+      await create(h, { level: 'heavy', proxyUploadIds: [PROXY, 'proxy-2'], request: { ...REQUEST, flow: 'v2' } });
+
+      expect(h.repo.edits[0].proxyUploadIds).toEqual([]);
+      const decision = h.trace.record.mock.calls
+        .map(([, entry]: [string, any]) => entry)
+        .find((r: any) => r.step === 'create' && r.payload?.decision === 'new_edit');
+      expect(decision.payload).toMatchObject({ uploads_accepted: 1, proxies_ignored: 2 });
+    });
+
     it('charges the length the request plans for when it is longer than the audio', async () => {
       const h = build({ seconds: 10 });
 
