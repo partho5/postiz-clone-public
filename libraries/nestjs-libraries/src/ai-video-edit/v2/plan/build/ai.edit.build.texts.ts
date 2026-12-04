@@ -1,14 +1,13 @@
 // AI edit flow v2 (TS2-12, guide Step 21): where the texts go, ported line by line from the sim (`build-plan.py`: place_texts, text_zone,
-// alternative_anchors, alt_text_slot). Rule A: a text never shares the screen with a picture or another text; a text sits in a zone whose landing box is
-// clear of face, title and ink and never reaches below the face's top (a crop keeps it), else on another word of its sentence, else it is dropped.
+// alternative_anchors). Rule A: a text never shares the screen with a picture or another text; a text sits in a zone whose landing box is clear of face,
+// title and ink and never reaches below the face's top (a crop keeps it); with no such zone it stays on its word and covers the least of the titles, ink and
+// board (owner, 2026-12-04), never the face; when every zone would cover the face, it is dropped.
 import { py } from '../../effects/ai.edit.effects';
 import { Layout } from '../../layout/ai.edit.layout';
-import { ENTRANCE_CUT_GUARD_S } from '../../layout/ai.edit.layout.constants';
 import { formatFixed, pyRound } from '../../py/format';
 import { ActivityRow } from '../ai.edit.abridge';
 import { LEAD_S, SubtitleWord } from '../ai.edit.transcript';
 import { GAP_AFTER_TEXT, TEXT_MIN_S } from './ai.edit.build.constants';
-import { nearCut, sentences } from './ai.edit.build.guards';
 import { Decision } from './ai.edit.build.types';
 
 // The sim writes a text in its log with plain double quotes: text "Raw works!" 34.57-36.57.
@@ -84,34 +83,45 @@ export const placeTexts = (
   return kept;
 };
 
-// sim: build-plan.py:text_zone: [zone, box, why the first zone tried was not used or null] for the first zone, nearest to `want`, whose landing box is
-// clear of face, title and ink for the text's span AND never reaches below the face's top at any moment of it (a crop keeps the text); else
-// [null, null, why of the first zone tried].
-export const textZone = (lay: Layout, zones: Zones, want: string, sMs: number, eMs: number): [string | null, Rect | null, string[] | null] => {
+// sim: build-plan.py:text_zone: [zone, box, why the first zone tried was not used or null, what the text covers] for the first zone, nearest to `want`,
+// whose landing box is clear of face, title and ink for the text's span AND never reaches below the face's top at any moment of it (a crop keeps the
+// text); `what it covers` is then []. Owner, 2026-12-04: a text always stays on its own word and moment. When no zone is clear, it takes the zone that
+// covers the least of the slide titles, ink and board (summed overlap area; the nearest to `want` on a tie) and `what it covers` names them; it never
+// covers the face, never leaves the frame's safe area (the caption band) and is never cut by a crop. [null, null, why, []] when every zone would.
+export const textZone = (lay: Layout, zones: Zones, want: string, sMs: number, eMs: number): [string | null, Rect | null, string[] | null, string[]] => {
   const dist = (z: string) => (zones[z][0] - zones[want][0]) ** 2 + (zones[z][1] - zones[want][1]) ** 2;
   const order = [want, ...Object.keys(zones).filter((z) => z !== want).sort((x, y) => dist(x) - dist(y))];
   let firstWhy: string[] | null = null;
+  let best: [number, string, Rect, string[]] | null = null;
   for (const z of order) {
     const box = lay.textBox(z, sMs);
-    let [ok, why]: [boolean, string[]] = box ? lay.isClear(box, sMs, eMs) : [false, ['fits nowhere off the face']];
-    if (ok) {
-      // every 40 ms, as check-layout.py does
-      for (let t = sMs; t < Math.max(eMs, sMs + 1); t += 40) {
-        const b = lay.textBox(z, t);
-        const top = lay.faceTop(t, t + 1);
-        if (b && top !== null && b[3] > top + 1e-3) {
-          ok = false;
-          why = [`reaches below the face's top (${formatFixed(b[3], 2)} > ${formatFixed(top, 2)} H) at ${formatFixed(t / 1000, 2)} s`];
-          break;
-        }
+    if (!box) {
+      firstWhy = firstWhy && firstWhy.length ? firstWhy : ['fits nowhere off the face'];
+      continue;
+    }
+    let crop: string[] | null = null;
+    // every 40 ms, as check-layout.py does
+    for (let t = sMs; t < Math.max(eMs, sMs + 1); t += 40) {
+      const b = lay.textBox(z, t);
+      const top = lay.faceTop(t, t + 1);
+      if (b && top !== null && b[3] > top + 1e-3) {
+        crop = [`reaches below the face's top (${formatFixed(b[3], 2)} > ${formatFixed(top, 2)} H) at ${formatFixed(t / 1000, 2)} s`];
+        break;
       }
     }
-    if (ok) {
-      return [z, box, firstWhy];
+    const [bad, hard, soft, area] = lay.textCover(box, sMs, eMs);
+    if (!bad.length && !crop) {
+      return [z, box, firstWhy, []];
     }
-    firstWhy = firstWhy && firstWhy.length ? firstWhy : why;
+    firstWhy = firstWhy && firstWhy.length ? firstWhy : bad.length ? bad : crop;
+    if (!hard.length && !crop && (best === null || area < best[0])) {
+      best = [area, z, box, soft];
+    }
   }
-  return [null, null, firstWhy];
+  if (best) {
+    return [best[1], best[2], firstWhy, best[3]];
+  }
+  return [null, null, firstWhy, []];
 };
 
 // sim: build-plan.py:alternative_anchors: the words of the picture's (or text's) own sentence, nearest to its anchor first, the anchor itself left out.
@@ -130,44 +140,4 @@ export const alternativeAnchors = (d: Decision, words: readonly SubtitleWord[], 
   }
   const cands = words.slice(span[0], span[1] + 1).filter((w) => w.startMs !== anchor);
   return cands.sort((x, y) => Math.abs(x.startMs - anchor) - Math.abs(y.startMs - anchor));
-};
-
-// sim: build-plan.py:alt_text_slot (V12): a text with no crop-safe zone moves to another word of its own sentence (nearest first): the first one whose span
-// keeps rule A (no picture, no other text, no screen activity, GAP_AFTER_TEXT from a picture), is clear of the cuts, inside the video, and has a crop-safe
-// zone. Returns [start, end, word, zone, box] or null.
-export const altTextSlot = (
-  d: Decision,
-  texts: readonly Decision[],
-  pictures: readonly Decision[],
-  lay: Layout,
-  zones: Zones,
-  want: string,
-  textMax: number,
-  videoEnd: number,
-  words: readonly SubtitleWord[],
-  acts: readonly ActivityRow[],
-  cutPoints: readonly number[]
-): [number, number, SubtitleWord, string, Rect] | null => {
-  const length = Math.min(d.end, d.start + textMax) - d.start;
-  for (const w of alternativeAnchors(d, words, sentences(words))) {
-    const a = pyRound(Math.max(0.0, w.startMs / 1000 - LEAD_S), 2);
-    const b = pyRound(a + length, 2);
-    if (b > videoEnd || nearCut(cutPoints, a * 1000, ENTRANCE_CUT_GUARD_S) !== null) {
-      continue;
-    }
-    if (acts.some(([x, y]) => x < b + 0.01 && a - 0.01 < y)) {
-      continue;
-    }
-    if (pictures.some((p) => p.start - GAP_AFTER_TEXT < b && a < p.end + GAP_AFTER_TEXT)) {
-      continue;
-    }
-    if (texts.some((t) => t !== d && t.start < b && a < t.end)) {
-      continue;
-    }
-    const [z, box] = textZone(lay, zones, want, pyRound(a * 1000), pyRound(b * 1000));
-    if (z) {
-      return [a, b, w, z, box as Rect];
-    }
-  }
-  return null;
 };

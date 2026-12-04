@@ -17,7 +17,7 @@ import { CONTRACT_MIRROR, ContractEffect } from '../../data/contract.mirror';
 import { py } from '../../effects/ai.edit.effects';
 import { Layout, LayoutEventLog } from '../../layout/ai.edit.layout';
 import { VISUAL_BAND_COLOR, VISUAL_BAND_TRANSITION } from '../../layout/ai.edit.layout.constants';
-import { formatFixed, formatG, pyRound, reprStr } from '../../py/format';
+import { formatFixed, formatG, pyRound } from '../../py/format';
 import { contractEffects } from '../../registry/ai.edit.registry';
 import { ActivityRow, activityRows } from '../ai.edit.abridge';
 import { LEAD_S, PY_SPACE, SubtitleWord, spokenWords } from '../ai.edit.transcript';
@@ -27,7 +27,7 @@ import { CAMERA_PREFIXES, DEFAULT_TEXT_LOOK, DEFAULT_ZONE, SMOOTH_GAP_S, SMOOTH_
 import { placeBroll } from './ai.edit.build.broll';
 import { BuildCuts, PlanMeta, cutStructure, silenceLine } from './ai.edit.build.finish';
 import { clearEntrances, enforce, entranceOnCut, firstSecondGuard, head } from './ai.edit.build.guards';
-import { altTextSlot, placeTexts, textZone } from './ai.edit.build.texts';
+import { placeTexts, textZone } from './ai.edit.build.texts';
 import { Decision, FateTable, Placement, PlanItem, Shrink, SmoothRow } from './ai.edit.build.types';
 import { varyAlternating, varyPace, varyZoomBlurs } from './ai.edit.build.variations';
 
@@ -443,7 +443,6 @@ export class PlanBuild {
   // sim: build-plan.py:main, "3. texts": rule A against the placed pictures (`placed`), then a zone whose landing box is clear of face, title and ink.
   placeAllTexts(): void {
     const { lay } = this;
-    const cut = this.input.jumpCutPoints;
     const videoEnd = this.durationMs / 1000;
     const texts = placeTexts(
       this.decisions.filter((d) => d.kind === 'text'),
@@ -455,39 +454,23 @@ export class PlanBuild {
     );
     this.texts = texts;
     const zones = lay.zones;
-    const done: Decision[] = [];
-    texts.forEach((d, k) => {
+    texts.forEach((d) => {
       const v = d.variation ?? {};
       const want = TEXT_FIRST_ZONE;
-      let sMs = pyRound(d.start * 1000);
-      let eMs = pyRound(Math.min(d.end, d.start + this.textMax) * 1000);
-      let [z, box, firstWhy] = textZone(lay, zones, want, sMs, eMs);
+      const sMs = pyRound(d.start * 1000);
+      const eMs = pyRound(Math.min(d.end, d.start + this.textMax) * 1000);
+      const [z, box, firstWhy, over] = textZone(lay, zones, want, sMs, eMs);
       if (z === null) {
-        const alt = altTextSlot(d, [...done, ...texts.slice(k + 1)], this.placed, lay, zones, want, this.textMax, videoEnd, this.words, this.acts, cut);
-        if (alt === null) {
-          this.log.push(
-            `text "${d.text}" ${py(d.start)}-${py(d.end)}: no zone clear of ${(firstWhy ?? []).join(', ')}, and no other word of its sentence has one, dropped`
-          );
-          return;
-        }
-        const [a, b, w, zz, bb] = alt;
-        z = zz;
-        box = bb;
         this.log.push(
-          `text "${d.text}" ${py(d.start)}-${py(d.end)}: no zone clear of ${(firstWhy ?? []).join(', ')}; moved to ${reprStr(w.text)} ${py(a)}-${py(b)} s (same sentence)`
+          `text "${d.text}" ${py(d.start)}-${py(d.end)}: every zone would cover the face, leave the safe area or be cut by a crop (${(firstWhy ?? []).join(', ')}), dropped`
         );
-        d.repaired_from = { from_anchor_ms: d.anchor_ms, from_word: d.anchor_word };
-        d.anchor_ms = w.startMs;
-        d.anchor_word = w.text;
-        d.start = a;
-        d.end = b;
-        delete d.rule_a_after; // on another word now: it no longer follows the picture (rule A)
-        sMs = pyRound(a * 1000);
-        eMs = pyRound(b * 1000);
-        firstWhy = ['no zone at its first word'];
+        return;
       }
-      done.push(d);
-      if (z !== want) {
+      if (over.length) {
+        this.log.push(
+          `text "${d.text}" ${py(d.start)}-${py(d.end)}: no zone clear of ${(firstWhy ?? []).join(', ')}; stays on its word in zone ${z}, over ${over.join(', ')}`
+        );
+      } else if (z !== want) {
         this.log.push(`text "${d.text}": zone ${want} covers ${(firstWhy ?? []).join(', ')}, moved to ${z}`);
       }
       const params: { [name: string]: unknown } = {};
@@ -518,10 +501,14 @@ export class PlanBuild {
         what: text,
         zone: z,
         text_rect: (box as number[]).map((x) => pyRound(x, 4)),
-        layout_reason:
-          `text in zone ${z}, clear of face, title and ink for ${formatFixed(sMs / 1000, 1)}-${formatFixed(eMs / 1000, 1)} s` +
-          (z !== want ? ` (zone ${want} covered ${(firstWhy ?? []).join(', ')})` : ''),
+        layout_reason: over.length
+          ? `text in zone ${z}, over ${over.join(', ')} (no zone clear at its moment), clear of the face for ${formatFixed(sMs / 1000, 1)}-${formatFixed(eMs / 1000, 1)} s`
+          : `text in zone ${z}, clear of face, title and ink for ${formatFixed(sMs / 1000, 1)}-${formatFixed(eMs / 1000, 1)} s` +
+            (z !== want ? ` (zone ${want} covered ${(firstWhy ?? []).join(', ')})` : ''),
       });
+      if (over.length) {
+        this.placement[d.id].overlaps = over;
+      }
     });
   }
 

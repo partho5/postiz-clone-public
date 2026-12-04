@@ -37,10 +37,10 @@ RUNS = {
 }
 # Owner, 2026-12-04 (option A): code alone places every text, the model no longer picks a zone. The proof runs' saved outputs held the
 # model's zones, so the saved answer is read from each proof run rebuilt by today's sim from the same decisions.json
-# (run-all.py --from-decisions): only the texts' `position` differs from the proof run, every other item is identical.
+# (run-all.py --from-decisions): only the texts differ from the proof run (where they sit, and the ones no zone fits).
 REBUILT = {
-    "reference": SIM + "/runs/20261204-105830-10-34-01-PM-2026-11-27-Face-haiku-rebuild-slide-trim",
-    "newest": SIM + "/runs/20261204-105827-01-48-48-PM-2026-12-02-Face-haiku-rebuild-slide-trim",
+    "reference": SIM + "/runs/20261204-110402-10-34-01-PM-2026-11-27-Face-haiku-rebuild-slide-trim",
+    "newest": SIM + "/runs/20261204-110358-01-48-48-PM-2026-12-02-Face-haiku-rebuild-slide-trim",
 }
 mode = sys.argv[1]
 which = sys.argv[2] if mode == "run" else "reference"

@@ -36,6 +36,51 @@ const TOL = 1e-3; // boxes are rounded to 4 decimals
 const EC_CALM_STEP_MAX_S = 3.0; // EC1b: the longest step-out with no drawing (the menu says "in a calm stretch keep it short, 1 to 3 s")
 
 // What the gate reads: the plan and its placement table (the build's), the trimmed inputs the layout is made from, and what the phone did.
+
+// sim: check-layout.py:text_cover_status (owner, 2026-12-04): a text never covers the face or leaves the safe area. It may cover slide titles, ink or the
+// board only when no zone is clear (and crop-safe) for its whole span, and then only in the zone that covers the least of them (textZone). The status
+// lines: FAIL lines, or one note for an allowed overlap.
+const textCoverStatus = (lay: Layout, rect: Rect, sMs: number, eMs: number): string[] => {
+  const [bad, hard, soft, area] = lay.textCover(rect, sMs, eMs, RATIO);
+  if (hard.length) {
+    return [`FAIL covers ${bad.join(', ')}`];
+  }
+  if (!soft.length) {
+    return [];
+  }
+  const clear: string[] = [];
+  let least = area;
+  for (const z of Object.keys(lay.zones)) {
+    const box = lay.textBox(z, sMs, RATIO);
+    if (!box) {
+      continue;
+    }
+    const cropped = spanTimes(sMs, eMs).some((t) => {
+      const b = lay.textBox(z, t, RATIO);
+      const top = lay.faceTop(t, t + 1);
+      return b !== null && top !== null && b[3] > top + TOL;
+    });
+    if (cropped) {
+      continue;
+    }
+    const [zbad, zhard, , zarea] = lay.textCover(box, sMs, eMs, RATIO);
+    if (zhard.length) {
+      continue;
+    }
+    if (!zbad.length) {
+      clear.push(z);
+    }
+    least = Math.min(least, zarea);
+  }
+  if (clear.length) {
+    return [`FAIL covers ${soft.join(', ')} although zone ${clear[0]} is clear`];
+  }
+  if (area > least + 1e-9) {
+    return [`FAIL covers ${soft.join(', ')} more than another zone would (${formatFixed(area, 4)} > ${formatFixed(least, 4)})`];
+  }
+  return [`over ${soft.join(', ')}: no zone clear at its moment (allowed, least covered)`];
+};
+
 export interface LayoutGateInput {
   plan: PlanDoc;
   placement: Placement;
@@ -197,10 +242,7 @@ export const checkLayout = (input: LayoutGateInput): GateReport => {
       if (rect === null) {
         status.push('FAIL fits nowhere (the phone would skip it)');
       } else {
-        const [ok, bad] = lay.isClear(rect, it.start_ms, it.end_ms, RATIO);
-        if (!ok) {
-          status.push(`FAIL covers ${bad.join(', ')}`);
-        }
+        status.push(...textCoverStatus(lay, rect, it.start_ms, it.end_ms));
       }
     } else if (!isBand(it.params)) {
       status.push('FAIL a picture that is not on the top band (a picture has one home)');

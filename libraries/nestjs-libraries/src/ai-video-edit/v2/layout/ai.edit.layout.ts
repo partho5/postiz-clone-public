@@ -840,6 +840,22 @@ export class Layout {
     return [!bad.length, bad];
   }
 
+  // sim: Layout.text_cover (owner, 2026-12-04): what a text box at [t0, t1) covers, split by the rule: [bad, hard, soft, area]. `bad` as isClear gives
+  // it; `hard` what a text never covers (outside the frame's safe area, the face); `soft` the slide titles, ink and the board, which a text may cover when
+  // no zone is clear at its moment; `area` the summed overlap of the box with the soft rects (output shares, width x height).
+  textCover(box: Rect, t0: number, t1: number, ratio: string = '9:16'): [string[], string[], string[], number] {
+    const [, bad] = this.isClear(box, t0, t1, ratio);
+    const hard = bad.filter((b) => b === "outside the frame's safe area" || b.startsWith('face'));
+    const soft = bad.filter((b) => !hard.includes(b));
+    let area = 0.0;
+    for (const [label, sh] of this.spanObstacles(t0, t1, ratio)) {
+      if (soft.includes(label) && sh[0] === 'rect') {
+        area += Math.max(0.0, Math.min(box[2], sh[3]) - Math.max(box[0], sh[1])) * Math.max(0.0, Math.min(box[3], sh[4]) - Math.max(box[1], sh[2]));
+      }
+    }
+    return [bad, hard, soft, area];
+  }
+
   // ---- the instant reframe's side (EC7; the effect is off in the menu, the alternation still checks it) ----
 
   // sim: Layout.reframe_cutoffs: what an off-centre whole-frame crop (`v_reframe`: scale_to about center_x / center_y, held from start to end) would cut

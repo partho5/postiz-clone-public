@@ -33,10 +33,10 @@ RUNS = {
 }
 # Owner, 2026-12-04 (option A): code alone places every text, the model no longer picks a zone. The proof runs' saved outputs held the
 # model's zones, so the saved answer is read from each proof run rebuilt by today's sim from the same decisions.json
-# (run-all.py --from-decisions): only the texts' `position` differs from the proof run, every other item is identical.
+# (run-all.py --from-decisions): only the texts differ from the proof run (where they sit, and the ones no zone fits).
 REBUILT = {
-    "reference": SIM + "/runs/20261204-105830-10-34-01-PM-2026-11-27-Face-haiku-rebuild-slide-trim",
-    "newest": SIM + "/runs/20261204-105827-01-48-48-PM-2026-12-02-Face-haiku-rebuild-slide-trim",
+    "reference": SIM + "/runs/20261204-110402-10-34-01-PM-2026-11-27-Face-haiku-rebuild-slide-trim",
+    "newest": SIM + "/runs/20261204-110358-01-48-48-PM-2026-12-02-Face-haiku-rebuild-slide-trim",
 }
 mode = sys.argv[1]
 run, rec = RUNS[sys.argv[2] if mode == "run" else "reference"]
@@ -136,6 +136,20 @@ if mode == "run":
     # the sim today, on these inputs with the run's own final shrink, must give the run's saved answer
     fresh = main_once(decisions_path, build_dir(), True, saved["smooth_zoom"]["shrunk"])
     fresh["plan"]["session_id"] = saved["plan"]["session_id"]
+    # Owner, 2026-12-04: a text with no clear zone names what it covers. The sim's environment adds the old fixture's "ink from before the recording"
+    # (production has no such ink): with that one name taken out the saved placement must equal the fresh one, and the fixture keeps the fresh one.
+    ENV_INK = "ink from before the recording"
+
+    def without_env_ink(placement):
+        out = json.loads(json.dumps(placement))
+        for v in out.values():
+            if ENV_INK in v.get("overlaps", []):
+                v["overlaps"] = [o for o in v["overlaps"] if o != ENV_INK]
+                v["layout_reason"] = v["layout_reason"].replace(", " + ENV_INK, "")
+        return out
+
+    if without_env_ink(saved["placement"]) == fresh["placement"]:
+        saved["placement"] = fresh["placement"]
     checks = [(k, fresh[k], saved[k]) for k in ("plan", "placement", "pictures")]
     for name, got, want in checks:
         if json.dumps(got, sort_keys=True) != json.dumps(want, sort_keys=True):
