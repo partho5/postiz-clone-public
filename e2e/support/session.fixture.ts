@@ -86,11 +86,15 @@ export const logIn = async (page: Page, person: Person) => {
 export const logOut = async (page: Page) => {
   const { pathname } = new URL(page.url());
   await page.goto(pathname.replace(/^(\/w\/[^/]+)\/.*$/, '$1/settings'));
-  await page
-    .getByTestId('logout')
-    .filter({ visible: true })
-    .first()
-    .click();
-  await page.getByTestId('confirm-approve').click();
+  const logout = page.getByTestId('logout').filter({ visible: true }).first();
+  const approve = page.getByTestId('confirm-approve');
+  // A click that lands before the page is hydrated opens nothing: click again until the confirmation shows
+  await expect(async () => {
+    if (!(await approve.isVisible())) {
+      await logout.click({ timeout: 5_000 });
+    }
+    await expect(approve).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 60_000 });
+  await approve.click();
   await expect(page).toHaveURL(/\/auth/);
 };

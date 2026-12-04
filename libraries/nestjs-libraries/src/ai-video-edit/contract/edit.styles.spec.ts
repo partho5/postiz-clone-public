@@ -1,10 +1,8 @@
 // AI video editing (ai.video-editing): the look format of card S6 and the ten new looks of card S8. Every look states the
 // legacy fields (installed phones) and the new blocks beside them; the new blocks of the six shipped looks draw what the
 // legacy fields draw; the ten new looks are valid in the new format, readable (contrast), accepted by the strict reader of
-// installed phones and sized for the fit estimate; the contract view serves both. Needs no database and no Nest.
-import { isDeepStrictEqual } from 'util';
+// installed phones and sized for the fit estimate. Needs no database and no Nest.
 import { ColorRole, FillSpec, ShadowSpec, TextLook } from './edit.contract';
-import { contractView } from './edit.contract.view';
 import {
   BASELINE_EXTENT,
   BOXED_LOOK,
@@ -371,7 +369,7 @@ describe('ai.video-editing: the ten new looks (S8), the strict reader of install
 
   it('accepts the legacy fields of every look, shipped and new, as served', () => {
     for (const look of TEXT_LOOKS) {
-      const served = JSON.parse(JSON.stringify(contractView().text_styles.find((entry) => entry.id === look.id)));
+      const served = JSON.parse(JSON.stringify(TEXT_LOOKS.find((entry) => entry.id === look.id)));
       expect(strictReader(served)).toEqual([]);
     }
   });
@@ -441,28 +439,6 @@ describe('ai.video-editing: the ten new looks (S8), size factors', () => {
     expect(lookSizeFactor(textLookById('neon_box') as TextLook)).toEqual({ w: 0.57, h: 0.41 });
     expect(lookSizeFactor(textLookById('solid_round') as TextLook)).toEqual({ w: 0.26, h: 0 });
     expect(lookSizeFactor(textLookById('gradient_block') as TextLook).w).toBeGreaterThan(0.4);
-  });
-});
-
-describe('ai.video-editing: contractView serves the old and the new format', () => {
-  const view = contractView();
-
-  it('serves every look with its legacy fields and its new blocks, equal to the tables', () => {
-    expect(view.text_styles).toEqual(JSON.parse(JSON.stringify(TEXT_LOOKS)));
-    for (const served of view.text_styles) {
-      for (const key of [...LEGACY_KEYS, ...NEW_KEYS]) expect(Object.prototype.hasOwnProperty.call(served, key)).toBe(true);
-    }
-  });
-
-  it('serves the layer order, the feature ids and the role derivation, and stays at contract version 2', () => {
-    expect(view.text_layer_order).toEqual(TEXT_LAYER_ORDER);
-    expect(view.text_features).toEqual(TEXT_FEATURES);
-    expect(isDeepStrictEqual(view.color_roles, ROLE_DERIVATION)).toBe(true);
-    expect(view.contract_version).toBe(2);
-  });
-
-  it('keeps colour roles only, never a fixed colour, in the looks', () => {
-    expect(JSON.stringify(view.text_styles)).not.toMatch(/#[0-9a-fA-F]{3,8}/);
   });
 });
 

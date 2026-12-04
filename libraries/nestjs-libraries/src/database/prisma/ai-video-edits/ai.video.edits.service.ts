@@ -18,10 +18,7 @@ import {
   EditAssetsService,
   ResolvedAssets,
 } from '@gitroom/nestjs-libraries/ai-video-edit/assets/edit.assets.service';
-import {
-  ContractView,
-  contractView,
-} from '@gitroom/nestjs-libraries/ai-video-edit/contract/edit.contract.view';
+import { CONTRACT_MASTER } from '@gitroom/nestjs-libraries/ai-video-edit/v2/data/contract.master';
 import {
   EDIT_LEVELS,
   EditLevel,
@@ -298,9 +295,10 @@ export class AiVideoEditsService {
     private _trace: TraceService
   ) {}
 
-  // The engine contract: levels, speed rules, outputs, effect registry, text looks, palette, phrases and sounds.
-  contract(): ContractView {
-    return contractView();
+  // The engine contract the phone renders with: the app's contract.json (the master), exactly (owner 2026-12-04). A fresh
+  // copy, so a caller cannot change the table.
+  contract(): Record<string, unknown> {
+    return JSON.parse(JSON.stringify(CONTRACT_MASTER));
   }
 
   // Starts the AI edit of a recording at a level. A repeat for the same recording and level answers the job it

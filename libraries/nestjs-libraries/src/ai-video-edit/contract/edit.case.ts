@@ -1,6 +1,5 @@
-// AI video editing (ai.video-editing): Title Case and the Unicode word segmenter it stands on. It lives in the contract folder
-// because the look conformance vectors (`edit.vectors.ts`) need the text a look draws and the contract folder imports nothing
-// outside itself; the planner core (`core/edit.geometry.ts`) re-exports these, so there is one source. Pure: no Nest, no Prisma.
+// AI video editing (ai.video-editing): Title Case and the Unicode word segmenter it stands on. The planner core
+// (`core/edit.geometry.ts`) re-exports these, so there is one source. Pure: no Nest, no Prisma.
 
 // What a Unicode segmenter answers for one piece of text.
 export interface TextSegment {
