@@ -158,16 +158,17 @@ describe('variation call: the sim\'s own helpers on made-up input (golden)', () 
     }
   });
 
-  it('takes the phone\'s lists, and the legacy motions and six shipped looks when it sent none', () => {
+  it('takes the phone\'s lists, and the legacy motions and the shipped looks with a background when it sent none', () => {
     expect(phoneTextOptions(f.capabilities)).toEqual(f.text_options);
     const none = phoneTextOptions(null);
 
-    expect(none.looks).toEqual(['sticker', 'label_pill', '3d', 'glow', 'gradient', 'highlighter']);
+    // owner, 2026-12-04 (HL1): only a look with a box or a bar is offered; sticker, 3d, glow and gradient never are
+    expect(none.looks).toEqual(['label_pill', 'highlighter']);
     expect(none.entry).toEqual(['pop', 'stamp', 'slide_up', 'word_by_word', 'sweep']);
     expect(none.hold).toEqual(['none']);
     expect(none.exit).toEqual([]);
-    expect(phoneTextOptions({ text_styles: ['glow', 'nope'], text_motions: ['hold_float', 'exit_fade', 'fade'] })).toEqual({
-      looks: ['glow'],
+    expect(phoneTextOptions({ text_styles: ['glow', 'highlighter', 'nope'], text_motions: ['hold_float', 'exit_fade', 'fade'] })).toEqual({
+      looks: ['highlighter'],
       entry: ['pop', 'stamp', 'slide_up', 'word_by_word', 'sweep', 'fade'],
       hold: ['none', 'float'],
       exit: ['fade'],

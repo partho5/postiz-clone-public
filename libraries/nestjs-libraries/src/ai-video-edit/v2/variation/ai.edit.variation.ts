@@ -92,11 +92,12 @@ const reg = (effectId: string) => {
 };
 
 // sim: run-variation.py:phone_text_options. The text looks and motions the phone draws: the request's lists (the phone's own, `Capabilities.java`),
-// else the legacy ones. The looks keep the contract's order. A motion is an entry, or `hold_<id>` / `exit_<id>` (those two without the prefix;
+// else the legacy ones. The looks keep the contract's order; only a look with a background (a `box` or a `bar`) is offered (owner, 2026-12-04,
+// HL1: every text sits on a rectangle). A motion is an entry, or `hold_<id>` / `exit_<id>` (those two without the prefix;
 // a hold may also be `none`).
 export const phoneTextOptions = (capabilities: PhoneCapabilities | null | undefined): TextOptions => {
   const passed = new Set(Array.isArray(capabilities?.text_styles) ? capabilities!.text_styles : SHIPPED_LOOKS);
-  const looks = CONTRACT_MIRROR.text_styles.map((style) => style.id).filter((id) => passed.has(id));
+  const looks = CONTRACT_MIRROR.text_styles.filter((style) => passed.has(style.id) && (truthy(style.box) || truthy(style.bar))).map((style) => style.id);
   const motions = [...new Set([...LEGACY_TEXT_MOTIONS, ...(Array.isArray(capabilities?.text_motions) ? capabilities!.text_motions : [])])];
   return {
     looks,
@@ -121,6 +122,9 @@ const colour = (color: ContractColor | undefined): string =>
 // sim: run-variation.py:look_words: a short visual description of one text look from its contract definition.
 export const lookWords = (spec: ContractTextStyle): string => {
   const box = spec.box;
+  if (!box && spec.bar) {
+    return `square block in ${colour(spec.bar.color)} behind each line, full letter height, letters in ${colour(spec.fill)}`;
+  }
   if (!box) {
     return `no box, letters in ${colour(spec.fill)}`;
   }

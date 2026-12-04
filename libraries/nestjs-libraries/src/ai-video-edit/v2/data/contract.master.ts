@@ -3654,8 +3654,8 @@ export const CONTRACT_MASTER: Readonly<Record<string, unknown>> = {
       "background": null,
       "bar": {
         "color": "accent",
-        "alpha": 0.85,
-        "height": 0.55
+        "alpha": 1.0,
+        "height": 1.0
       },
       "tilt_deg": null,
       "text_stroke": null,
@@ -5476,8 +5476,8 @@ export const CONTRACT_MASTER: Readonly<Record<string, unknown>> = {
             "bar"
           ],
           "color": "accent",
-          "alpha": 0.85,
-          "height_of_line": 0.55
+          "alpha": 1.0,
+          "height_of_line": 1.0
         },
         {
           "kind": "opacity",
