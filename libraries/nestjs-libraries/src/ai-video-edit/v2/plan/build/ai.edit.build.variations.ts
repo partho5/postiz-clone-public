@@ -8,27 +8,21 @@ import { ContractEffect } from '../../data/contract.mirror';
 import { py } from '../../effects/ai.edit.effects';
 import { Layout } from '../../layout/ai.edit.layout';
 import { formatFixed, pyRound } from '../../py/format';
-import { ALTERNATING, ARRIVE_FROM, DIP_FLASH_MS, PACE } from './ai.edit.build.constants';
+import { ALTERNATING, DIP_FLASH_MS, PACE } from './ai.edit.build.constants';
 import { PlanItem } from './ai.edit.build.types';
 import { Registry } from './ai.edit.build.guards';
 
-// sim: build-plan.py:vary_zoom_blurs (EFFECT_VARIATIONS) on the finished plan items: in time order the `tr_zoom_blur` items alternate arrive_from 0.85,
-// 1.15, 0.85, ... (the first is the reference look), so no two in a row look the same. Off: no arrive_from param at all (the phone's registry default,
-// 0.85, applies).
+// sim: build-plan.py:vary_zoom_blurs: no variation for `tr_zoom_blur` since FZ1 (owner 2026-12-04). The final look arrives sharp, which ignores
+// arrive_from, so the code sets no variation param; every item plays the registry defaults (version B).
 export const varyZoomBlurs = (items: PlanItem[], log: string[], effectVariations: boolean): void => {
-  const zb = items.filter((i) => i.effect === 'tr_zoom_blur').sort((x, y) => x.start_ms - y.start_ms);
+  const zb = items.filter((i) => i.effect === 'tr_zoom_blur');
   if (!zb.length) {
     return;
   }
-  if (!effectVariations) {
-    for (const it of zb) delete it.params.arrive_from;
-    return;
+  for (const it of zb) delete it.params.arrive_from;
+  if (effectVariations) {
+    log.push('zoom blur variation: none (sharp arrival)');
   }
-  log.push('zoom blur variation: seed: none, alternation');
-  zb.forEach((it, k) => {
-    it.params.arrive_from = ARRIVE_FROM[k % ARRIVE_FROM.length];
-    log.push(`zoom blur variation: ${formatFixed(it.start_ms / 1000, 2)} s arrive_from ${py(it.params.arrive_from)}`);
-  });
 };
 
 // sim: build-plan.py:vary_alternating (EFFECT_VARIATIONS, collection only) on the finished plan items: in time order the `v_reframe` items alternate

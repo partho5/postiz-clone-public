@@ -210,7 +210,7 @@ describe('variation call: the answer and the stored result', () => {
 
     expect(Object.keys(picture)).toEqual(['size', 'entry_ms']);
     expect(picture.size).toEqual(['supporting', 'key']);
-    for (const [effectId, owned] of [['tr_zoom_blur', ['arrive_from', 'in_ms', 'blur']], ['f_step_aside', ['direction', 'pace']]] as const) {
+    for (const [effectId, owned] of [['tr_zoom_blur', ['scale_to', 'arrive_from', 'in_ms', 'blur']], ['f_step_aside', ['direction', 'pace']]] as const) {
       const options = optionsFor({ kind: 'effect', effect_id: effectId }, phoneTextOptions(null));
 
       for (const name of owned) {

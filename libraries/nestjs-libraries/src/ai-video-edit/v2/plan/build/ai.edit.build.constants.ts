@@ -28,9 +28,6 @@ export const GAP_AFTER_TEXT = 0.2;
 export const TEXT_PARAMS: readonly string[] = ['entry', 'hold', 'exit', 'exit_dir', 'entry_ms'];
 export const TEXT_MIN_S = 1.5;
 
-// sim: build-plan.py:ARRIVE_FROM (section 13a): the new picture arrives smaller and grows / arrives zoomed in and shrinks.
-export const ARRIVE_FROM: readonly number[] = [0.85, 1.15];
-
 // sim: build-plan.py:ALTERNATING (EC6 / EC7, section 13a): the code alternates a param between two values per effect: [param, values, log tag].
 export const ALTERNATING: ReadonlyArray<readonly [string, string, ReadonlyArray<number | string>, string]> = [
   ['v_reframe', 'center_x', [0.4, 0.6], 'reframe variation'],

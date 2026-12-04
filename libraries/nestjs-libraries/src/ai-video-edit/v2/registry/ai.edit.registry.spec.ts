@@ -49,7 +49,8 @@ describe('registry: the menu equals the sim (golden, run.py:collection_menu with
 
   it('today app: the default menu is exactly the sim 17 ids in the sim order (D6.19 c)', () => {
     expect(vectors.default_on).toEqual([...EC_DEFAULT_ON]);
-    expect(EC_DEFAULT_ON).toHaveLength(17);
+    expect(EC_DEFAULT_ON).toHaveLength(16);
+    expect(EC_DEFAULT_ON).not.toContain('tr_focus_in');
     const registry = buildRegistry({ level: 'heavy', capabilities: { effects: [...EC_DEFAULT_ON, 'c_word_highlight', 'b_roll'] } });
     expect(registry.rows.map((e) => e.id)).toEqual(vectors.menus.default.row_ids);
     expect(registry.rows).toHaveLength(17);

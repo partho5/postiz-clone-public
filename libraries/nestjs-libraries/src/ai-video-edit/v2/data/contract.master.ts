@@ -2935,15 +2935,21 @@ export const CONTRACT_MASTER: Readonly<Record<string, unknown>> = {
       "content_safe": false,
       "cost": "M",
       "default_params": {
-        "scale_to": 1.25,
-        "arrive_from": 0.85,
-        "blur": 0.06,
-        "in_ms": 150
+        "scale_to": 1.5,
+        "in_ms": 167,
+        "blur": 0.16,
+        "arrive": "sharp",
+        "blur_from": 0.0,
+        "blur_curve": "quad",
+        "after_zoom": 1.08,
+        "after_in_ms": 400,
+        "after_hold_ms": 200,
+        "after_out_ms": 333
       },
       "param_limits": {
         "scale_to": [
           1.1,
-          1.35
+          1.5
         ],
         "arrive_from": [
           0.8,
@@ -2951,7 +2957,7 @@ export const CONTRACT_MASTER: Readonly<Record<string, unknown>> = {
         ],
         "blur": [
           0.02,
-          0.1
+          0.16
         ],
         "in_ms": [
           100,
@@ -2966,15 +2972,15 @@ export const CONTRACT_MASTER: Readonly<Record<string, unknown>> = {
       ],
       "brand_colorable": false,
       "requires": [],
-      "min_duration_ms": 350,
-      "max_duration_ms": 500,
+      "min_duration_ms": 1100,
+      "max_duration_ms": 1100,
       "moments": [
         "chapter"
       ],
       "styles": [
         "lively"
       ],
-      "describe": "The picture rushes forward with a blur into the new slide, an energetic change to a new part",
+      "describe": "The picture rushes forward with streaks into the new slide; the new slide arrives sharp and pushes in a little",
       "menu_name": "Zoom blur",
       "best_use": "a big, energetic turn: a strong new point, or a switch into a new part",
       "look_group": "zoom_in",

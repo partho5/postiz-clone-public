@@ -2,8 +2,9 @@
 // `common.py` / `run.py` and the variation constants in `run-variation.py` (used by TS2-11); every one is here so the registry
 // has one home. Do not reword or reorder: the order of every list and the text of every heading end up in a prompt.
 
-// sim: common.py:EC_DEFAULT_ON (the 17 ids ON by default, S9; `switches.ec_effects` replaces it, sim env EC_EFFECTS).
+// sim: common.py:EC_DEFAULT_ON (the 16 ids ON by default, S9; `switches.ec_effects` replaces it, sim env EC_EFFECTS).
 // v_reframe (EC7) is OFF: the owner eliminated Instant reframe (2026-12-02); its registry entry stays.
+// tr_focus_in (EC5) is OFF: owner 2026-12-04 (FZ1), off the AI menu; the phone still renders it for old saved plans, its registry entry stays.
 export const EC_DEFAULT_ON: readonly string[] = [
   'f_roll',
   'f_step_aside',
@@ -20,7 +21,6 @@ export const EC_DEFAULT_ON: readonly string[] = [
   'l_rgb_glitch',
   'tr_zoom_blur',
   'v_crash_zoom',
-  'tr_focus_in',
   'l_light_leak',
 ];
 
@@ -90,10 +90,12 @@ export const STILL_EFFECT_SECONDS = 4.5;
 export const CODE_OWNED: readonly string[] = ['x', 'y', 'w', 'h', 'fill_color', 'ease', 'curve'];
 
 // sim: run-variation.py:CODE_OWNED_BY_EFFECT (code sets these per effect, never the model; used by TS2-11).
+// tr_zoom_blur (FZ1, owner 2026-12-04): the look is fixed (the registry defaults), so the model picks nothing for it; the after-change
+// params have no limits, so are never offered.
 export const CODE_OWNED_BY_EFFECT: { [effectId: string]: readonly string[] } = {
   f_step_aside: ['direction', 'pace'],
   f_dodge: ['to'],
-  tr_zoom_blur: ['arrive_from', 'in_ms', 'blur'],
+  tr_zoom_blur: ['scale_to', 'in_ms', 'blur'],
   v_reframe: ['center_x', 'center_y'],
   l_light_leak: ['edge', 'pace'],
   tr_push: ['pace'],

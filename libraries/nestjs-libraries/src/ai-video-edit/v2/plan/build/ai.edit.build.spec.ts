@@ -216,14 +216,13 @@ describe('build-plan part 1: the rules on made-up input equal the sim (golden ve
     expect(log.some((x) => x.includes('v_reframe: title or face would be cut'))).toBe(true);
   });
 
-  it('never repeats a variation twice in a row (the same effect, one video)', () => {
+  it('never repeats a variation twice in a row (the same effect, one video); the zoom blur has none (FZ1)', () => {
     const items = plain(v.variations[0].out).filter((i: PlanItem) => i.effect === 'tr_zoom_blur' || i.effect === 'l_light_leak');
-    for (const effect of ['tr_zoom_blur', 'l_light_leak']) {
-      const sides = items
-        .filter((i: PlanItem) => i.effect === effect)
-        .sort((a: PlanItem, b: PlanItem) => a.start_ms - b.start_ms)
-        .map((i: PlanItem) => (effect === 'tr_zoom_blur' ? i.params.arrive_from : i.params.edge));
-      sides.slice(1).forEach((s: unknown, k: number) => expect(s).not.toBe(sides[k]));
-    }
+    const sides = items
+      .filter((i: PlanItem) => i.effect === 'l_light_leak')
+      .sort((a: PlanItem, b: PlanItem) => a.start_ms - b.start_ms)
+      .map((i: PlanItem) => i.params.edge);
+    sides.slice(1).forEach((s: unknown, k: number) => expect(s).not.toBe(sides[k]));
+    for (const zb of items.filter((i: PlanItem) => i.effect === 'tr_zoom_blur')) expect(zb.params.arrive_from).toBeUndefined();
   });
 });
