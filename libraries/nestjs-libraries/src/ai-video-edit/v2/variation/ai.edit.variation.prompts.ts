@@ -4,7 +4,7 @@
 
 // `lookList`: one line per text look the phone draws; `optionList`: the options per kind of item; `lines`: one line per decided item.
 export const variationPrompt = (lookList: string, optionList: string, lines: string): string => `A speaker's short video is already planned: WHAT appears and WHEN is decided (the list below).
-You decide only HOW each one looks: look, colour, motion, position, speed, direction, and how much a picture matters.
+You decide only HOW each one looks: look, colour, motion, speed, direction, and how much a picture matters.
 Goal: the edit feels designed by one skilled editor, lively but never random.
 
 RULES:

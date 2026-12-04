@@ -21,6 +21,9 @@ export const CLEARS: readonly string[] = ['f_step_aside', 'f_dodge', 'v_spotligh
 export const TEXT_EFFECT = 'x_pop';
 export const DEFAULT_TEXT_LOOK = 'label_pill';
 export const DEFAULT_ZONE = 'lower_center';
+// sim: build-plan.py:TEXT_FIRST_ZONE (owner, 2026-12-04): the model never chooses where a text sits; code tries this zone first, then the zones
+// nearest to it, and takes the first one clear of face, title and ink (textZone)
+export const TEXT_FIRST_ZONE = 'upper_center';
 export const GAP_AFTER_TEXT = 0.2;
 export const TEXT_PARAMS: readonly string[] = ['entry', 'hold', 'exit', 'exit_dir', 'entry_ms'];
 export const TEXT_MIN_S = 1.5;

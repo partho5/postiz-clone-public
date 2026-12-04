@@ -23,7 +23,7 @@ import { ActivityRow, activityRows } from '../ai.edit.abridge';
 import { LEAD_S, PY_SPACE, SubtitleWord, spokenWords } from '../ai.edit.transcript';
 import { BrollState } from '../../broll/ai.edit.broll';
 import { MeasuredPicture, capPictures, placePictures } from '../../pictures/ai.edit.pictures.band';
-import { CAMERA_PREFIXES, DEFAULT_TEXT_LOOK, DEFAULT_ZONE, SMOOTH_GAP_S, SMOOTH_IDS, TEXT_EFFECT, TEXT_PARAMS } from './ai.edit.build.constants';
+import { CAMERA_PREFIXES, DEFAULT_TEXT_LOOK, DEFAULT_ZONE, SMOOTH_GAP_S, SMOOTH_IDS, TEXT_EFFECT, TEXT_FIRST_ZONE, TEXT_PARAMS } from './ai.edit.build.constants';
 import { placeBroll } from './ai.edit.build.broll';
 import { BuildCuts, PlanMeta, cutStructure, silenceLine } from './ai.edit.build.finish';
 import { clearEntrances, enforce, entranceOnCut, firstSecondGuard, head } from './ai.edit.build.guards';
@@ -458,7 +458,7 @@ export class PlanBuild {
     const done: Decision[] = [];
     texts.forEach((d, k) => {
       const v = d.variation ?? {};
-      const want = ('zone' in v ? v.zone : DEFAULT_ZONE) as string;
+      const want = TEXT_FIRST_ZONE;
       let sMs = pyRound(d.start * 1000);
       let eMs = pyRound(Math.min(d.end, d.start + this.textMax) * 1000);
       let [z, box, firstWhy] = textZone(lay, zones, want, sMs, eMs);

@@ -90,6 +90,10 @@ if mode == "run":
             vnotes.append(f"{i['id']}: no choice given, defaults kept")
         i["variation"] = rv.validate(i, all_opts[i["id"]], c, vnotes)
         i["variation_why"] = c.get("why", "")
+    # Owner, 2026-12-04 (option A): a text is no longer offered a zone; the proof run's answer still has one, which validate now leaves out
+    for it in saved["items"]:
+        if it.get("kind") == "text":
+            it.get("variation", {}).pop("zone", None)
     assert json.loads(json.dumps(items)) == saved["items"], "the items do not equal the run's decisions.json"
     assert notes == saved["timing_notes"] and vnotes == saved["variation_notes"], "the notes do not equal the run's decisions.json"
     assert contract["palette"]["multi"] == saved["palette"] and rv.COLOR_NAMES == saved["color_names"]

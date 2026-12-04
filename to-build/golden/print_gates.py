@@ -35,9 +35,17 @@ RUNS = {
     "reference": (SIM + "/runs/20261202-225917-10-34-01-PM-2026-11-27-Face-haiku", "10-34-01-PM-2026-11-27-Face"),
     "newest": (SIM + "/runs/20261202-231411-01-48-48-PM-2026-12-02-Face-haiku", "01-48-48-PM-2026-12-02-Face"),
 }
+# Owner, 2026-12-04 (option A): code alone places every text, the model no longer picks a zone. The proof runs' saved outputs held the
+# model's zones, so the saved answer is read from each proof run rebuilt by today's sim from the same decisions.json
+# (run-all.py --from-decisions): only the texts' `position` differs from the proof run, every other item is identical.
+REBUILT = {
+    "reference": SIM + "/runs/20261204-105830-10-34-01-PM-2026-11-27-Face-haiku-rebuild-slide-trim",
+    "newest": SIM + "/runs/20261204-105827-01-48-48-PM-2026-12-02-Face-haiku-rebuild-slide-trim",
+}
 mode = sys.argv[1]
 which = sys.argv[2] if mode == "run" else "reference"
 run, rec = RUNS[which]
+saved_run = REBUILT[which]
 trimmed = Path(run) / "trimmed"
 elog = json.loads((trimmed / "eventlog.json").read_text())
 if not elog.get("chapters") and (trimmed / "extra.json").exists():
@@ -60,8 +68,8 @@ CL = importlib.import_module("check-layout")
 WS = importlib.import_module("check-word-sync")
 
 DECISIONS = json.loads((Path(run) / "decisions.json").read_text())
-PLACEMENT = json.loads((Path(run) / "placement.json").read_text())
-PLAN = json.loads((Path(run) / "plan.json").read_text())
+PLACEMENT = json.loads((Path(saved_run) / "placement.json").read_text())
+PLAN = json.loads((Path(saved_run) / "plan.json").read_text())
 
 
 def word_sync(decisions, placement, plan):

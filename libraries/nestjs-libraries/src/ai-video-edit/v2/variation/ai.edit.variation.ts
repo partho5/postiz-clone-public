@@ -160,7 +160,6 @@ export const optionsFor = (item: Pick<VariationItem, 'kind' | 'effect_id'>, text
       exit: text.exit,
       exit_dir: ['left', 'right', 'top', 'bottom'],
       entry_ms: { range: entryRange('x_pop') },
-      zone: Object.keys(CONTRACT_MIRROR.zones),
     };
   }
   if (item.kind === 'icon' || item.kind === 'animated_clip') {
