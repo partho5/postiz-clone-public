@@ -267,6 +267,10 @@ type StoredEdit = NonNullable<
   Awaited<ReturnType<AiVideoEditsRepository['getEditById']>>
 >;
 
+// The flow a stored or sent request runs on: 'v2' or 'v1' (today's flow, a request with no `flow`).
+const flowOf = (request: unknown): string =>
+  (request as { flow?: unknown } | null)?.flow === 'v2' ? 'v2' : 'v1';
+
 @Injectable()
 export class AiVideoEditsService {
   private readonly _logger = new Logger(AiVideoEditsService.name);
@@ -317,7 +321,20 @@ export class AiVideoEditsService {
       body.sessionId,
       body.level
     );
-    if (existing) {
+    if (existing && flowOf(existing.request) !== flowOf(body.request)) {
+      // The recording's job at this level was made by the other flow (today's before flow v2): it is not a repeat of
+      // this request. It is kept with its traces and credits under a session of its own, and a new job takes the slot.
+      await this._aiVideoEditsRepository.setAside(
+        orgId,
+        existing.id,
+        `${body.sessionId}:flow-${flowOf(existing.request)}:${existing.id}`
+      );
+      await this.trace(
+        existing,
+        { step: 'create', kind: 'decision', payload: { decision: 'set_aside_other_flow', status: existing.status } },
+        requestId
+      );
+    } else if (existing) {
       const again = await this.repeated(existing);
       if (again.status !== 'FAILED') {
         await this.trace(

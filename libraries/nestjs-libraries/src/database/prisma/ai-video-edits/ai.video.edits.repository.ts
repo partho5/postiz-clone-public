@@ -150,6 +150,15 @@ export class AiVideoEditsRepository {
   }
 
   // Removes an edit that never started (its credits could not be held), so the recording can ask again.
+  // Moves a job out of its recording's slot (organization, session, level) by giving it another session id; the job,
+  // its traces and its stages are kept.
+  setAside(organizationId: string, id: string, sessionId: string) {
+    return this._edit.model.aiVideoEdit.updateMany({
+      where: { id, organizationId },
+      data: { sessionId },
+    });
+  }
+
   deleteEdit(organizationId: string, id: string) {
     return this._edit.model.aiVideoEdit.deleteMany({
       where: { id, organizationId },

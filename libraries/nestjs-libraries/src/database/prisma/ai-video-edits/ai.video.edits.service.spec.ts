@@ -172,6 +172,13 @@ class FakeRepository {
     return !!edit;
   };
 
+  setAside = async (organizationId: string, id: string, sessionId: string) => {
+    const edit = this.edits.find((e) => e.id === id && e.organizationId === organizationId);
+    if (edit) {
+      edit.sessionId = sessionId;
+    }
+  };
+
   deleteEdit = async (organizationId: string, id: string) => {
     this.edits = this.edits.filter(
       (e) => !(e.id === id && e.organizationId === organizationId)
@@ -551,6 +558,24 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(h.charging.reserve).toHaveBeenLastCalledWith(
         expect.objectContaining({ idempotencyKey: 'ai:edit:edit-2' })
       );
+    });
+
+    it('starts a new flow v2 job when the recording\'s job at that level was made by today\'s flow, keeping the old one', async () => {
+      const h = build();
+      const first = await create(h);
+      h.repo.edits[0].status = 'READY';
+
+      const v2 = await create(h, { request: { ...REQUEST, flow: 'v2' } });
+
+      expect(v2.id).not.toBe(first.id);
+      expect(v2.status).toBe('PENDING');
+      expect(h.repo.edits.map((e) => e.id)).toEqual([first.id, v2.id]);
+      expect(h.repo.edits[0].sessionId).not.toBe(h.repo.edits[1].sessionId);
+      expect(h.start.mock.calls[h.start.mock.calls.length - 1][0]).toBe('aiVideoEditWorkflowV200');
+
+      // a repeat of the v2 request answers the v2 job
+      const again = await create(h, { request: { ...REQUEST, flow: 'v2' } });
+      expect(again.id).toBe(v2.id);
     });
 
     it('refuses another workspace\'s audio, an unfinished proxy and a caption that is not READY', async () => {
