@@ -10,6 +10,7 @@ import { AnswerError, answerJson } from '@gitroom/nestjs-libraries/ai-video-edit
 import { formatFixed, formatG, pyFloorDiv, pyInt, pyRound, pySum, reprFloat, reprStr } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/format';
 import { PyRandom } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/random';
 import { PY_SPACE, SubtitleWord, findAnchor, modelText } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/ai.edit.transcript';
+import { Candidate, CandidatesLog } from '@gitroom/nestjs-libraries/ai-video-edit/v2/trace/ai.edit.candidates';
 
 // ---- variables (viewer-facing numbers agreed with the owner's side, 2026-12-01; sim: sound.py) ----
 export const SECONDS_PER_EFFECT = 10; // density ceiling: on average at most one effect per this many seconds
@@ -164,8 +165,19 @@ export interface PlaceContext {
   durationS: number;
 }
 
-// sim: sound.py:place_moments. Model moments -> [{hit, word, visual, ...}] in time order, within the caps. Every moment left out is logged.
-export const placeMoments = (raw: RawMoment[], lists: SfxLists, ctx: PlaceContext, notes: string[]): { kept: Moment[]; dropped: DroppedMoment[]; cap: number } => {
+// A model field as the candidates log shows it: a JSON value as written (never an object the log could share).
+const asWritten = (value: unknown): unknown => (value === undefined ? null : typeof value === 'object' && value !== null ? JSON.stringify(value) : value);
+
+// sim: sound.py:place_moments. Model moments -> [{hit, word, visual, ...}] in time order, within the caps. Every moment left out is logged. With a
+// `log` (diagnosis trace, TSD-03), one `sound_moment` row per model moment: kept or the reason code it was left out, and the word / visual / time it
+// was anchored to. The log changes nothing here.
+export const placeMoments = (
+  raw: RawMoment[],
+  lists: SfxLists,
+  ctx: PlaceContext,
+  notes: string[],
+  log?: CandidatesLog
+): { kept: Moment[]; dropped: DroppedMoment[]; cap: number } => {
   const { words, vis, drawing, cutPointsS, durationS } = ctx;
   const byVis = new Map(vis.map((v) => [v.id, v]));
   const cap = effectCap(durationS);
@@ -174,11 +186,30 @@ export const placeMoments = (raw: RawMoment[], lists: SfxLists, ctx: PlaceContex
   for (let index = 0; index < raw.length; index += 1) {
     const rank = index + 1;
     const m: RawMoment = { ...raw[index], rank };
-    const why = (reason: string) => {
+    // what the log knows of the anchor so far (filled in as the snap goes)
+    const anchored: { [field: string]: unknown } = {};
+    const row = (candidate: Candidate, note?: string) =>
+      log?.add(() => ({
+        point: 'sound_moment',
+        subject: {
+          rank,
+          moment: asWritten(raw[index].moment),
+          time: asWritten(raw[index].time),
+          anchor: asWritten(raw[index].anchor),
+          visual: asWritten(raw[index].visual),
+          mood: asWritten(raw[index].mood),
+          intensity: asWritten(raw[index].intensity),
+        },
+        picked: candidate.ok ? candidate.id : null,
+        candidates: [candidate],
+        ...(note === undefined ? {} : { note }),
+      }));
+    const why = (reason: string, code: string, detail: { [field: string]: unknown } = {}) => {
       dropped.push({ ...m, reason_left_out: reason });
+      row({ id: `rank_${rank}`, ok: false, reason: code, detail: { ...anchored, ...detail } }, reason);
     };
     if (!has(lists.moment, m.moment)) {
-      why(`moment ${repr(m.moment)} is not in the list`);
+      why(`moment ${repr(m.moment)} is not in the list`, 'moment_not_in_list');
       continue;
     }
     if (!has(lists.intensity, m.intensity)) {
@@ -203,8 +234,13 @@ export const placeMoments = (raw: RawMoment[], lists: SfxLists, ctx: PlaceContex
       if (near && Math.abs(near.startMs / 1000 - t) <= 1.0) {
         word = near;
         notes.push(`rank ${rank}: anchor ${repr(m.anchor)} not found, snapped to ${reprStr(near.text)}`);
+        anchored.anchor_not_found = true;
       }
     }
+    anchored.word = word ? word.text : null;
+    anchored.word_s = word ? word.startMs / 1000 : null;
+    anchored.visual_id = v ? v.id : null;
+    anchored.visual_at = v ? v.at : null;
     let hit: number;
     let on: 'visual' | 'word';
     if (v && (word === null || Math.abs(v.at - word.startMs / 1000) <= 1.0)) {
@@ -215,32 +251,35 @@ export const placeMoments = (raw: RawMoment[], lists: SfxLists, ctx: PlaceContex
       on = 'word';
       if (v) {
         notes.push(`rank ${rank}: visual ${v.id} is over 1 s from the word, the sound stays on the word`);
+        anchored.visual_over_1s_from_word = v.id;
         v = null;
       }
       // K3 (the stressed word a moment tied to no visual snaps to) is not ported: guide Step 2
     } else {
-      why('its time lands on no word and no visual');
+      why('its time lands on no word and no visual', 'no_word_or_visual');
       continue;
     }
+    anchored.hit = hit;
+    anchored.on = on;
     if (hit < NO_SOUND_BEFORE_S) {
-      why(`in the first ${formatG(NO_SOUND_BEFORE_S)} s`);
+      why(`in the first ${formatG(NO_SOUND_BEFORE_S)} s`, 'too_early');
       continue;
     }
     if (drawing.some(([a, b]) => a - 0.2 <= hit && hit <= b + 0.2)) {
-      why("over the speaker's own drawing");
+      why("over the speaker's own drawing", 'over_drawing');
       continue;
     }
     if (cutPointsS.some((p) => Math.abs(p - hit) < SFX_CUT_GUARD_S)) {
-      why(`within ${formatG(SFX_CUT_GUARD_S)} s of a cut`);
+      why(`within ${formatG(SFX_CUT_GUARD_S)} s of a cut`, 'near_cut');
       continue;
     }
     const near = kept.filter((x) => Math.abs(x.hit - hit) < MIN_GAP_S);
     if (near.length) {
-      why(`within ${formatG(MIN_GAP_S)} s of a more important sound at ${formatFixed(near[0].hit, 2)} s`);
+      why(`within ${formatG(MIN_GAP_S)} s of a more important sound at ${formatFixed(near[0].hit, 2)} s`, 'near_other_sound', { other_rank: near[0].rank, other_hit: near[0].hit });
       continue;
     }
     if (kept.length >= cap) {
-      why(`over the density cap (${cap} for ${formatFixed(durationS, 0)} s)`);
+      why(`over the density cap (${cap} for ${formatFixed(durationS, 0)} s)`, 'over_cap', { cap, kept: kept.length });
       continue;
     }
     kept.push({
@@ -252,6 +291,7 @@ export const placeMoments = (raw: RawMoment[], lists: SfxLists, ctx: PlaceContex
       visual_id: v ? v.id : null,
       visual_what: v ? v.what : null,
     });
+    row({ id: `rank_${rank}`, ok: true, detail: { ...anchored, hit: pyRound(hit, 3), mood: m.mood as string | null, intensity: m.intensity as string } });
   }
   return { kept: kept.sort((a, b) => a.hit - b.hit), dropped, cap };
 };
@@ -304,10 +344,26 @@ export interface PickInput {
   cutPointsS: number[];
 }
 
+// What `fitOf` answers: the fit (start, play, cut) and the seconds over speech, or the first reason the file cannot sound here (diagnosis trace).
+type FitAnswer = { fit: [number, number, boolean]; onSpeech: number } | { reason: string; detail: { [field: string]: unknown } };
+
+// A file that can sound on the moment, with its score (sim: pick_effects' cands).
+type Cand = { score: number; f: SfxItem; fit: [number, number, boolean] };
+
 // sim: sound.py:pick_effects. One file per moment, or none: silence beats a wrong sound. The file must carry the moment and fit the mood; intensity may
 // only step down; "big" needs a pause and is rare; human voices only in a pause; on speech an effect plays at most MAX_ON_SPEECH_S. Moments left out
-// go on the `dropped` list, the changes on `notes`; the K1 exclusions on `clefLog`.
-export const pickEffects = (moments: Moment[], input: PickInput, rng: PyRandom, dropped: DroppedMoment[], notes: string[], clefLog: ClefLogRow[]): PlacedEffect[] => {
+// go on the `dropped` list, the changes on `notes`; the K1 exclusions on `clefLog`. With a `log` (diagnosis trace, TSD-03), one `sound_effect` row
+// per moment with EVERY file of `lib.sfx` and the first reason it was not picked; the log reads the same checks and draws nothing from `rng`, so
+// the picks are the same with and without it.
+export const pickEffects = (
+  moments: Moment[],
+  input: PickInput,
+  rng: PyRandom,
+  dropped: DroppedMoment[],
+  notes: string[],
+  clefLog: ClefLogRow[],
+  log?: CandidatesLog
+): PlacedEffect[] => {
   const { lib, tags, spans, durationS, drawing, cutPointsS } = input;
   const used = new Set<string>();
   const placed: PlacedEffect[] = [];
@@ -320,19 +376,21 @@ export const pickEffects = (moments: Moment[], input: PickInput, rng: PyRandom, 
     const limit = Math.min(nxt - 0.3, durationS - 0.05, ...cutPointsS.filter((p) => p > m.hit).map((p) => p - SFX_CUT_GUARD_S));
     const afterCut = Math.max(0.0, ...cutPointsS.filter((p) => p < m.hit).map((p) => p + SFX_CUT_GUARD_S));
 
-    // (start, play, cut) when the file can sound here at this level, else null
-    const fits = (f: SfxItem, level: string): [number, number, boolean] | null => {
+    // the fit (start, play, cut) when the file can sound here at this level, else the first reason it cannot
+    const fitOf = (f: SfxItem, level: string): FitAnswer => {
       if (used.has(f.id)) {
-        return null;
+        return { reason: 'used', detail: {} };
       }
       const li = leadIn(f);
       const start = m.hit - li;
       if (start < Math.max(0.0, prevEnd + 0.05, afterCut)) {
-        return null; // overlaps the last one, or starts near a cut
+        // overlaps the last one, or starts near a cut
+        return { reason: start < afterCut && afterCut >= prevEnd + 0.05 ? 'near_cut' : 'overlaps_last', detail: { start, lead_in: li, prev_end: prevEnd, after_cut: afterCut } };
       }
       if ((f.shape === 'rise' || li > LONG_LEAD_S) && li > 0) {
-        if (1 - overlap(start, m.hit, spans) / li < PAUSE_SHARE) {
-          return null; // a build over words: use a short hit instead
+        const pauseShare = 1 - overlap(start, m.hit, spans) / li;
+        if (pauseShare < PAUSE_SHARE) {
+          return { reason: 'build_over_words', detail: { start, lead_in: li, pause_share: pauseShare } }; // a build over words: use a short hit instead
         }
       }
       let play = playFull(f);
@@ -346,40 +404,64 @@ export const pickEffects = (moments: Moment[], input: PickInput, rng: PyRandom, 
         cut = true;
       }
       if (play < li + 0.25) {
-        return null;
+        return { reason: 'too_short', detail: { start, play, lead_in: li, limit } };
       }
       const onSpeech = overlap(start, start + play, spans);
       if (f.human_voice && onSpeech > 0.05) {
-        return null; // voices compete with the words
+        return { reason: 'voice_over_speech', detail: { start, play, on_speech_s: onSpeech } }; // voices compete with the words
       }
       if (level === 'big' && onSpeech > BIG_SPEECH_SHARE * play) {
-        return null; // a big hit needs a pause
+        return { reason: 'big_needs_pause', detail: { start, play, on_speech_s: onSpeech } }; // a big hit needs a pause
       }
       if (drawing.some(([a, b]) => start < b && a < start + play)) {
-        return null;
+        return { reason: 'over_drawing', detail: { start, play } };
       }
-      return [start, play, cut];
+      return { fit: [start, play, cut], onSpeech };
+    };
+    // (start, play, cut) when the file can sound here at this level, else null
+    const fits = (f: SfxItem, level: string): [number, number, boolean] | null => {
+      const answer = fitOf(f, level);
+      return 'fit' in answer ? answer.fit : null;
+    };
+    // the file's mood must fit
+    const moodOut = (f: SfxItem): boolean => Boolean(m.mood) && !(f.moods.includes(m.mood as string) || f.clap_moods.includes(m.mood as string));
+    // K1: the file's `professional` answer when it is under the library's cut-off, else null
+    const notPro = (f: SfxItem): number | null => {
+      const tag = tags.tags[f.id];
+      return tag && Object.keys(tag).length && proMin !== null && 'professional' in tag && tag.professional!.noul < proMin ? tag.professional!.noul : null;
+    };
+    const scoreOf = (f: SfxItem): number => {
+      let score = Number(m.mood !== null && f.clap_moods.includes(m.mood)) + Number((f.audible_end_ms - f.lead_silence_ms) <= 4000);
+      if (m.visual_id && f.slot === 'whoosh' && /^(tr|f|v)_/.test(m.visual_effect ?? '')) {
+        score += 2;
+      }
+      const tag = tags.tags[f.id];
+      if (tag && (tag.character?.choice === 'soft' || tag.character?.choice === 'neutral')) {
+        score += 1;
+      }
+      return score;
     };
 
     const levels = SOFTER[m.intensity].filter((x) => x !== 'big' || bigs < BIG_MAX);
     let choice: { f: SfxItem; fit: [number, number, boolean]; level: string } | null = null;
+    // the round (level, heard) that found files, and those files (diagnosis trace only)
+    let won: { level: string; heard: boolean; cands: Cand[] } | null = null;
     for (const level of levels) {
       for (const heard of [true, false]) {
-        const cands: { score: number; f: SfxItem; fit: [number, number, boolean] }[] = [];
+        const cands: Cand[] = [];
         for (const f of lib.sfx) {
           if (!fitsMoment(f, m.moment) || f.intensity !== level || Boolean(f.review.heard) !== heard) {
             continue;
           }
-          if (m.mood && !(f.moods.includes(m.mood) || f.clap_moods.includes(m.mood))) {
-            continue; // the file's mood must fit
+          if (moodOut(f)) {
+            continue;
           }
-          const tag = tags.tags[f.id];
-          if (tag && Object.keys(tag).length && proMin !== null && 'professional' in tag && tag.professional!.noul < proMin) {
+          const p = notPro(f);
+          if (p !== null) {
             if (!proSeen.has(f.id)) {
               proSeen.add(f.id);
-              const p = tag.professional!.noul;
               notes.push(`clef: ${f.id} not professional (${formatFixed(p, 2)})`);
-              clefLog.push({ id: f.id, why: `not professional (${formatFixed(p, 2)} < ${formatFixed(proMin, 2)})` });
+              clefLog.push({ id: f.id, why: `not professional (${formatFixed(p, 2)} < ${formatFixed(proMin as number, 2)})` });
             }
             continue;
           }
@@ -387,25 +469,87 @@ export const pickEffects = (moments: Moment[], input: PickInput, rng: PyRandom, 
           if (fit === null) {
             continue;
           }
-          let score = Number(m.mood !== null && f.clap_moods.includes(m.mood)) + Number((f.audible_end_ms - f.lead_silence_ms) <= 4000);
-          if (m.visual_id && f.slot === 'whoosh' && /^(tr|f|v)_/.test(m.visual_effect ?? '')) {
-            score += 2;
-          }
-          if (tag && (tag.character?.choice === 'soft' || tag.character?.choice === 'neutral')) {
-            score += 1;
-          }
-          cands.push({ score, f, fit });
+          cands.push({ score: scoreOf(f), f, fit });
         }
         if (cands.length) {
           const best = Math.max(...cands.map((c) => c.score));
           const top = cands.filter((c) => c.score === best).sort((a, b) => (a.f.id < b.f.id ? -1 : a.f.id > b.f.id ? 1 : 0));
           choice = { ...rng.choice(top), level };
+          won = { level, heard, cands };
           break;
         }
       }
       if (choice) {
         break;
       }
+    }
+    // the log reads the state of this moment before the pick is booked (used, prevEnd, bigs)
+    if (log) {
+      const picked = choice as { f: SfxItem } | null;
+      const round = won as { level: string; heard: boolean; cands: Cand[] } | null;
+      log.add(() => {
+        const roundOf = (level: string, heard: boolean) => levels.indexOf(level) * 2 + (heard ? 0 : 1);
+        const wonAt = round ? roundOf(round.level, round.heard) : Infinity;
+        const best = round ? Math.max(...round.cands.map((c) => c.score)) : null;
+        const candidates = lib.sfx.map((f): Candidate => {
+          const out = (reason: string, detail?: { [field: string]: unknown }): Candidate => ({ id: f.id, ok: false, reason, ...(detail ? { detail } : {}) });
+          if (used.has(f.id)) {
+            return out('used');
+          }
+          if (!fitsMoment(f, m.moment)) {
+            return out('moment_mismatch');
+          }
+          if (!levels.includes(f.intensity)) {
+            return out(`intensity_${f.intensity}`, { intensity: f.intensity, levels });
+          }
+          const heard = Boolean(f.review.heard);
+          if (roundOf(f.intensity, heard) > wonAt) {
+            // a stronger level, or the owner-heard files of the same level, already gave files: this round was never looked at
+            return out(f.intensity === round!.level ? 'heard_round' : `intensity_${f.intensity}`, { intensity: f.intensity, heard, round_not_reached: true });
+          }
+          if (moodOut(f)) {
+            return out('mood_mismatch', { moods: f.moods, clap_moods: f.clap_moods });
+          }
+          const p = notPro(f);
+          if (p !== null) {
+            return out('not_professional', { professional: p, pro_min: proMin });
+          }
+          const answer = fitOf(f, f.intensity);
+          if (!('fit' in answer)) {
+            return out(answer.reason, { ...answer.detail, human_voice: f.human_voice });
+          }
+          const [start, play, cut] = answer.fit;
+          const score = scoreOf(f);
+          const detail = { start, play, cut, on_speech_s: answer.onSpeech, human_voice: f.human_voice };
+          if (picked && picked.f.id === f.id) {
+            return { id: f.id, ok: true, score, detail };
+          }
+          return { id: f.id, ok: true, reason: score === best ? 'random_tie' : 'lower_score', score, detail };
+        });
+        return {
+          point: 'sound_effect',
+          subject: {
+            index: k,
+            rank: m.rank,
+            hit: m.hit,
+            word: m.word,
+            moment: m.moment,
+            mood: m.mood,
+            intensity: m.intensity,
+            visual_id: m.visual_id,
+            visual_effect: m.visual_effect ?? null,
+            levels,
+            round: round ? `${round.level}/${round.heard ? 'heard' : 'not_heard'}` : null,
+            prev_end: prevEnd,
+            after_cut: afterCut,
+            limit,
+            pro_min: proMin,
+          },
+          picked: picked ? picked.f.id : null,
+          candidates,
+          ...(picked ? {} : { note: 'no kept file fits this moment and mood here: silence instead of a wrong sound' }),
+        };
+      });
     }
     if (choice === null) {
       dropped.push({

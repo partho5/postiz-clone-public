@@ -157,7 +157,7 @@ export interface ActivityActor {
 }
 
 // How long a batch is kept, counted from the day it was received.
-export const ACTIVITY_RETENTION_DAYS = 90;
+export const ACTIVITY_RETENTION_DAYS = 365;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -221,7 +221,7 @@ export class ActivityLogService {
     }
   }
 
-  // Deletes the batches received more than 90 days ago; answers how many went.
+  // Deletes the batches received more than ACTIVITY_RETENTION_DAYS days ago; answers how many went.
   async deleteExpired(now = new Date()) {
     const cutoff = new Date(now.getTime() - ACTIVITY_RETENTION_DAYS * DAY_MS);
     return {

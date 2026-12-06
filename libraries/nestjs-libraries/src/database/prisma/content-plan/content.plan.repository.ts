@@ -668,15 +668,16 @@ export class ContentPlanRepository {
     ]);
   }
 
-  // Marks a day as recorded (and free, so a rewrite that was still running cannot leave it busy); a day that already is
-  // recorded is left as it is.
-  markRecorded(organizationId: string, dayId: string, recordedAt: Date) {
+  // Marks a day as recorded (and free, so a rewrite that was still running cannot leave it busy) by the user who reported
+  // it (none for a report without a signed-in user); a day that already is recorded is left as it is.
+  markRecorded(organizationId: string, dayId: string, recordedAt: Date, recordedById?: string) {
     return this._day.model.planDay.updateMany({
       where: { id: dayId, organizationId, status: { not: 'RECORDED' } },
       data: {
         status: 'RECORDED',
         busy: false,
         recordedAt,
+        recordedById: recordedById ?? null,
         version: { increment: 1 },
       },
     });
@@ -767,11 +768,12 @@ export class ContentPlanRepository {
     return count === 1;
   }
 
-  // Marks an instant idea as recorded; one that is recorded already (or still a draft) is left as it is.
-  markInstantRecorded(organizationId: string, id: string, recordedAt: Date) {
+  // Marks an instant idea as recorded by the user who reported it (none for a report without a signed-in user); one that
+  // is recorded already (or still a draft) is left as it is.
+  markInstantRecorded(organizationId: string, id: string, recordedAt: Date, recordedById?: string) {
     return this._instant.model.planInstantIdea.updateMany({
       where: { id, organizationId, status: { in: ['PLANNED', 'MISSED'] } },
-      data: { status: 'RECORDED', recordedAt },
+      data: { status: 'RECORDED', recordedAt, recordedById: recordedById ?? null },
     });
   }
 
@@ -810,6 +812,16 @@ export class ContentPlanRepository {
     return this._instant.model.planInstantIdea.deleteMany({
       where: { status: 'DRAFT', createdAt: { lt: olderThan } },
     });
+  }
+
+  // The videos of the plan (AI days and instant ideas) a user reported recorded between the two times, oldest first:
+  // the super admin's video timeline.
+  recordedByUser(userId: string, since: Date, until: Date) {
+    const where = { recordedById: userId, recordedAt: { gte: since, lte: until } };
+    return Promise.all([
+      this._day.model.planDay.findMany({ where, orderBy: { recordedAt: 'asc' } }),
+      this._instant.model.planInstantIdea.findMany({ where, orderBy: { recordedAt: 'asc' } }),
+    ]);
   }
 }
 

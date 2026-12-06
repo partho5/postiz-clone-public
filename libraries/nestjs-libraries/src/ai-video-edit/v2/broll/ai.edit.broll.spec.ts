@@ -10,6 +10,7 @@ import { Layout } from '../layout/ai.edit.layout';
 import { parseCuts, trimmedInputs } from '../plan/ai.edit.plan.inputs';
 import { spokenWords } from '../plan/ai.edit.transcript';
 import { loadReplayRun } from '../replay/ai.edit.replay';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 import {
   CHUNK_MAX_MS,
   CHUNK_MIN_MS,
@@ -313,5 +314,158 @@ describe('B-roll call: one clip at a time (Q11 a), the sim\'s `used` set', () =>
       `  search '${first.show_backup}': Pexels HTTP 500`,
       '  no usable Pexels clip for the show or the backup: skipped',
     ]);
+  });
+});
+
+// TSD-05: the candidates log of the B-roll pick and settle. It only writes down: every result, pick, log line and state is the same with or without it.
+describe('B-roll call: the candidates log (diagnosis trace, TSD-05)', () => {
+  const good = (id: number, duration: number, over: Partial<PexelsVideo> = {}): PexelsVideo => ({
+    id,
+    url: 'u',
+    width: 1080,
+    height: 1920,
+    duration,
+    video_files: [{ file_type: 'video/mp4', width: 1080, height: 1920, link: `https://videos.pexels.com/${id}.mp4` }],
+    ...over,
+  });
+
+  it.each(['reference', 'newest'] as const)('picks the %s proof run\'s clips the same with a log, one broll_pick row per search', async (run) => {
+    const f = read(`__fixtures__/broll-${run}.json`);
+    for (const choice of f.choices) {
+      const saved = f.clips[choice.chunk];
+      const video = good(saved.pexels.id, saved.pexels.duration, { url: saved.pexels.url, video_files: [{ file_type: 'video/mp4', width: saved.pexels.width, height: saved.pexels.height, link: saved.pexels.link }] });
+      const search = searchOf({ [choice.show]: saved.pexels.which === 'primary' ? [video] : 'error', [choice.show_backup]: [video] });
+      const log = new CandidatesLog();
+      expect(await pickForChoice(choice, new Set<number>(), search, log)).toEqual(await pickForChoice(choice, new Set<number>(), search));
+      expect(log.rows.every((r) => r.point === 'broll_pick' && r.subject.chunk === choice.chunk)).toBe(true);
+      expect(log.rows[log.rows.length - 1].picked).toBe(String(saved.pexels.id));
+    }
+  });
+
+  it('gives the sim vectors\' picks and log lines with a log', async () => {
+    const sets: { [name: string]: any } = { res: vectors.videos, odd_files: vectors.odd_videos, empty: [] };
+    for (const c of vectors.pexels_pick) {
+      const search = async () => {
+        if (c.videos === 'error') {
+          throw new PexelsError('Pexels HTTP 429');
+        }
+        return sets[c.videos];
+      };
+      const log = new CandidatesLog();
+      expect(await pexelsPick(c.query, c.need_s, new Set<number>(c.used), search, log)).toEqual({ pick: c.pick, log: c.log });
+      expect(log.rows).toHaveLength(1);
+      expect(log.rows[0].picked).toBe(c.pick ? String(c.pick.id) : null);
+    }
+    for (const c of vectors.pick_for_choice) {
+      const log = new CandidatesLog();
+      expect(await pickForChoice(c.choice, new Set<number>(c.used ?? []), searchOf(vectors.searches), log)).toEqual({ pick: c.pick, log: c.log });
+    }
+  });
+
+  it('names every result: not_portrait, too_small, already_used, no_mp4_at_size, shorter_than_window, later_result, and the one taken', async () => {
+    const videos = [
+      good(1, 20, { width: 1920, height: 1080 }),
+      good(2, 20, { width: 720, height: 1280 }),
+      good(3, 20),
+      good(4, 20, { video_files: [{ file_type: 'video/mp4', width: 720, height: 1280, link: 'x' }] }),
+      good(5, 2),
+      good(6, 10),
+      good(7, 12),
+    ];
+    const log = new CandidatesLog();
+
+    const found = await pexelsPick('city', 3, new Set([3]), async () => videos, log, { chunk: 'c2', show: 'city' });
+
+    expect(found).toEqual(await pexelsPick('city', 3, new Set([3]), async () => videos));
+    expect(found.pick!.id).toBe(6);
+    expect(log.rows).toHaveLength(1);
+    const row = log.rows[0];
+    expect(row).toMatchObject({ point: 'broll_pick', subject: { chunk: 'c2', show: 'city', query: 'city', need_s: 3, results: 7, long_enough: 2 }, picked: '6' });
+    expect(row.candidates.map((c) => [c.id, c.ok, c.reason])).toEqual([
+      ['1', false, 'not_portrait'],
+      ['2', false, 'too_small'],
+      ['3', false, 'already_used'],
+      ['4', false, 'no_mp4_at_size'],
+      ['5', true, 'shorter_than_window'],
+      ['6', true, undefined],
+      ['7', true, 'later_result'],
+    ]);
+    expect(row.candidates[5].detail).toEqual({ w: 1080, h: 1920, duration_s: 10, file: { w: 1080, h: 1920 } });
+  });
+
+  it('notes a failed search and a search with nothing usable', async () => {
+    const log = new CandidatesLog();
+    await pexelsPick('q', 3, new Set<number>(), searchOf({ q: 'error' }), log);
+    await pexelsPick('q', 3, new Set<number>(), async () => [good(1, 20, { width: 1920, height: 1080 })], log);
+    expect(log.rows.map((r) => [r.picked, r.note])).toEqual([
+      [null, 'search_failed: Pexels request failed (TimeoutError)'],
+      [null, 'none_usable'],
+    ]);
+  });
+
+  describe('one clip at a time', () => {
+    const f = read('__fixtures__/broll-reference.json');
+    const [first, second] = f.choices;
+    const search = async (query: string) => (query === first.show ? [good(1, 20)] : query === second.show ? [good(1, 20), good(2, 20)] : []);
+    const fresh = () => ({ ...newBrollState(f.dur_ms), choices: f.choices });
+    const cut = { start: 1, take: 2.3, speed: 1, loop: false };
+    // the same round trips with or without a log
+    const walk = async (log?: CandidatesLog) => {
+      const state = fresh();
+      const items = [await pickNext(state, search, log)];
+      settleClip(state, 'task-1', [{ chunk: first.chunk, ok: true, cut, cut_ms: 2300 }], log);
+      settleClip(state, 'task-1', [], log);
+      items.push(await pickNext(state, search, log));
+      settleClip(state, 'task-2', [{ chunk: second.chunk, ok: false, why: 'too_short' }], log);
+      items.push(await pickNext(state, search, log));
+      settleClip(state, 'task-3', [], log);
+      return { state, items };
+    };
+
+    it('changes no item and no state', async () => {
+      expect(await walk(new CandidatesLog())).toEqual(await walk());
+    });
+
+    it('writes what each settle kept or refused, and every choice left without a clip', async () => {
+      const log = new CandidatesLog();
+      await walk(log);
+
+      const settles = log.rows.filter((r) => r.point === 'broll_settle');
+      expect(settles.map((r) => [r.subject.task_id, r.picked, r.candidates[0]?.reason ?? null, r.note ?? null])).toEqual([
+        ['task-1', '1', null, null],
+        ['task-1', null, null, 'nothing_pending'],
+        ['task-2', null, 'phone:too_short', null],
+        ['task-3', null, null, 'nothing_pending'],
+      ]);
+      expect(log.rows.filter((r) => r.point === 'broll_skipped').map((r) => [r.subject.chunk, r.note])).toEqual([[second.chunk, 'too_short']]);
+      // the second search lists the cut clip first: it is already used
+      const picks = log.rows.filter((r) => r.point === 'broll_pick');
+      expect(picks[1].candidates.map((c) => [c.id, c.reason])).toEqual([
+        ['1', 'already_used'],
+        ['2', undefined],
+      ]);
+    });
+
+    it('names a missing answer, an ok without a cut, a settled task and a choice with no usable clip', async () => {
+      const log = new CandidatesLog();
+      const state = fresh();
+      await pickNext(state, search, log);
+      settleClip(state, 'task-1', [{ chunk: 'other', ok: true, cut }], log);
+      await pickNext(state, search, log);
+      const pending = state.pending;
+      settleClip(state, 'task-2', [{ chunk: second.chunk, ok: true }], log);
+      state.pending = pending;
+      settleClip(state, 'task-2', [], log);
+      state.pending = null;
+
+      expect(log.rows.filter((r) => r.point === 'broll_settle').map((r) => r.candidates[0]?.reason ?? r.note)).toEqual(['no_answer_for_chunk', 'no_cut_given', 'already_settled']);
+
+      const none = new CandidatesLog();
+      await pickNext(fresh(), async () => [], none);
+      expect(none.rows.filter((r) => r.point === 'broll_skipped').map((r) => r.note)).toEqual([
+        'no usable Pexels clip (show and backup)',
+        'no usable Pexels clip (show and backup)',
+      ]);
+    });
   });
 });

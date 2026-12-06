@@ -4,6 +4,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { readItems } from '../../assets/iconscout.client';
 import { FindIo, SearchHit, assetFor, cacheKeyOf, find, keptHits, parsePick, pickCall, pickMeaning, pictureJobs, queries } from './ai.edit.pictures';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, '__fixtures__/pictures-vectors.json'), 'utf8'));
 
@@ -127,5 +128,80 @@ describe('IconScout items as the sim reads them', () => {
     expect(readItems({}, false)).toEqual([]);
     expect(readItems(null, true)).toEqual([]);
     expect(readItems(answer('nope'), false)).toEqual([]);
+  });
+});
+
+// TSD-05: the candidates log of the picture search. It only writes down: the same calls, picks and results with or without it.
+describe('picture search: the candidates log (diagnosis trace, TSD-05)', () => {
+  const ioOf = (sc: any, calls: unknown[][]) => {
+    const picks: number[] = [...sc.picks];
+    return {
+      io: {
+        hits: async (query: string, lottie: boolean) => {
+          calls.push(['search', query, lottie]);
+          return sc.search[`${lottie ? 'lottie' : 'icon'}|${query}`] ?? [];
+        },
+        pick: async (meaning: string, hits: SearchHit[], lottie: boolean) => {
+          calls.push(['pick', meaning, hits.map((h) => h.name), lottie]);
+          return picks.shift() as number;
+        },
+      } as FindIo,
+      picks,
+    };
+  };
+
+  it.each(vectors.find as any[])('$name: the same searches, picks and result with a log; a picture_pick row per try', async (sc) => {
+    const calls: unknown[][] = [];
+    const { io, picks } = ioOf(sc, calls);
+    const log = new CandidatesLog();
+
+    expect(await assetFor(io, sc.effect_id, sc.visual, sc.reason, log)).toEqual(sc.result);
+    expect(calls).toEqual(sc.calls);
+    expect(picks).toEqual([]);
+    expect(log.rows.filter((r) => r.point === 'picture_pick')).toHaveLength(calls.filter((c) => c[0] === 'search').length);
+    const picked = log.rows.filter((r) => r.point === 'picture_pick' && r.picked !== null).map((r) => r.picked);
+    expect(picked).toEqual(sc.result ? [sc.result.id] : []);
+  });
+
+  it('writes the hit picked, the others not_picked, a try with no hits, a number outside the hits and the animation fallback', async () => {
+    const hits = [
+      { id: 'a', name: 'A', url: 'u' },
+      { id: 'b', name: 'B', url: 'u' },
+    ];
+    const answers = [7, -1, 1];
+    const io: FindIo = { hits: async (q, lottie) => (lottie ? hits : q === 'rocket launch' ? hits : []), pick: async () => answers.shift() as number };
+    const log = new CandidatesLog();
+
+    const got = await assetFor(io, 'icon', 'rocket launch', '', log);
+
+    expect(got).toEqual({ id: 'b', name: 'B', url: 'u', lottie: true });
+    const rows = log.rows.map((r) => [r.point, r.subject.query ?? null, r.subject.lottie ?? null, r.picked, r.note ?? null]);
+    expect(rows[0]).toEqual(['picture_pick', 'rocket launch', false, null, 'model_index_out_of_range']);
+    expect(rows.filter((r) => r[4] === 'no_hits').length).toBe(queries('rocket launch').length - 1);
+    expect(rows.find((r) => r[2] === true && r[0] === 'picture_pick' && r[4] === 'model_gave_no_number')).toBeTruthy();
+    expect(rows[rows.length - 1]).toEqual(['picture_fallback', null, null, 'b', 'no_static_icon_fits: animation used']);
+    const won = log.rows.find((r) => r.point === 'picture_pick' && r.picked === 'b')!;
+    expect(won.candidates.map((c) => [c.id, c.ok, c.reason])).toEqual([
+      ['a', false, 'not_picked'],
+      ['b', true, undefined],
+    ]);
+  });
+
+  it('keeps the same hits with a log and says why each other hit was not kept: not_visible, over_limit', () => {
+    const hits = Array.from({ length: 12 }, (_, k) => ({ id: `u${k}`, name: `n${k}`, url: `x${k}` }));
+    const log = new CandidatesLog();
+
+    expect(keptHits(hits, null, 8, log, { query: 'q' })).toEqual(keptHits(hits, null));
+    expect(keptHits(hits, new Set(['u1', 'u3', 'u9', 'u11']), 8, log)).toEqual(keptHits(hits, new Set(['u1', 'u3', 'u9', 'u11'])));
+    const visible = new Set(['u0', 'u2', 'u3', 'u4', 'u5', 'u6', 'u7', 'u8', 'u9', 'u10']);
+    expect(keptHits(hits, visible, 8, log)).toEqual(keptHits(hits, visible));
+
+    const [all, few, cut] = log.rows;
+    expect(all).toMatchObject({ point: 'picture_hits', subject: { query: 'q', hits: 12, limit: 8, checked: false } });
+    expect(all.candidates.filter((c) => c.reason === 'over_limit').map((c) => c.id)).toEqual(['u8', 'u9', 'u10', 'u11']);
+    expect(few.candidates.filter((c) => c.ok).map((c) => c.id)).toEqual(['u1', 'u3', 'u9', 'u11']);
+    expect(few.candidates.find((c) => c.id === 'u0')).toMatchObject({ ok: false, reason: 'not_visible' });
+    // u1 is not visible, u8 filled the limit: u9 to u11 were never looked at
+    expect(cut.candidates.map((c) => c.reason ?? 'kept')).toEqual(['kept', 'not_visible', 'kept', 'kept', 'kept', 'kept', 'kept', 'kept', 'kept', 'over_limit', 'over_limit', 'over_limit']);
   });
 });

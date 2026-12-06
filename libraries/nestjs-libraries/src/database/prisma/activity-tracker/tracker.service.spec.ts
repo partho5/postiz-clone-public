@@ -510,7 +510,9 @@ describe('api.activity-tracker: admin read API access', () => {
     activity: jest.fn(),
   };
   const controller = new AdminTrackerController(
-    service as unknown as TrackerService
+    service as unknown as TrackerService,
+    {} as never,
+    {} as never
   );
   const notAdmin = { isSuperAdmin: false } as User;
 
@@ -597,14 +599,14 @@ const retentionRepository = (
 describe('api.activity-tracker: retention', () => {
   const HOUR = 60 * 60 * 1000;
   const now = new Date(NOW);
-  const cutoff = new Date(NOW - 90 * DAY);
+  const cutoff = new Date(NOW - 365 * DAY);
   const daysAgo = (days: number) => new Date(NOW - days * DAY);
 
   it('deletes the rows before the cutoff when the newest 300 are all newer than it', async () => {
-    // 999 rows an hour apart, all recent, and one row 120 days old.
+    // 999 rows an hour apart, all recent, and one row 395 days old.
     const rows = [
       ...Array.from({ length: 999 }, (_, i) => new Date(NOW - i * HOUR)),
-      daysAgo(120),
+      daysAgo(395),
     ];
     const { service, deleteActivitiesBefore } = retentionRepository({
       [DEVICE]: rows,
@@ -615,18 +617,18 @@ describe('api.activity-tracker: retention', () => {
   });
 
   it('keeps the newest 300 when the 300th is older than the cutoff, deleting only the rows older than it', async () => {
-    // 320 rows, all older than the cutoff: the 300th newest is 399 days old, so the last 20 go.
-    const rows = Array.from({ length: 320 }, (_, i) => daysAgo(100 + i));
+    // 320 rows, all older than the cutoff: the 300th newest is 674 days old, so the last 20 go.
+    const rows = Array.from({ length: 320 }, (_, i) => daysAgo(375 + i));
     const { service, deleteActivitiesBefore } = retentionRepository({
       [DEVICE]: rows,
     });
     const result = await service.deleteExpired(now);
-    expect(deleteActivitiesBefore).toHaveBeenCalledWith(DEVICE, daysAgo(399));
+    expect(deleteActivitiesBefore).toHaveBeenCalledWith(DEVICE, daysAgo(674));
     expect(result).toEqual({ devices: 1, deleted: 20 });
   });
 
   it('deletes nothing from a device with 120 rows', async () => {
-    const rows = Array.from({ length: 120 }, (_, i) => daysAgo(100 + i));
+    const rows = Array.from({ length: 120 }, (_, i) => daysAgo(375 + i));
     const { service, nthNewestStartedAt, deleteActivitiesBefore } =
       retentionRepository({ [DEVICE]: rows });
     const result = await service.deleteExpired(now);
@@ -639,9 +641,9 @@ describe('api.activity-tracker: retention', () => {
     // 500 devices with one old row each (nothing to delete), then one device with 320 rows whose last 20 are past retention.
     const rows: Record<string, Date[]> = {};
     for (let i = 0; i < 500; i++) {
-      rows[`dev-${i.toString().padStart(3, '0')}`] = [daysAgo(120)];
+      rows[`dev-${i.toString().padStart(3, '0')}`] = [daysAgo(395)];
     }
-    rows['dev-500'] = Array.from({ length: 320 }, (_, i) => daysAgo(100 + i));
+    rows['dev-500'] = Array.from({ length: 320 }, (_, i) => daysAgo(375 + i));
     const { service, devicesWithRowsBefore, deleteActivitiesBefore } =
       retentionRepository(rows);
     const result = await service.deleteExpired(now);
@@ -654,13 +656,13 @@ describe('api.activity-tracker: retention', () => {
     expect(deleteActivitiesBefore).toHaveBeenCalledTimes(1);
     expect(deleteActivitiesBefore).toHaveBeenCalledWith(
       'dev-500',
-      daysAgo(399)
+      daysAgo(674)
     );
     expect(result).toEqual({ devices: 501, deleted: 20 });
   });
 
   it('deletes the sessions that ended before the cutoff and have no activities left, keeping the rest', async () => {
-    const rows = Array.from({ length: 320 }, (_, i) => daysAgo(100 + i));
+    const rows = Array.from({ length: 320 }, (_, i) => daysAgo(375 + i));
     const { service, deleteSessions } = retentionRepository(
       { [DEVICE]: rows },
       {

@@ -54,7 +54,8 @@ import { PyRandom } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/random';
 import { ClefLogRow, DroppedMoment, PlaceContext, SoundPlanItem, drawingWindows, effectCap, parseMoments, pickEffects, placeMoments, soundVisuals, speechSpans, visualLines } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound';
 import { MusicOpening, chooseOpening, musicShortlist, parseMusic } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.music';
 import { SoundAnswer, SoundPicks, effectAnswer, effectRow, inhalesDucked, musicAnswer, musicRow, soundBaseUrlOf, soundPicksOf, soundReport, soundSeedOf, soundUrlOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.answer';
-import { clefTags, closedLists, noClefTags, soundLibrary } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.library';
+import { clefTags, closedLists, libraryPoolLog, noClefTags, soundLibrary } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.library';
+import { CandidatesLog } from '@gitroom/nestjs-libraries/ai-video-edit/v2/trace/ai.edit.candidates';
 import { momentsPrompt, musicPrompt } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.prompts';
 import { buildInputOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/build/ai.edit.build.input';
 import { PlanDoc } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/build/ai.edit.build';
@@ -102,6 +103,12 @@ export interface AiEditPhoneAsk {
   kind: PhoneTaskKind;
   items: unknown[];
 }
+
+// The effect fields that carry spoken or model-written text (the transcript line, the anchor word, the reason). The effects trace keeps no
+// transcript words (TSD-06), so its lists carry every other field (id, times, visual, params) without these.
+const EFFECT_WORD_FIELDS = new Set(['script_reference', 'anchor', 'reason']);
+export const withoutWords = (items: EffectItem[]) =>
+  items.map((item) => Object.fromEntries(Object.entries(item ?? {}).filter(([key]) => !EFFECT_WORD_FIELDS.has(key))));
 
 // The words as the phone keeps them (its subtitle file, guide S6): the spoken words with their times, in whole milliseconds. The
 // transcript's segments are not kept with the edit, so none are sent; the words are what the cuts read.
@@ -169,7 +176,8 @@ export class AiVideoEditFlowService {
     await this.trace(edit, {
       step: 'phone',
       kind: 'decision',
-      payload: { decision: 'phone_task', task_kind: kind, task_id: taskId, item_count: items.length },
+      // diagnosis trace (TSD-06): the items the phone was sent, next to their count
+      payload: { decision: 'phone_task', task_kind: kind, task_id: taskId, item_count: items.length, items },
     });
   }
 
@@ -183,7 +191,8 @@ export class AiVideoEditFlowService {
     await this.trace(edit, {
       step: 'gates',
       kind: 'decision',
-      payload: { decision: go ? 'render' : 'stop', gate: request.gate ?? null, ok: request.ok ?? null, fails: request.fails ?? [] },
+      // diagnosis trace (TSD-06): the phone's whole report as it came (`request`), next to the fields read from it
+      payload: { decision: go ? 'render' : 'stop', gate: request.gate ?? null, ok: request.ok ?? null, fails: request.fails ?? [], request: row?.request ?? null },
     });
     return { go };
   }
@@ -282,7 +291,10 @@ export class AiVideoEditFlowService {
       if (!answered) {
         return decide('clef_off', { reason_code: 'no_window_answered' });
       }
-      const profile = buildClefProfile(ws, answers, dur);
+      // diagnosis trace (TSD-05): every window of every question, a peak or why not, with the numbers (no words); trace only. The rows ride on the
+      // `clef_profile` decision row (a separate row would change the step's trace rows)
+      const candidatesLog = new CandidatesLog();
+      const profile = buildClefProfile(ws, answers, dur, undefined, candidatesLog);
       await this._stages.put({
         editId,
         stage: 'clef_profile',
@@ -290,7 +302,7 @@ export class AiVideoEditFlowService {
         request: { task_id: taskId },
         answer: profile as unknown as Prisma.InputJsonValue,
       });
-      await decide('clef_profile', { video_mood: profile.video_mood.label, voice_energy: profile.voice_energy, families_on: profile.families_on });
+      await decide('clef_profile', { video_mood: profile.video_mood.label, voice_energy: profile.voice_energy, families_on: profile.families_on, rows: candidatesLog.rows });
     });
   }
 
@@ -347,6 +359,9 @@ export class AiVideoEditFlowService {
             chapters: trimmed.eventlog.chapters?.length ?? 0,
             clef: !!stored.clef,
             phone_trimmed_ignored: body.trimmed !== undefined,
+            // diagnosis trace (TSD-06): the trimmed words and event log in output time, as the `plan_inputs` row keeps them
+            words: stored.sub.words,
+            eventlog: stored.eventlog,
           },
         });
       } catch (err) {
@@ -373,7 +388,8 @@ export class AiVideoEditFlowService {
       const keep = (overlays: unknown[], decision: string) =>
         this._stages
           .put({ editId, stage: 'plan_text', taskId: '', request: {}, answer: { overlays } as unknown as Prisma.InputJsonValue })
-          .then(() => this.trace(edit, { step: 'text', kind: 'decision', payload: { decision, overlays: overlays.length } }));
+          // diagnosis trace (TSD-06): the overlays kept, next to their count
+          .then(() => this.trace(edit, { step: 'text', kind: 'decision', payload: { decision, overlays: overlays.length, overlays_list: overlays } }));
       if (switches?.text_overlays === false) {
         return keep([], 'text_off');
       }
@@ -431,9 +447,11 @@ export class AiVideoEditFlowService {
       const plain = parsePlainEffects(await plainCall);
       const clefAnswer = await clefCall;
       const clefItems = clefAnswer === null ? null : parseEffects(clefAnswer);
-      const merged = clefItems ? mergeEffects(plain, clefItems, built.spans, built.context, built.mood, transcript(inputs.sub.words)) : null;
-      const kept = registry.allowed.has('icon') ? (merged?.merged ?? plain) : dropPictures(merged?.merged ?? plain);
-      const problems = checkEffects(kept, built.context);
+      // diagnosis trace (TSD-04): every Clef item merged or skipped, every picture dropped, every problem found, with its reason; trace only
+      const candidatesLog = new CandidatesLog();
+      const merged = clefItems ? mergeEffects(plain, clefItems, built.spans, built.context, built.mood, transcript(inputs.sub.words), candidatesLog) : null;
+      const kept = registry.allowed.has('icon') ? (merged?.merged ?? plain) : dropPictures(merged?.merged ?? plain, candidatesLog);
+      const problems = checkEffects(kept, built.context, candidatesLog);
       await this._stages.put({
         editId,
         stage: 'plan_effects',
@@ -454,8 +472,13 @@ export class AiVideoEditFlowService {
           effects: kept.length,
           pictures_dropped: (merged?.merged ?? plain).length - kept.length,
           problems,
+          // diagnosis trace (TSD-06): the effects kept, the Clef merge (added and skipped, with why) and the plain answer, without their spoken text
+          effects_list: withoutWords(kept),
+          clef_merge: merged?.info ?? null,
+          plain_list: withoutWords(plain),
         },
       });
+      await this.trace(edit, { step: 'effects', kind: 'decision', payload: { decision: 'candidates', rows: candidatesLog.rows } });
     });
   }
 
@@ -524,28 +547,36 @@ export class AiVideoEditFlowService {
       if (!state) {
         throw ApplicationFailure.nonRetryable('The B-roll choices are missing', 'ai_edit_broll_missing');
       }
+      // diagnosis trace (TSD-05): what the phone's cut was settled as, every Pexels result looked at, every choice left without a clip; trace only (never
+      // kept in the state row)
+      const candidatesLog = new CandidatesLog();
       if (answeredTaskId !== undefined && state.pending) {
         const result = (await this._stages.find(editId, 'broll-results', answeredTaskId))?.request as unknown as { clips?: PhoneClip[] } | undefined;
         const chunk = state.pending.chunk;
         const settled = state.answered.length;
-        settleClip(state, answeredTaskId, result?.clips);
+        settleClip(state, answeredTaskId, result?.clips, candidatesLog);
         if (state.answered.length > settled) {
           await this.trace(edit, {
             step: 'broll',
             kind: 'decision',
-            payload: { decision: state.clips[chunk] ? 'broll_cut' : 'broll_not_cut', chunk, used: state.used.length, ...(state.clips[chunk] ? {} : { why: state.skipped[state.skipped.length - 1]?.why }) },
+            // diagnosis trace (TSD-06): the clips the phone reported for the task (`phone_clips`), as it sent them
+            payload: { decision: state.clips[chunk] ? 'broll_cut' : 'broll_not_cut', chunk, used: state.used.length, ...(state.clips[chunk] ? {} : { why: state.skipped[state.skipped.length - 1]?.why }), phone_clips: result?.clips ?? null },
           });
         }
       }
       const logged = state.log.length;
       // a step that already picked (and was tried again) asks for the same clip again
-      const item = state.pending ? state.pending.item : await pickNext(state, (query) => this._pexels.search(query));
+      const item = state.pending ? state.pending.item : await pickNext(state, (query) => this._pexels.search(query), candidatesLog);
       await this._stages.put({ editId, stage: 'plan_broll', taskId: '', request: {}, answer: state as unknown as Prisma.InputJsonValue });
       await this.trace(edit, {
         step: 'broll',
         kind: 'decision',
-        payload: { decision: item ? 'broll_pick' : 'broll_done', ...(item ? { chunk: item.chunk, pexels_id: item.pexels_id, n: item.n } : { clips: Object.keys(state.clips).length, skipped: state.skipped.length }), log: state.log.slice(logged) },
+        // diagnosis trace (TSD-06): the whole cut_broll item sent to the phone (`item`), next to its chunk, Pexels id and number
+        payload: { decision: item ? 'broll_pick' : 'broll_done', ...(item ? { chunk: item.chunk, pexels_id: item.pexels_id, n: item.n, item } : { clips: Object.keys(state.clips).length, skipped: state.skipped.length }), log: state.log.slice(logged) },
       });
+      if (candidatesLog.rows.length) {
+        await this.trace(edit, { step: 'broll', kind: 'decision', payload: { decision: 'candidates', rows: candidatesLog.rows } });
+      }
       return { ask: item ? { kind: 'cut_broll', items: [item] } : null };
     });
   }
@@ -579,15 +610,18 @@ export class AiVideoEditFlowService {
       }
       const words = spokenWords(inputs.sub.words);
       const timingNotes: string[] = [];
+      // diagnosis trace (TSD-04): the motion gaps kept, the items left out, the options offered and every choice validated; trace only
+      const candidatesLog = new CandidatesLog();
       const core = coreItems(
         { overlays, effects, words, layout: layoutOf(inputs.eventlog, words), punchMs: punchTimes(inputs.cuts, inputs.tm), limitS: registry.stillLimitS },
-        timingNotes
+        timingNotes,
+        candidatesLog
       );
       const text = phoneTextOptions(request.capabilities);
-      const { items, options, prompt } = prepareVariation(core, text);
+      const { items, options, prompt } = prepareVariation(core, text, candidatesLog);
       const answer = await this._model.ask(edit, { step: 'variation', call: 'variation', prompt, timeoutMs: MODEL_CALL_TIMEOUT_MS, accept: parseChoices });
       const variationNotes: string[] = [];
-      applyChoices(items, options, parseChoices(answer), variationNotes);
+      applyChoices(items, options, parseChoices(answer), variationNotes, candidatesLog);
       const kept: VariationAnswer = {
         palette: CONTRACT_MIRROR.palette.multi,
         color_names: COLOR_NAMES,
@@ -606,8 +640,12 @@ export class AiVideoEditFlowService {
           texts: items.filter((i) => i.kind === 'text').length,
           timing_notes: timingNotes,
           variation_notes: variationNotes,
+          // diagnosis trace (TSD-06): the items with their variation, and the options each was offered (by item id; a Map is no JSON)
+          items_list: items,
+          options: Object.fromEntries(options),
         },
       });
+      await this.trace(edit, { step: 'variation', kind: 'decision', payload: { decision: 'candidates', rows: candidatesLog.rows } });
     });
   }
 
@@ -638,14 +676,20 @@ export class AiVideoEditFlowService {
       const registry = this.registryOf(edit);
       // no pictures row (Basic, or the pictures are off): no picture has an asset; no B-roll row: no clip
       const pictures = picturesStateOf((await this._stages.find(editId, 'plan_pictures', ''))?.answer);
-      const built = buildWithPicturePriority({
-        input: buildInputOf(inputs, variation, request.switches, registry.ecOn),
-        assetFor: pictures ? assetForOf(pictures) : () => false,
-        measureOf: pictures ? measuredPictureOf(pictures) : () => null,
-        broll: brollStateOf((await this._stages.find(editId, 'plan_broll', ''))?.answer),
-        meta: { sessionId: edit.sessionId, level: edit.level, contractVersion: CONTRACT_MIRROR.contract_version },
-        cuts: { source_ms: inputs.source_ms, output_ms: inputs.output_ms, cuts: inputs.cuts, tm: inputs.tm },
-      });
+      // diagnosis trace (TSD-04): the switches, guards, texts, layout, code variations, B-roll and picture-priority passes of the kept build; trace only
+      const candidatesLog = new CandidatesLog();
+      const built = buildWithPicturePriority(
+        {
+          input: buildInputOf(inputs, variation, request.switches, registry.ecOn, {}, candidatesLog),
+          assetFor: pictures ? assetForOf(pictures) : () => false,
+          measureOf: pictures ? measuredPictureOf(pictures) : () => null,
+          broll: brollStateOf((await this._stages.find(editId, 'plan_broll', ''))?.answer),
+          meta: { sessionId: edit.sessionId, level: edit.level, contractVersion: CONTRACT_MIRROR.contract_version },
+          cuts: { source_ms: inputs.source_ms, output_ms: inputs.output_ms, cuts: inputs.cuts, tm: inputs.tm },
+        },
+        undefined,
+        candidatesLog
+      );
       await this._stages.put({
         editId,
         stage: 'plan_build',
@@ -672,8 +716,15 @@ export class AiVideoEditFlowService {
           pictures_left_out: built.pictures.filter((p) => p.status === 'left out').length,
           shrunk: built.smooth_zoom?.shrunk ?? {},
           log: built.log,
+          // diagnosis trace (TSD-06): what the `plan_build` row keeps: the plan, its placement table (and its order: jsonb keeps none), the pictures table, the smooth zoom
+          plan: built.plan,
+          placement: built.placement,
+          placement_order: Object.keys(built.placement),
+          pictures: built.pictures,
+          smooth_zoom: built.smooth_zoom,
         },
       });
+      await this.trace(edit, { step: 'build', kind: 'decision', payload: { decision: 'candidates', rows: candidatesLog.rows } });
     });
   }
 
@@ -706,6 +757,9 @@ export class AiVideoEditFlowService {
           word_sync: result.wordSync.lines,
           layout: result.layout.lines,
           fails: [...result.wordSync.fails, ...result.layout.fails],
+          // diagnosis trace (TSD-06): each gate's own verdict (`runGates` has these two gates; every line of both is above)
+          word_sync_ok: result.wordSync.ok,
+          layout_ok: result.layout.ok,
         },
       });
       if (!result.ok) {
@@ -806,6 +860,9 @@ export class AiVideoEditFlowService {
       const lib = soundLibrary();
       const lists = closedLists(lib);
       const tags = flow.clefTags ? clefTags() : noClefTags();
+      // diagnosis trace (TSD-03): every option each sound choice looked at and why it lost; trace only, the picks do not read it
+      const candidatesLog = new CandidatesLog();
+      libraryPoolLog(candidatesLog);
       const words = spokenWords(inputs.sub.words);
       const transcribed = transcript(inputs.sub.words);
       const vis = soundVisuals(built.plan.items as unknown as SoundPlanItem[]);
@@ -827,7 +884,7 @@ export class AiVideoEditFlowService {
         durationS,
       };
       const rawMoments = momentsAnswer === null ? [] : parseMoments(momentsAnswer);
-      const placedMoments = placeMoments(rawMoments, lists.sfx, ctx, picks.notes);
+      const placedMoments = placeMoments(rawMoments, lists.sfx, ctx, picks.notes, candidatesLog);
       const visEffect = new Map(vis.map((v) => [v.id, v.effect]));
       for (const m of placedMoments.kept) {
         if (m.visual_id) {
@@ -836,12 +893,20 @@ export class AiVideoEditFlowService {
       }
       const dropped: DroppedMoment[] = placedMoments.dropped;
       const clefSfx: ClefLogRow[] = [];
-      const placed = pickEffects(placedMoments.kept, { lib, tags, spans: speechSpans(words), durationS, drawing: ctx.drawing, cutPointsS: ctx.cutPointsS }, rngFx, dropped, picks.notes, clefSfx);
+      const placed = pickEffects(
+        placedMoments.kept,
+        { lib, tags, spans: speechSpans(words), durationS, drawing: ctx.drawing, cutPointsS: ctx.cutPointsS },
+        rngFx,
+        dropped,
+        picks.notes,
+        clefSfx,
+        candidatesLog
+      );
       picks.effects = placed.map((p) => effectRow(p, asked.voice_lufs as number));
       picks.dropped = dropped;
       picks.clef_sfx = clefSfx;
       if (musicAnswerText !== null) {
-        picks.shortlist = musicShortlist(parseMusic(musicAnswerText), lib, tags, durationS, rngMu, picks.notes);
+        picks.shortlist = musicShortlist(parseMusic(musicAnswerText), lib, tags, durationS, rngMu, picks.notes, candidatesLog);
         const items = picks.shortlist.candidates.map((candidate) => {
           const f = lib.music.find((item) => item.id === candidate.id)!;
           return {
@@ -856,11 +921,14 @@ export class AiVideoEditFlowService {
         });
         picks.ask = items.length ? { kind: 'measure_openings', items } : null;
       }
+      await this.trace(edit, { step: 'sound', kind: 'decision', payload: { decision: 'candidates', rows: candidatesLog.rows } });
       return keep('sound_picks', {
         moments_asked: momentsAnswer === null ? null : rawMoments.length,
         moments_kept: placedMoments.kept.length,
         effects: picks.effects.length,
         music_candidates: picks.shortlist?.candidates.length ?? null,
+        // diagnosis trace (TSD-06): the whole picks as computed, as the `sound_picks` row keeps them
+        picks,
       });
     });
   }
@@ -899,7 +967,9 @@ export class AiVideoEditFlowService {
           const openings = answeredTaskId
             ? (((await this._stages.find(editId, 'music-openings', answeredTaskId))?.request as unknown as { openings?: MusicOpening[] } | undefined)?.openings ?? [])
             : [];
-          const choice = chooseOpening(picks.shortlist, lib, openings);
+          const candidatesLog = new CandidatesLog();
+          const choice = chooseOpening(picks.shortlist, lib, openings, candidatesLog);
+          await this.trace(edit, { step: 'sound', kind: 'decision', payload: { decision: 'candidates', rows: candidatesLog.rows } });
           if (choice) {
             if (choice.note) {
               notes.push(choice.note);
@@ -930,6 +1000,8 @@ export class AiVideoEditFlowService {
             clefSfx: picks.clef_sfx,
             clefMusic: picks.shortlist?.clef_music ?? [],
           }),
+          // diagnosis trace (TSD-06): the whole stored picks this answer was made from
+          picks,
         },
       });
     });

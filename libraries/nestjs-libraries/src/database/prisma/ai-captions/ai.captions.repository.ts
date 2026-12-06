@@ -218,17 +218,12 @@ export class AiCaptionsRepository {
     });
   }
 
-  // Hides a live caption of the workspace and drops what it kept of the recording's words; false when the
-  // workspace has no such caption.
+  // Hides a live caption of the workspace; false when the workspace has no such caption. Its transcript, segments and
+  // typed text stay, for the super admin's video timeline (owner, 2026-12-05).
   async softDeleteCaption(organizationId: string, id: string) {
     const { count } = await this._caption.model.aiCaption.updateMany({
       where: { id, organizationId, deletedAt: null },
-      data: {
-        deletedAt: new Date(),
-        transcript: null,
-        segments: Prisma.DbNull,
-        userText: null,
-      },
+      data: { deletedAt: new Date() },
     });
     return count === 1;
   }
@@ -275,5 +270,74 @@ export class AiCaptionsRepository {
         })
       )
     );
+  }
+
+  // The captions a user started between the two times, deleted ones included, oldest first, with the text of each
+  // channel: the super admin's video timeline.
+  captionsOfUser(userId: string, since: Date, until: Date) {
+    return this._caption.model.aiCaption.findMany({
+      where: { userId, createdAt: { gte: since, lte: until } },
+      orderBy: { createdAt: 'asc' },
+      include: { outputs: { orderBy: { createdAt: 'asc' } } },
+    });
+  }
+
+  // The posts with these ids, deleted ones included, with where each went and how it ended: the video timeline.
+  postsByIds(ids: string[]) {
+    return this._post.model.post.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        state: true,
+        group: true,
+        publishDate: true,
+        releaseURL: true,
+        error: true,
+        createdAt: true,
+        updatedAt: true,
+        deletedAt: true,
+        integration: { select: { name: true, providerIdentifier: true } },
+      },
+    });
+  }
+
+  // One caption with every column but its outputs (deleted ones too); null when none: the log's data route (TSD-09).
+  captionRow(id: string) {
+    return this._caption.model.aiCaption.findUnique({ where: { id } });
+  }
+
+  // How many captions each of these users has (deleted ones included): the people list.
+  async captionCountsByUsers(userIds: string[]) {
+    if (!userIds.length) {
+      return new Map<string, number>();
+    }
+    const rows = await this._caption.model.aiCaption.groupBy({
+      by: ['userId'],
+      where: { userId: { in: userIds } },
+      _count: { _all: true },
+    });
+    return new Map(rows.filter((row) => row.userId).map((row) => [row.userId as string, row._count._all]));
+  }
+
+  // How many posts were made from each of these users' captions (each post once, deleted ones included): the people list.
+  async postCountsByUsers(userIds: string[]) {
+    const counts = new Map<string, number>();
+    if (!userIds.length) {
+      return counts;
+    }
+    const rows = await this._output.model.aiCaptionOutput.findMany({
+      where: { postId: { not: null }, caption: { userId: { in: userIds } } },
+      select: { postId: true, caption: { select: { userId: true } } },
+    });
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const userId = row.caption.userId;
+      if (!userId || !row.postId || seen.has(`${userId}|${row.postId}`)) {
+        continue;
+      }
+      seen.add(`${userId}|${row.postId}`);
+      counts.set(userId, (counts.get(userId) ?? 0) + 1);
+    }
+    return counts;
   }
 }

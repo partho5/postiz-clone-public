@@ -55,8 +55,16 @@ export default function PrivacyPage() {
             The prompts you send to the AI tools and the results they return.
           </li>
           <li>
-            When you use AI captions, the transcript of the speech in a
-            recording, until you delete it in the app.
+            When you use AI captions or AI editing, the transcript of the
+            speech in a recording and the steps the AI took to edit it. They
+            are kept to analyse and improve the AI. Deleting a caption in the
+            app hides it; its transcript is kept.
+          </li>
+          <li>
+            When you use AI editing, the details of how each video was edited
+            and rendered (the choices made, what was applied to the video and
+            any errors) are kept to find and fix problems; only the developer
+            reads them.
           </li>
         </ul>
       </section>
@@ -97,7 +105,7 @@ export default function PrivacyPage() {
             captions, Meta Muse Transcribe receives the voice audio of your
             recording to turn it into text, and the stored audio is deleted once
             it is transcribed; OpenAI receives the transcript to write the
-            captions. The transcript is kept until you delete it. For the
+            captions. The transcript is kept to analyse and improve the AI. For the
             content plan, the business details you enter there are sent to
             Meta (Meta Muse) to write the plan, and Meta may use them to
             improve its models.

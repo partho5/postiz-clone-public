@@ -34,7 +34,8 @@ const Field: FC<{ label: string; alert?: boolean; children: ReactNode }> = ({
 );
 
 // The device header: who it is (email or anonymous), the device id with a copy button, model and OS, app version,
-// first and last seen, totals, a back link to the Activity tab and, when the log was opened at one activity, a link to its latest lines.
+// first and last seen, totals, a back link to the Activity tab, a link to the log of its person (its user, else the device
+// id) and, when the log was opened at one activity, a link to its latest lines.
 const ReplayHeader: FC<{ device: TrackerDevice; opened: boolean }> = ({
   device,
   opened,
@@ -68,6 +69,13 @@ const ReplayHeader: FC<{ device: TrackerDevice; opened: boolean }> = ({
         <div className="flex flex-col items-end gap-[4px] text-[13px]">
           <WorkspaceLink href="/super-admin/activity" className="opacity-80 underline">
             {t('activity_back', 'Back to activity')}
+          </WorkspaceLink>
+          <WorkspaceLink
+            href={`/super-admin/users/${encodeURIComponent(device.userId ?? device.deviceId)}`}
+            data-testid="replay-person-log"
+            className="opacity-80 underline"
+          >
+            {t('log_of_this_person', 'Log of this person')}
           </WorkspaceLink>
           {opened ? (
             <WorkspaceLink

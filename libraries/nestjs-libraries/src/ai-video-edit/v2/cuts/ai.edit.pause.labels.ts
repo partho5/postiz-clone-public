@@ -10,6 +10,7 @@ import {
   warmupPrompt,
 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/cuts/ai.edit.cuts.prompts';
 import { formatG, reprFloat, reprStr } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/format';
+import { Candidate, CandidatesLog } from '@gitroom/nestjs-libraries/ai-video-edit/v2/trace/ai.edit.candidates';
 
 // sim: cuts.py:LABEL_KEEP_S keys (no "breath": breaths come from the audio and are never cut), DEFAULT_LABEL, WARMUP_MAX_WORDS, WARMUP_PAUSE_S.
 export const LABELS = ['word_search', 'self_correction', 'sentence_end', 'list_beat', 'question', 'topic_change', 'emphasis'];
@@ -81,8 +82,13 @@ const pyStrOf = (x: unknown): string => {
 };
 
 // sim: cuts.py:parse_labels. ({n: label}, notes) for the pause numbers `ns`: an unknown or invalid label means DEFAULT_LABEL (T17).
-// `labels` is null, with one note, when the answer is no usable JSON at all.
-export const parseLabels = (answer: string | null, ns: number[]): { labels: Map<number, string> | null; notes: string[] } => {
+// `labels` is null, with one note, when the answer is no usable JSON at all. `given` (diagnosis trace, TSD-05), when passed, is filled with what the
+// model gave per pause number (before the default replaced it) once the answer was read; it changes nothing.
+export const parseLabels = (
+  answer: string | null,
+  ns: number[],
+  given?: Map<number, string>
+): { labels: Map<number, string> | null; notes: string[] } => {
   let got: Map<number, string>;
   try {
     const m = /\{[\s\S]*\}/.exec(answer ?? '');
@@ -109,6 +115,7 @@ export const parseLabels = (answer: string | null, ns: number[]): { labels: Map<
     if (err instanceof PyError) return { labels: null, notes: [`invalid answer (${err.pyClass})`] };
     throw err;
   }
+  got.forEach((label, n) => given?.set(n, label));
   const labels = new Map<number, string>();
   const notes: string[] = [];
   for (const n of ns) {
@@ -184,8 +191,10 @@ export type PauseAsk = (step: PauseStep, prompt: string) => Promise<{ answer: st
 export class PauseLabelsInputError extends Error {}
 
 // sim: cuts.py:run, steps 5-7. The label call only when an inner pause exists, the warm-up call only when k exists (they do not depend on
-// each other, so they run together). No answer at all: `labels` null (the phone uses its punctuation rules); no valid warm-up answer: 0.
-export const makePauseLabels = async (input: PauseLabelsInput, ask: PauseAsk): Promise<PauseLabelsAnswer> => {
+// each other, so they run together). No answer at all: `labels` null (the phone uses its punctuation rules); no valid warm-up answer: 0. `candidates`
+// (diagnosis trace, TSD-05): a `pause_label` row per pause (its label, what the model gave and why it was replaced) and one `pause_warmup` row (the
+// gaps looked at, the count and the model's answer); numbers and codes, no words. It changes nothing.
+export const makePauseLabels = async (input: PauseLabelsInput, ask: PauseAsk, candidates?: CandidatesLog): Promise<PauseLabelsAnswer> => {
   const { words, phantomIdx } = input;
   if (phantomIdx.some((i) => i >= words.length)) {
     throw new PauseLabelsInputError('phantom_word_idx is outside the words');
@@ -211,12 +220,17 @@ export const makePauseLabels = async (input: PauseLabelsInput, ask: PauseAsk): P
 
   let labels: Record<string, string> | null = null;
   const labelNotes: string[] = [];
+  const given = new Map<number, string>();
+  let noLabels: string | null = null;
   if (labelsRes) {
-    const fallback = (why: string) => labelNotes.push(`pause labels: ${why}; the punctuation rules are used`);
+    const fallback = (why: string) => {
+      noLabels = why;
+      labelNotes.push(`pause labels: ${why}; the punctuation rules are used`);
+    };
     if (labelsRes.answer === null) {
       fallback(labelsRes.why ?? 'no model answer');
     } else {
-      const parsed = parseLabels(labelsRes.answer, inner.map((c) => c.n));
+      const parsed = parseLabels(labelsRes.answer, inner.map((c) => c.n), given);
       if (parsed.labels === null) {
         fallback(parsed.notes[0]);
       } else {
@@ -235,5 +249,65 @@ export const makePauseLabels = async (input: PauseLabelsInput, ask: PauseAsk): P
       `opening "${first}": ` +
       (warmupWords ? 'a warm-up, cut with its pause' : m ? 'not a warm-up' : `no valid answer (${warmRes.why ?? 'format'}), kept`);
   }
+  if (candidates) {
+    for (const p of input.pauses) {
+      candidates.add(() => pauseLabelRow(p, spokenEnds, labels, given, noLabels));
+    }
+    candidates.add(() => {
+      // warmupCount's loop: the gaps after the first 1..room words, up to the first one long enough
+      const room = Math.min(WARMUP_MAX_WORDS, spoken.length - 1);
+      const gaps: Candidate[] = [];
+      for (let i = 0; i < room; i += 1) {
+        const gapMs = spoken[i + 1].startMs - spoken[i].endMs;
+        const long = gapMs >= WARMUP_PAUSE_S * 1000;
+        gaps.push({ id: `after_${i + 1}`, ok: long, ...(long ? {} : { reason: 'gap_too_short' }), detail: { gap_ms: gapMs } });
+        if (long) break;
+      }
+      const said = k && warmRes ? (/"warmup"\s*:\s*"(yes|no)"/.exec(warmRes.answer ?? '')?.[1] ?? null) : null;
+      return {
+        point: 'pause_warmup',
+        subject: { max_words: WARMUP_MAX_WORDS, pause_s: WARMUP_PAUSE_S, spoken_words: spoken.length, k: k ?? 0 },
+        picked: warmupWords ? String(warmupWords) : null,
+        candidates: gaps,
+        note: !k ? 'no_gap: no call' : warmRes?.answer === null ? `no_answer: ${warmRes.why ?? ''}` : said === null ? 'not_a_valid_answer' : `model_said_${said}`,
+      };
+    });
+  }
   return { labels, label_notes: labelNotes, warmup_words: warmupWords, warmup_note: warmupNote };
+};
+
+// The `pause_label` row of one pause (TSD-05): the label used (null: the phone's punctuation rules), what the model gave and why it was replaced
+// (`model_missing`: no label for this pause, `not_a_label`: a label not in LABELS; both mean DEFAULT_LABEL). Only inner pauses are labelled.
+const pauseLabelRow = (
+  p: PhonePause,
+  spokenEnds: string[],
+  labels: Record<string, string> | null,
+  given: Map<number, string>,
+  noLabels: string | null
+) => {
+  const subject = {
+    n: p.n,
+    kind: p.kind,
+    before: p.before,
+    after: p.after,
+    edge0_ms: p.edge0_ms,
+    edge1_ms: p.edge1_ms,
+    length_ms: p.length_ms,
+    end_punct: p.before !== null && p.before < spokenEnds.length ? spokenEnds[p.before] : null,
+  };
+  if (p.kind !== 'pause') {
+    return { point: 'pause_label', subject, picked: null, candidates: [], note: `not_inner: ${p.kind}` };
+  }
+  if (labels === null) {
+    return { point: 'pause_label', subject, picked: null, candidates: [], note: `punctuation_rules: ${noLabels ?? 'no label call'}` };
+  }
+  const label = labels[String(p.n)];
+  const said = given.get(p.n);
+  const candidate: Candidate =
+    said === undefined
+      ? { id: DEFAULT_LABEL, ok: true, reason: 'model_missing' }
+      : LABELS.includes(said)
+        ? { id: said, ok: true }
+        : { id: DEFAULT_LABEL, ok: true, reason: 'not_a_label', detail: { given: said } };
+  return { point: 'pause_label', subject, picked: label ?? null, candidates: [candidate] };
 };

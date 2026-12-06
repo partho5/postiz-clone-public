@@ -1,6 +1,6 @@
 // Activity tracker (api.activity-tracker): the limits and retention constants of the activity tracker.
 export const TRACKER_MAX_ACTIVITIES = 50; // per batch
-export const TRACKER_RETENTION_DAYS = 90;
+export const TRACKER_RETENTION_DAYS = 365; // a year, the same as the AI edit traces, for the video timeline
 export const TRACKER_KEEP_LAST_ROWS = 300; // per device, kept past retention
 export const TRACKER_META_MAX_KEYS = 20;
 export const TRACKER_LIMITS = {

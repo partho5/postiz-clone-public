@@ -4,6 +4,7 @@
 // workflow (the phone's icon checks between the searches and the picks, Q7 c) walk the same tries in the same order and give the same picks.
 import { PY_SPACE } from '../plan/ai.edit.transcript';
 import { pickLabel, lottiePickPrompt, staticPickPrompt } from './ai.edit.pictures.prompts';
+import { Candidate, CandidatesLog } from '../trace/ai.edit.candidates';
 
 // What the plan needs of a picture's art (sim: `art_of`, `trim_asset`): the visible box as fractions of the picture, its aspect, whether it needs a card.
 export interface PictureArt {
@@ -69,15 +70,27 @@ export interface FindIo {
   pick: (meaning: string, hits: SearchHit[], lottie: boolean) => Promise<number>;
 }
 
-// sim: build-plan.py:find: search (shorter word tries as needed) and pick; the picked hit or null.
-export const find = async (io: FindIo, visual: string, reason: string, lottie: boolean): Promise<PictureAsset | null> => {
+// sim: build-plan.py:find: search (shorter word tries as needed) and pick; the picked hit or null. `candidates` (diagnosis trace, TSD-05): a
+// `picture_pick` row per query tried: every hit the model was shown and the one it picked (`not_picked` for the others), or why the try gave none.
+export const find = async (io: FindIo, visual: string, reason: string, lottie: boolean, candidates?: CandidatesLog): Promise<PictureAsset | null> => {
+  let n = 0;
   for (const q of queries(visual)) {
+    n += 1;
     const hits = await io.hits(q, lottie);
     if (!hits.length) {
+      candidates?.add(() => ({ point: 'picture_pick', subject: { visual, query: q, lottie, try: n }, picked: null, candidates: [], note: 'no_hits' }));
       continue;
     }
     const k = await io.pick(pickMeaning(visual, reason), hits, lottie);
-    if (0 <= k && k < hits.length) {
+    const hit = 0 <= k && k < hits.length;
+    candidates?.add(() => ({
+      point: 'picture_pick',
+      subject: { visual, query: q, lottie, try: n, model_index: k },
+      picked: hit ? hits[k].id : null,
+      candidates: hits.map((h, i): Candidate => (i === k ? { id: h.id, ok: true, detail: { index: i } } : { id: h.id, ok: false, reason: 'not_picked', detail: { index: i } })),
+      ...(hit ? {} : { note: k === -1 ? 'model_gave_no_number' : 'model_index_out_of_range' }),
+    }));
+    if (hit) {
       return { ...hits[k], lottie };
     }
   }
@@ -85,11 +98,23 @@ export const find = async (io: FindIo, visual: string, reason: string, lottie: b
 };
 
 // sim: build-plan.py:asset_for (the part before the cache write): a static icon falls back to a (coloured) animation when no free icon reads on black; a clip
-// has no fallback. The clip's length (ffprobe in the sim) is the phone's, in the measures (round trip G).
-export const assetFor = async (io: FindIo, effectId: string, visual: string, reason: string): Promise<PictureAsset | null> => {
+// has no fallback. The clip's length (ffprobe in the sim) is the phone's, in the measures (round trip G). `candidates` (diagnosis trace, TSD-05): the
+// `picture_pick` rows of both finds and a `picture_fallback` row when a static icon fell back to an animation.
+export const assetFor = async (io: FindIo, effectId: string, visual: string, reason: string, candidates?: CandidatesLog): Promise<PictureAsset | null> => {
   const lottie = effectId === 'animated_clip';
-  const found = await find(io, visual, reason, lottie);
-  return found === null && !lottie ? find(io, visual, reason, true) : found;
+  const found = await find(io, visual, reason, lottie, candidates);
+  if (found === null && !lottie) {
+    const animated = await find(io, visual, reason, true, candidates);
+    candidates?.add(() => ({
+      point: 'picture_fallback',
+      subject: { effect_id: effectId, visual },
+      picked: animated ? animated.id : null,
+      candidates: [],
+      note: animated ? 'no_static_icon_fits: animation used' : 'no_static_icon_fits: no animation fits either',
+    }));
+    return animated;
+  }
+  return found;
 };
 
 // One picture to find (sim: one `asset_for` key): the cache key, the effect id (icon or animated_clip), the visual and the model's reason, and the id of the
@@ -121,8 +146,16 @@ export const pictureJobs = (effects: ReadonlyArray<{ [name: string]: unknown }>)
 };
 
 // A search answer's hits, as the sim keeps them (`search`: `uuid`, `name` and a url that is a png (static: png_256, else png_128) or an mp4 preview (clips),
-// `urls.thumb`); at most `limit` of them. `visible` (static) is the phone's check: only hits it saw on a dark background are kept.
-export const keptHits = (hits: readonly SearchHit[], visible: ReadonlySet<string> | null, limit = 8): SearchHit[] => {
+// `urls.thumb`); at most `limit` of them. `visible` (static) is the phone's check: only hits it saw on a dark background are kept. `candidates`
+// (diagnosis trace, TSD-05): a `picture_hits` row with every hit and why it was not kept (`not_visible`, `over_limit`: after the limit was reached);
+// `subject` names the picture and the query.
+export const keptHits = (
+  hits: readonly SearchHit[],
+  visible: ReadonlySet<string> | null,
+  limit = 8,
+  candidates?: CandidatesLog,
+  subject: Record<string, unknown> = {}
+): SearchHit[] => {
   const kept: SearchHit[] = [];
   for (const h of hits) {
     if (visible === null || visible.has(h.id)) {
@@ -132,5 +165,19 @@ export const keptHits = (hits: readonly SearchHit[], visible: ReadonlySet<string
       break;
     }
   }
+  candidates?.add(() => {
+    const keptSet = new Set(kept);
+    // the loop stops at the hit that filled the limit: the hits after it were never looked at
+    const last = kept.length === limit ? hits.indexOf(kept[kept.length - 1]) : hits.length - 1;
+    return {
+      point: 'picture_hits',
+      subject: { ...subject, hits: hits.length, limit, checked: visible !== null },
+      picked: null,
+      candidates: hits.map((h, i): Candidate =>
+        keptSet.has(h) ? { id: h.id, ok: true, detail: { index: i } } : { id: h.id, ok: false, reason: i > last ? 'over_limit' : 'not_visible', detail: { index: i } }
+      ),
+      note: `${kept.length} kept`,
+    };
+  });
   return kept;
 };

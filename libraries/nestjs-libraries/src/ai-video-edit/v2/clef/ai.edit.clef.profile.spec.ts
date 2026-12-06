@@ -7,6 +7,7 @@ import { CLEF_BANK } from '../data/clef.bank';
 import { CLEF_CONTROLS } from '../data/clef.controls';
 import { TimeMap } from '../plan/ai.edit.timemap';
 import { clefWindows } from './ai.edit.clef.windows';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 import {
   ClefProfile,
   buildClefProfile,
@@ -207,5 +208,85 @@ describe('clef profile: known mood lines (clef_profile.py selftest, K7)', () => 
         'Never copy a line of this section into script_reference.'
     );
     expect(knownMoodSection('text', p, false)).toBe('');
+  });
+});
+
+// TSD-05: the candidates log of the profile: a `clef_peak` row per question with every window, a peak or why not, numbers only. It changes nothing.
+describe('clef profile: the candidates log (diagnosis trace, TSD-05)', () => {
+  it.each(['reference', 'newest'])('gives the same profile with and without a log on the %s proof run; one row per question, peaks as in the profile', (run) => {
+    const f = fixture(run);
+    const log = new CandidatesLog();
+
+    expect(buildClefProfile(f.windows, f.answers, f.dur, undefined, log)).toEqual(buildClefProfile(f.windows, f.answers, f.dur));
+    expect(buildClefProfile(f.windows, f.answers, f.dur, undefined, new CandidatesLog())).toEqual(f.source_profile);
+
+    expect(log.rows.map((r) => r.subject.qid)).toEqual(CLEF_BANK.questions.map((q) => q.id));
+    for (const row of log.rows) {
+      expect(row.point).toBe('clef_peak');
+      const signal = f.source_profile.signals[row.subject.qid as string];
+      if (!signal) {
+        expect(row.note).toBe('no_window_answered');
+        continue;
+      }
+      expect(row.candidates).toHaveLength(f.windows.length);
+      // a question with a peak span has picked windows, one without has none
+      expect(row.picked === null).toBe(signal.peaks_src_s.length === 0);
+      expect(row.subject.usable).toBe(clefUsable(f.source_profile, row.subject.qid as string));
+    }
+  });
+
+  const ws = clefWindows(30);
+  const base = () =>
+    ws.map(() =>
+      Object.fromEntries(
+        CLEF_BANK.questions.map((q) => [q.id, q.type === 'noul' ? { noul: 0.01 } : { score: 1.0, probabilities: [0, 1, 0, 0] }])
+      )
+    );
+  const rowsOf = (answers: any[]) => {
+    const log = new CandidatesLog();
+    buildClefProfile(ws, answers, 30, CLEF_CONTROLS, log);
+    return (qid: string) => log.rows.find((r) => r.subject.qid === qid)!;
+  };
+
+  it('a peak window is ok and picked; a value under the floor and a z under PEAK_Z are under_threshold with the numbers', () => {
+    const answers = base();
+    answers[1].gesture = { noul: 0.9 };
+    answers[1].funny = { noul: 0.12 };
+    const row = rowsOf(answers);
+
+    expect(row('gesture').picked).toBe('w1');
+    expect(row('gesture').candidates[1]).toMatchObject({ id: 'w1', ok: true, detail: { value: 0.9, z_threshold: 1, value_threshold: 0.5 } });
+    expect(row('gesture').candidates[0]).toMatchObject({ id: 'w0', ok: false, reason: 'under_threshold', detail: { value: 0.01, z: 0, failed: ['z', 'value'] } });
+    // funny 0.12: a clear z but under the mood floor 0.15
+    expect(row('funny').picked).toBeNull();
+    expect(row('funny').candidates[1]).toMatchObject({ ok: false, reason: 'under_threshold', detail: { value: 0.12, value_threshold: 0.15, failed: ['value'] } });
+  });
+
+  it('a high flat signal is under the z threshold only', () => {
+    const answers = base().map((a) => ({ ...a, gesture: { noul: 0.9 } }));
+    expect(rowsOf(answers)('gesture').candidates[0]).toMatchObject({ reason: 'under_threshold', detail: { z: 0, failed: ['z'] } });
+  });
+
+  it('a window Clef did not answer is no_answer; a question no window answered says so', () => {
+    const answers: any[] = base();
+    answers[1] = null;
+    expect(rowsOf(answers)('gesture').candidates[1]).toMatchObject({ id: 'w1', ok: false, reason: 'no_answer' });
+
+    const none = rowsOf(ws.map(() => null))('gesture');
+    expect(none).toMatchObject({ picked: null, candidates: [], note: 'no_window_answered' });
+  });
+
+  it('a mood peak says whether it meets the KNOWN MOOD minimum (0.3; calm 0.5); a family whose control did not pass is not usable', () => {
+    const answers = base();
+    answers[1].funny = { noul: 0.3 };
+    answers[2].funny = { noul: 0.25 };
+    answers[1].calm = { noul: 0.45 };
+    const row = rowsOf(answers);
+
+    expect(row('funny').candidates[1].detail).toMatchObject({ known_threshold: 0.3, known_met: true });
+    expect(row('funny').candidates[2].detail).toMatchObject({ known_threshold: 0.3, known_met: false });
+    expect(row('calm').candidates[1].detail).toMatchObject({ known_threshold: 0.5, known_met: false });
+    expect(row('key_point').subject.usable).toBe(false);
+    expect(row('gesture').candidates[0].detail).not.toHaveProperty('known_threshold');
   });
 });

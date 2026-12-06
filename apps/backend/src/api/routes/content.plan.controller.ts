@@ -13,7 +13,9 @@ import {
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
+import { User } from '@prisma/client';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
+import { GetUserFromRequest } from '@gitroom/nestjs-libraries/user/user.from.request';
 import { AdminRequiredException } from '@gitroom/nestjs-libraries/database/prisma/brands/brands.service';
 import {
   ContentPlanService,
@@ -210,15 +212,16 @@ export class ContentPlanController {
     return this._contentPlanService.regenerate(org, id);
   }
 
-  // Marks a video as recorded; admins only.
+  // Marks a video as recorded by the signed-in user; admins only.
   @Post('/days/:id/recorded')
   @HttpCode(200)
   recorded(
     @GetOrgFromRequest() org: PlanOrganization,
+    @GetUserFromRequest() user: User,
     @Param('id') id: string
   ): Promise<PlanDayView> {
     this.assertAdmin(org);
-    return this._contentPlanService.recorded(org, id);
+    return this._contentPlanService.recorded(org, id, user?.id);
   }
 
   // Starts refining the owner's own idea into a video for a date; the page polls the plan until it shows the script;

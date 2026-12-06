@@ -8,6 +8,7 @@ import { formatFixed, formatG, pyInt, pyRound, pySum, reprFloat } from '@gitroom
 import { PyRandom } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/random';
 import { ClefTags, MusicItem, SoundLibrary } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.library';
 import { ClefLogRow } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound';
+import { Candidate, CandidatesLog } from '@gitroom/nestjs-libraries/ai-video-edit/v2/trace/ai.edit.candidates';
 
 export const MUSIC_DB = -16; // music under speech, relative to the voice (P11: -22 was inaudible on a phone)
 export const DUCK_DB = 6; // music comes up this much before the first word and in real pauses (-10 there)
@@ -141,8 +142,18 @@ export interface MusicShortlist {
 const str = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
 // sim: sound.py:pick_music, up to the order of the candidates (`forced` and `keep` are the sim's remix options: not ported). The `rng` is
-// `Random(seed + 1)`; its only use is the `sample` that orders the best five. No track at all (an empty library) gives no candidates.
-export const musicShortlist = (ans: MusicAnswer, lib: SoundLibrary, tags: ClefTags, duration: number, rng: PyRandom, notes: string[]): MusicShortlist => {
+// `Random(seed + 1)`; its only use is the `sample` that orders the best five. No track at all (an empty library) gives no candidates. With a `log`
+// (diagnosis trace, TSD-03), one `music_shortlist` row: every track of the pool, why it is out (`vocals`, `clef_vocals` / `clef_not_bed`, `energy`,
+// `not_steady`, `lower_score`) or its place in the order, with its score parts. The log draws nothing from `rng`.
+export const musicShortlist = (
+  ans: MusicAnswer,
+  lib: SoundLibrary,
+  tags: ClefTags,
+  duration: number,
+  rng: PyRandom,
+  notes: string[],
+  log?: CandidatesLog
+): MusicShortlist => {
   const pool = lib.music;
   const vocal = pool.filter((f) => VOCALS.test([f.title, f.description, ...(f.source_tags ?? [])].join(' ')));
   const vocalIds = new Set(vocal.map((f) => f.id));
@@ -227,6 +238,44 @@ export const musicShortlist = (ans: MusicAnswer, lib: SoundLibrary, tags: ClefTa
     .sort((a, b) => b.score - a.score || (a.f.id < b.f.id ? -1 : a.f.id > b.f.id ? 1 : 0));
   const top = scored.slice(0, 5);
   const order = rng.sample(top, top.length);
+  log?.add(() => {
+    const calmIds = new Set(calm.map((f) => f.id));
+    const candIds = new Set(cands.map((f) => f.id));
+    const scoreOf = new Map(scored.map((c, rank) => [c.f.id, { score: c.score, rank }]));
+    const orderOf = new Map(order.map((c, at) => [c.f.id, at]));
+    const candidates = pool.map((f): Candidate => {
+      const base = { energy: f.energy ?? null };
+      if (vocalIds.has(f.id)) {
+        return { id: f.id, ok: false, reason: 'vocals', detail: base };
+      }
+      const clef = clefOut.get(f.id);
+      if (clef) {
+        return { id: f.id, ok: false, reason: clef.some((x) => x.startsWith('vocals')) ? 'clef_vocals' : 'clef_not_bed', detail: { ...base, clef: clef.join(', ') } };
+      }
+      if (!calmIds.has(f.id)) {
+        return { id: f.id, ok: false, reason: 'energy', detail: { ...base, emax } };
+      }
+      const [range, jump] = st.get(f.id)!;
+      const steady = { start_s: sp.get(f.id)!, range_db: range, jump_db: jump };
+      if (!candIds.has(f.id)) {
+        return { id: f.id, ok: false, reason: 'not_steady', detail: { ...base, ...steady, limits } };
+      }
+      const parts = { ...base, ...steady, fit: fit(f), clef_bonus: clefBonus(f), rank: scoreOf.get(f.id)!.rank };
+      const score = scoreOf.get(f.id)!.score;
+      const at = orderOf.get(f.id);
+      if (at === undefined) {
+        return { id: f.id, ok: false, reason: 'lower_score', score, detail: parts };
+      }
+      return { id: f.id, ok: true, score, detail: { ...parts, order: at } };
+    });
+    return {
+      point: 'music_shortlist',
+      subject: { mood, energy, setting, emax, limits, pool: pool.length, calm: calm.length, steady: cands.length, best: top.length },
+      picked: null,
+      candidates,
+      note: 'the best five (ok) go to the phone in `order`; the opening rule picks among them (music_opening row)',
+    };
+  });
   return {
     mood,
     energy,
@@ -260,35 +309,73 @@ export interface MusicChoice {
 // sim: sound.py:pick_music, the loop over `order`. The first candidate (in the order given) whose opening deficit is within OPENING_MAX_DEFICIT_DB
 // wins; none: the closest. A candidate the phone did not report is one it could not decode: (its start point, 0.0), as the sim's `opening_start`
 // answers when ffmpeg fails. A nudged start the phone reports outside what a nudge can reach (up to 7 quarter beats from the start point) is
-// not trusted: the start point stays (production guard; the sim measures the nudge itself).
-export const chooseOpening = (shortlist: MusicShortlist, lib: SoundLibrary, openings: MusicOpening[]): MusicChoice | null => {
+// not trusted: the start point stays (production guard; the sim measures the nudge itself). With a `log` (diagnosis trace, TSD-03), one
+// `music_opening` row: every candidate in order with the phone's numbers, the one chosen, and why the others lost (`opening_too_quiet`, or
+// `not_checked` after the winner).
+export const chooseOpening = (shortlist: MusicShortlist, lib: SoundLibrary, openings: MusicOpening[], log?: CandidatesLog): MusicChoice | null => {
   const byId = new Map(lib.music.map((f) => [f.id, f]));
-  let worst: { candidate: MusicCandidate; deficit: number; start: number } | null = null;
-  for (const candidate of shortlist.candidates) {
+  // what the rule reads of one candidate: the file, the phone's report, whether its nudged start is trusted, the start and the deficit
+  const openingOf = (candidate: MusicCandidate) => {
     const f = byId.get(candidate.id)!;
     const reported = openings.find((o) => o.file_id === candidate.id);
     const beat = (f.beat_ms || 0) / 1000 || 1.0;
     const sane = reported !== undefined && reported.start_s >= candidate.start_s && reported.start_s <= candidate.start_s + (7 * beat) / 4 + 0.01;
     const start = reported && sane ? reported.start_s : candidate.start_s;
     const deficit = reported ? reported.deficit_db : 0.0;
+    return { f, reported, sane, start, deficit };
+  };
+  const logged = (choice: MusicChoice | null): MusicChoice | null => {
+    log?.add(() => {
+      const winner = choice ? shortlist.candidates.indexOf(choice.candidate) : -1;
+      const candidates = shortlist.candidates.map((candidate, at): Candidate => {
+        const o = openingOf(candidate);
+        const detail = {
+          order: at,
+          start_point_s: candidate.start_s,
+          reported: o.reported !== undefined,
+          reported_start_s: o.reported ? o.reported.start_s : null,
+          start_trusted: o.sane,
+          start_s: o.start,
+          deficit_db: o.deficit,
+        };
+        if (at === winner) {
+          return { id: candidate.id, ok: true, detail };
+        }
+        // the first within the limit wins at once: the candidates after it are never looked at by the rule
+        const reason = choice && choice.note === null && at > winner ? 'not_checked' : 'opening_too_quiet';
+        return { id: candidate.id, ok: false, reason, detail };
+      });
+      return {
+        point: 'music_opening',
+        subject: { max_deficit_db: OPENING_MAX_DEFICIT_DB, candidates: shortlist.candidates.length, openings_reported: openings.length },
+        picked: choice ? choice.candidate.id : null,
+        candidates,
+        ...(choice?.note ? { note: choice.note } : !choice ? { note: 'no candidate to choose from' } : {}),
+      };
+    });
+    return choice;
+  };
+  let worst: { candidate: MusicCandidate; deficit: number; start: number } | null = null;
+  for (const candidate of shortlist.candidates) {
+    const { f, start, deficit } = openingOf(candidate);
     if (deficit <= OPENING_MAX_DEFICIT_DB) {
-      return { f, candidate, start_in_track_s: start, deficit_db: deficit, note: null };
+      return logged({ f, candidate, start_in_track_s: start, deficit_db: deficit, note: null });
     }
     if (worst === null || deficit < worst.deficit) {
       worst = { candidate, deficit, start };
     }
   }
   if (worst === null) {
-    return null;
+    return logged(null);
   }
   const f = byId.get(worst.candidate.id)!;
-  return {
+  return logged({
     f,
     candidate: worst.candidate,
     start_in_track_s: worst.start,
     deficit_db: worst.deficit,
     note: `music: no top track opens within ${formatG(OPENING_MAX_DEFICIT_DB)} dB of its body; the closest, ${f.id}, is used (${formatG(worst.deficit)} dB under)`,
-  };
+  });
 };
 
 // sim: sound.py:pick_music's `reason`. Why this track, in plain words (trace only).

@@ -6,6 +6,12 @@ import {
   CleanActivity,
   CleanEnvelope,
 } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.clean';
+import {
+  ActivityGroup,
+  PersonReads,
+  PersonStats,
+  RECORDING_ACTIVITY,
+} from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.person';
 
 // One activity row to store: the cleaned activity with its device, its user and its session key.
 export type NewTrackerActivity = Omit<CleanActivity, 'session'> & {
@@ -59,9 +65,9 @@ const ACTIVITY_ROW_SELECT = {
   receivedAt: true,
 } satisfies Prisma.TrackerActivitySelect;
 
-// Reads and writes the tracker tables.
+// Reads and writes the tracker tables. Also answers the reads of the person rule (tracker.person.ts).
 @Injectable()
-export class TrackerRepository {
+export class TrackerRepository implements PersonReads {
   // Receives the Prisma repositories for the device, session and activity tables and for the user.
   constructor(
     private _device: PrismaRepository<'trackerDevice'>,
@@ -162,6 +168,241 @@ export class TrackerRepository {
       select: { email: true },
     });
     return user?.email ?? null;
+  }
+
+  // The user with this id, or whose email is this (any case), for the video timeline's header; null when none.
+  findUser(by: { id: string } | { email: string }) {
+    return this._user.model.user.findFirst({
+      where: {
+        deletedAt: null,
+        ...('id' in by
+          ? { id: by.id }
+          : { email: { equals: by.email, mode: 'insensitive' as const } }),
+      },
+      select: { id: true, email: true },
+    });
+  }
+
+  // The activities this filter keeps (a person's rows, tracker.person.ts `personWhere`), oldest first or newest first,
+  // at most `take` of them: the video timeline and the log of one person.
+  async activitiesOf(params: {
+    where: Prisma.TrackerActivityWhereInput;
+    take: number;
+    newestFirst?: boolean;
+  }) {
+    const order = params.newestFirst ? ('desc' as const) : ('asc' as const);
+    return this._activity.model.trackerActivity.findMany({
+      where: params.where,
+      orderBy: [{ startedAt: order }, { seq: order }, { id: order }],
+      take: params.take,
+      select: ACTIVITY_ROW_SELECT,
+    });
+  }
+
+  // The time zone (minutes east of UTC) of the newest activity this filter keeps; null when it keeps none.
+  async newestTz(where: Prisma.TrackerActivityWhereInput) {
+    const row = await this._activity.model.trackerActivity.findFirst({
+      where,
+      orderBy: [{ startedAt: 'desc' }, { seq: 'desc' }],
+      select: { tz: true },
+    });
+    return row?.tz ?? null;
+  }
+
+  // The devices on which the user has at least one activity (a GROUP BY on the user's rows, not every row loaded).
+  async deviceIdsOfUser(userId: string) {
+    return this.deviceIdsOfUsers([userId]);
+  }
+
+  // The devices on which any of these users has at least one activity.
+  async deviceIdsOfUsers(userIds: string[]) {
+    if (!userIds.length) {
+      return [];
+    }
+    const rows = await this._activity.model.trackerActivity.groupBy({
+      by: ['deviceId'],
+      where: { userId: { in: userIds } },
+      _count: { _all: true },
+    });
+    return rows.map((row) => row.deviceId);
+  }
+
+  // The users with at least one activity on any of these devices.
+  async usersOfDevices(deviceIds: string[]) {
+    if (!deviceIds.length) {
+      return [];
+    }
+    const rows = await this._activity.model.trackerActivity.groupBy({
+      by: ['userId'],
+      where: { deviceId: { in: deviceIds }, userId: { not: null } },
+      _count: { _all: true },
+    });
+    return rows.map((row) => row.userId).filter((id): id is string => !!id);
+  }
+
+  // The person rule: the device's earliest anonymous activity from `since` to `until`, after `after` when given.
+  async firstAnonymousActivity(params: {
+    deviceId: string;
+    since: Date;
+    after: Date | null;
+    until: Date;
+  }) {
+    return this._activity.model.trackerActivity.findFirst({
+      where: {
+        deviceId: params.deviceId,
+        userId: null,
+        startedAt: {
+          gte: params.since,
+          lte: params.until,
+          ...(params.after ? { gt: params.after } : {}),
+        },
+      },
+      orderBy: [{ startedAt: 'asc' }, { seq: 'asc' }],
+      select: { startedAt: true },
+    });
+  }
+
+  // The person rule: the device's earliest activity with a user that starts at or after `from`.
+  async firstSignedActivity(params: { deviceId: string; from: Date }) {
+    const row = await this._activity.model.trackerActivity.findFirst({
+      where: {
+        deviceId: params.deviceId,
+        userId: { not: null },
+        startedAt: { gte: params.from },
+      },
+      orderBy: [{ startedAt: 'asc' }, { seq: 'asc' }],
+      select: { userId: true, startedAt: true },
+    });
+    return row?.userId ? { userId: row.userId, startedAt: row.startedAt } : null;
+  }
+
+  // The counts of the activities this filter keeps: all, errors, recordings saved, the first and the last start.
+  async activityStats(where: Prisma.TrackerActivityWhereInput): Promise<PersonStats> {
+    const [byKind, recordings] = await Promise.all([
+      this._activity.model.trackerActivity.groupBy({
+        by: ['kind'],
+        where,
+        _count: { _all: true },
+        _min: { startedAt: true },
+        _max: { startedAt: true },
+      }),
+      this._activity.model.trackerActivity.count({
+        where: { AND: [where, { name: RECORDING_ACTIVITY }] },
+      }),
+    ]);
+    const firsts = byKind.map((g) => g._min.startedAt).filter((d): d is Date => !!d);
+    const lasts = byKind.map((g) => g._max.startedAt).filter((d): d is Date => !!d);
+    return {
+      activities: byKind.reduce((sum, g) => sum + g._count._all, 0),
+      errors: byKind.find((g) => g.kind === 'error')?._count._all ?? 0,
+      recordings,
+      firstAt: firsts.length ? new Date(Math.min(...firsts.map((d) => d.getTime()))) : null,
+      lastAt: lasts.length ? new Date(Math.max(...lasts.map((d) => d.getTime()))) : null,
+    };
+  }
+
+  // The people list's aggregates: one row per (user, device) pair, the device's anonymous rows as user null, with the
+  // counts of activities, errors and recordings and the first and last start. Three GROUP BY queries over the rows
+  // `where` keeps (every row when absent); no row is loaded.
+  async activityGroups(where?: Prisma.TrackerActivityWhereInput): Promise<ActivityGroup[]> {
+    const base = where ?? {};
+    const [all, errors, recordings] = await Promise.all([
+      this._activity.model.trackerActivity.groupBy({
+        by: ['userId', 'deviceId'],
+        where: base,
+        _count: { _all: true },
+        _min: { startedAt: true },
+        _max: { startedAt: true },
+      }),
+      this._activity.model.trackerActivity.groupBy({
+        by: ['userId', 'deviceId'],
+        where: { AND: [base, { kind: 'error' }] },
+        _count: { _all: true },
+      }),
+      this._activity.model.trackerActivity.groupBy({
+        by: ['userId', 'deviceId'],
+        where: { AND: [base, { name: RECORDING_ACTIVITY }] },
+        _count: { _all: true },
+      }),
+    ]);
+    const key = (g: { userId: string | null; deviceId: string }) => `${g.userId ?? ''}|${g.deviceId}`;
+    const errorsOf = new Map(errors.map((g) => [key(g), g._count._all]));
+    const recordingsOf = new Map(recordings.map((g) => [key(g), g._count._all]));
+    return all.map((g) => ({
+      userId: g.userId,
+      deviceId: g.deviceId,
+      activities: g._count._all,
+      errors: errorsOf.get(key(g)) ?? 0,
+      recordings: recordingsOf.get(key(g)) ?? 0,
+      firstAt: g._min.startedAt as Date,
+      lastAt: g._max.startedAt as Date,
+    }));
+  }
+
+  // The user with this id (deleted ones too: their log is kept), for the log of one person; null when none.
+  userById(id: string) {
+    return this._user.model.user.findUnique({
+      where: { id },
+      select: { id: true, email: true },
+    });
+  }
+
+  // The users with these ids and their emails.
+  usersByIds(ids: string[]) {
+    if (!ids.length) {
+      return Promise.resolve([]);
+    }
+    return this._user.model.user.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, email: true },
+    });
+  }
+
+  // The ids of up to 200 users whose id starts with `q` or whose email holds it (any case): the people search.
+  async matchingUsers(q: string) {
+    const rows = await this._user.model.user.findMany({
+      where: {
+        OR: [
+          { id: { startsWith: q } },
+          { email: { contains: q, mode: 'insensitive' } },
+        ],
+      },
+      select: { id: true },
+      take: 200,
+    });
+    return rows.map((row) => row.id);
+  }
+
+  // The ids of up to 200 devices whose id starts with `q` or whose linked email holds it (any case): the people search.
+  async matchingDevices(q: string) {
+    const rows = await this._device.model.trackerDevice.findMany({
+      where: {
+        OR: [
+          { deviceId: { startsWith: q } },
+          { email: { contains: q, mode: 'insensitive' } },
+        ],
+      },
+      select: { deviceId: true },
+      take: 200,
+    });
+    return rows.map((row) => row.deviceId);
+  }
+
+  // What the people list shows of each of these devices: model, maker, app version and last seen.
+  deviceDetails(deviceIds: string[]) {
+    if (!deviceIds.length) {
+      return Promise.resolve([]);
+    }
+    return this._device.model.trackerDevice.findMany({
+      where: { deviceId: { in: deviceIds } },
+      select: {
+        deviceId: true,
+        model: true,
+        manufacturer: true,
+        appVersion: true,
+        lastSeenAt: true,
+      },
+    });
   }
 
   // How many devices the tracker has stored in all.

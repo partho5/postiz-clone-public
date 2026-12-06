@@ -171,10 +171,16 @@ class FakeRepository {
     );
   dayOfOrganization = async (orgId: string, dayId: string) =>
     this.days.find((day) => day.id === dayId && day.organizationId === orgId) ?? null;
-  markRecorded = async (orgId: string, dayId: string, at: Date) => {
+  markRecorded = async (orgId: string, dayId: string, at: Date, recordedById?: string) => {
     const day = this.days.find((known) => known.id === dayId && known.organizationId === orgId);
     if (day && day.status !== 'RECORDED') {
-      Object.assign(day, { status: 'RECORDED', busy: false, recordedAt: at, version: day.version + 1 });
+      Object.assign(day, {
+        status: 'RECORDED',
+        busy: false,
+        recordedAt: at,
+        recordedById: recordedById ?? null,
+        version: day.version + 1,
+      });
       this.touch(day);
     }
   };
@@ -225,10 +231,10 @@ class FakeRepository {
     this.touch(row);
     return true;
   };
-  markInstantRecorded = async (orgId: string, id: string, at: Date) => {
+  markInstantRecorded = async (orgId: string, id: string, at: Date, recordedById?: string) => {
     const row = this.instants.find((known) => known.id === id && known.organizationId === orgId);
     if (row && ['PLANNED', 'MISSED'].includes(row.status)) {
-      Object.assign(row, { status: 'RECORDED', recordedAt: at });
+      Object.assign(row, { status: 'RECORDED', recordedAt: at, recordedById: recordedById ?? null });
       this.touch(row);
     }
   };
@@ -600,6 +606,20 @@ describe('ContentPlanService instant ideas', () => {
       readyWeek(repository);
       const day = repository.days[0];
       expect((await service.recorded(org, day.id)).status).toBe('RECORDED');
+    });
+
+    it('keeps the user who reported the recording, of a day and of an instant idea, and none without a user', async () => {
+      const { service, repository } = build();
+      readyWeek(repository);
+      const row = repository.addInstant({ date: TODAY });
+      const day = repository.days[0];
+      const other = repository.days[1];
+      await service.recorded(org, row.id, 'user-1');
+      await service.recorded(org, day.id, 'user-2');
+      await service.recorded(org, other.id);
+      expect(row).toMatchObject({ recordedById: 'user-1' });
+      expect(day).toMatchObject({ recordedById: 'user-2' });
+      expect(other).toMatchObject({ recordedById: null });
     });
   });
 

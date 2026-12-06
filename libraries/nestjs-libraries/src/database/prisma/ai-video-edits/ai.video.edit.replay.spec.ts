@@ -7,6 +7,8 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { ReplayOutcome, replayRun } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.replay.harness';
 import { REPLAY_RUNS, loadReplayRun } from '@gitroom/nestjs-libraries/ai-video-edit/v2/replay/ai.edit.replay';
+import * as soundLibraryModule from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.library';
+import { libraryAsOf20261202, manifestsAsOf20261202 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/__fixtures__/sound-library-as-of';
 
 jest.mock('@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.stage.repository', () => ({ AiVideoEditStageRepository: class {} }));
 jest.mock('@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edits.repository', () => ({ AiVideoEditsRepository: class {} }));
@@ -27,9 +29,18 @@ describe.each(['reference', 'newest'] as const)('ai.video-editing flow v2: repla
   const row = (stage: string) => out.rows.find((r) => r.stage === stage)!;
   const prompt = (call: string) => out.prompts.filter((p) => p.call === call).map((p) => p.prompt);
 
+  // both proof runs ran on 2026-12-02: they replay with the library of that day (the owner dropped the cartoon "thank you" effect on 2026-12-05)
+  let librarySpies: jest.SpyInstance[] = [];
   beforeAll(async () => {
+    librarySpies = [
+      jest.spyOn(soundLibraryModule, 'soundLibrary').mockImplementation(libraryAsOf20261202),
+      jest.spyOn(soundLibraryModule, 'soundManifests').mockImplementation(manifestsAsOf20261202),
+    ];
     out = await replayRun(run);
   }, 120_000);
+  afterAll(() => {
+    librarySpies.forEach((spy) => spy.mockRestore());
+  });
 
   it('asks the model exactly seven times, each call once, and never for a picture pick (every picture is in the seeded cache)', () => {
     expect(out.prompts.map((p) => `${p.step}:${p.call}`).sort()).toEqual(

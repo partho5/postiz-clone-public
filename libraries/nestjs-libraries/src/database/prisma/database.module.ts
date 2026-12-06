@@ -141,6 +141,8 @@ import { AiVideoEditFlowService } from '@gitroom/nestjs-libraries/database/prism
 import { AiVideoEditsService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edits.service';
 import { TrackerRepository } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.repository';
 import { TrackerService } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.service';
+import { TrackerTimelineService } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.timeline.service';
+import { TrackerPeopleService } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.people.service';
 
 @Global()
 @Module({
@@ -294,6 +296,8 @@ import { TrackerService } from '@gitroom/nestjs-libraries/database/prisma/activi
     AiVideoEditFlowService,
     TrackerRepository,
     TrackerService,
+    TrackerTimelineService,
+    TrackerPeopleService,
   ],
   get exports() {
     return this.providers;

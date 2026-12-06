@@ -1,6 +1,8 @@
 // AI video editing (ai.video-editing): the body of POST /public/v1/ai-edits/:id/render-report, the phone's receipt of one
-// render attempt. Codes, ids and numbers only: every string is limited in charset and length, so no text, path or message
-// of the user can arrive, and every list is capped.
+// render attempt. The fixed fields are codes, ids and numbers, every string limited in charset and length. For diagnosis
+// (TSD-07, owner 2026-12-05) it may also carry `applied`, what the phone really drew per ratio and in the sound mix (an
+// object, checked only as one: the phone cleans every string in it first), and `failures`, its failed media steps with
+// the command (file names only), the log tail and the exception. Every list is capped.
 import {
   ArrayMaxSize,
   IsArray,
@@ -9,6 +11,7 @@ import {
   IsIn,
   IsInt,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   Matches,
@@ -22,9 +25,10 @@ import { Type } from 'class-transformer';
 // The ratios the phone renders, 9:16 first.
 export const RENDER_RATIOS = ['9:16', '4:5', '1:1'];
 
-// The warnings the phone's painters report (`property_not_drawn`: a look property the painter could not draw, so the overlay
+// The warnings the phone's painters reported when this list was written (`property_not_drawn`: a look property the painter could not draw, so the overlay
 // fell back to the plain look; `text_wrapped`: the text was broken into two lines; `layer_clipped`: a shadow, glow or tilt
-// reached the safe-rectangle edge). Each carries the plan item id only.
+// reached the safe-rectangle edge). Each carries the plan item id only. Since TSD-07 any code shaped as a code is accepted
+// (the phone's applied record adds `face_not_in_frame`, `no_geometry`, `not_drawn`...): this list only names the known ones.
 export const RENDER_WARNING_CODES = [
   'overlay_skipped_no_room',
   'text_shrunk',
@@ -35,8 +39,14 @@ export const RENDER_WARNING_CODES = [
   'layer_clipped',
 ];
 
-// Most warnings and outputs one receipt may carry.
-export const RENDER_MAX_WARNINGS = 50;
+// Most warnings one receipt may carry (the phone's RenderNotes.MAX_NOTES).
+export const RENDER_MAX_WARNINGS = 1000;
+
+// Most failed media steps one receipt may carry, and the longest each of their texts may be (the phone's FailureRecord caps).
+export const RENDER_MAX_FAILURES = 200;
+export const RENDER_FAILURE_MAX_COMMAND = 4000;
+export const RENDER_FAILURE_MAX_LOG_TAIL = 16000;
+export const RENDER_FAILURE_MAX_MESSAGE = 2000;
 
 // Most post-render checks one receipt may carry (the phone's check-sound, audio lag and check-cuts results).
 export const RENDER_MAX_CHECKS = 60;
@@ -78,7 +88,8 @@ export class AiEditRenderOutputDto {
 
 // One thing the painters did not draw as planned: the code and the plan item it concerns.
 export class AiEditRenderWarningDto {
-  @IsIn(RENDER_WARNING_CODES)
+  @IsString()
+  @Matches(CODE)
   code: string;
 
   @IsOptional()
@@ -107,6 +118,56 @@ export class AiEditPostRenderCheckDto {
   @IsOptional()
   @IsNumber({ allowNaN: false, allowInfinity: false })
   value?: number;
+}
+
+// One failed media step of the phone (an ffmpeg run, a MediaCodec decode or encode): the step and our code, and, when known,
+// the return code, the command with every path cut to its file name, the end of the tool's log, the exception class and
+// its message (with its first cause), the ratio it rendered and when it failed.
+export class AiEditRenderFailureDto {
+  @IsString()
+  @Matches(CODE)
+  step: string;
+
+  @IsString()
+  @Matches(CODE)
+  code: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(-2147483648)
+  @Max(2147483647)
+  rc?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(RENDER_FAILURE_MAX_COMMAND)
+  command?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(RENDER_FAILURE_MAX_LOG_TAIL)
+  log_tail?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(RENDER_FAILURE_MAX_MESSAGE)
+  exception?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(RENDER_FAILURE_MAX_MESSAGE)
+  message?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(CODE)
+  ratio?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(Number.MAX_SAFE_INTEGER)
+  at_ms?: number;
 }
 
 // The phone's post-render checks as one summary. Stored with the receipt only: a failed check never fails, refunds or
@@ -171,4 +232,18 @@ export class AiVideoEditRenderReportDto {
   @ValidateNested()
   @Type(() => AiEditPostRenderChecksDto)
   post_render_checks?: AiEditPostRenderChecksDto;
+
+  // what the phone applied (app card TAD-02): `{ ratios: { "9:16": {...} }, sound: {...} }`; kept whole, checked only as an
+  // object (its size is bounded by the route's 8 MB body limit). An older app does not send it.
+  @IsOptional()
+  @IsObject()
+  applied?: Record<string, unknown>;
+
+  // the failed media steps (app card TAD-03); an older app does not send it
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(RENDER_MAX_FAILURES)
+  @Type(() => AiEditRenderFailureDto)
+  @ValidateNested({ each: true })
+  failures?: AiEditRenderFailureDto[];
 }

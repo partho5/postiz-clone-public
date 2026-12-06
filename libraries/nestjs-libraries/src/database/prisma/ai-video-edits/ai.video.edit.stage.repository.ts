@@ -8,6 +8,10 @@ import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/pris
 const isTaken = (err: unknown) =>
   err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 
+// The row of one render receipt of the phone (TSD-07): the whole receipt as `request`, the attempt id as `taskId`, written
+// for every edit (both flows) and in every trace mode. Diagnosis only: the poll and the workflow never read it.
+export const RENDER_REPORT_STAGE = 'render_report';
+
 // A hand-over as the service stores it: `answer` is absent while the server is still making it.
 export interface NewAiVideoEditStage {
   editId: string;
@@ -35,6 +39,11 @@ export class AiVideoEditStageRepository {
       where: { editId },
       orderBy: { createdAt: 'asc' },
     });
+  }
+
+  // How many rows of one stage an edit has (without reading them).
+  count(editId: string, stage: string) {
+    return this._stage.model.aiVideoEditStage.count({ where: { editId, stage } });
   }
 
   // Stores a new hand-over; null when the edit already has one for that stage and task id (P2002), i.e. a repeat that raced.

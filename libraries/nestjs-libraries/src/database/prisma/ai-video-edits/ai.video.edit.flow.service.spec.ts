@@ -1,12 +1,15 @@
 // TS2-02 (ai.video-editing, flow v2): the steps of the v2 workflow. In-memory stage rows, a fake edit repository, a fake service of
 // today's steps and a recording trace; needs no database, no Nest and no Temporal.
-import { AiVideoEditFlowService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.flow.service';
+import { AiVideoEditFlowService, withoutWords } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.flow.service';
+import { traceRow } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service';
 import { PexelsError } from '@gitroom/nestjs-libraries/ai-video-edit/assets/pexels.client';
 import { CLEF_BANK } from '@gitroom/nestjs-libraries/ai-video-edit/v2/data/clef.bank';
 import { parseCuts, storedPlanInputs, trimmedInputs } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/ai.edit.plan.inputs';
 import { REPLAY_RUNS, loadReplayRun } from '@gitroom/nestjs-libraries/ai-video-edit/v2/replay/ai.edit.replay';
 import { answerJson } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/answer';
 import { parseOverlays } from '@gitroom/nestjs-libraries/ai-video-edit/v2/text/ai.edit.text';
+import * as soundLibraryModule from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.library';
+import { libraryAsOf20261202, manifestsAsOf20261202 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/__fixtures__/sound-library-as-of';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -25,7 +28,12 @@ jest.mock('@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edi
 jest.mock('@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.pictures.service', () => ({
   AiVideoEditPicturesService: class {},
 }));
+// the trace service is a stub; its pure `traceRow` is the real one (TSD-06: what a trace row keeps of a payload in `full` and in `meta` mode)
+jest.mock('@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.repository', () => ({
+  AiVideoEditTraceRepository: class {},
+}));
 jest.mock('@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service', () => ({
+  ...jest.requireActual('@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service'),
   TraceService: class {},
 }));
 jest.mock('@gitroom/nestjs-libraries/upload/r2.uploader', () => ({
@@ -140,6 +148,14 @@ const build = (
 };
 
 const traced = (h: ReturnType<typeof build>) => h.trace.record.mock.calls.map((c: any[]) => c[1]);
+// TSD-06: what a trace row keeps of a recorded payload, in `full` mode (the whole redacted JSON) and in `meta` mode (counts only), under the 8 MiB
+// cap, read back as the jsonb column gives it (plain JSON)
+const ROW_CAP = 8388608;
+const fullOf = (payload: unknown): any => JSON.parse(JSON.stringify(traceRow(payload, 'full', ROW_CAP).payload));
+const metaOf = (payload: unknown): any => JSON.parse(JSON.stringify(traceRow(payload, 'meta', ROW_CAP).payload));
+// the recorded decision row of a step
+const decisionOf = (h: ReturnType<typeof build>, step: string, decision: string): any =>
+  traced(h).find((t: any) => t.step === step && t.payload?.decision === decision);
 
 describe('ai.video-editing flow v2: workflow steps', () => {
   describe('transcribe', () => {
@@ -184,7 +200,7 @@ describe('ai.video-editing flow v2: workflow steps', () => {
   });
 
   describe('askPhone', () => {
-    it('writes a phone_task row without an answer, replaces the same task id, and traces the decision without the items', async () => {
+    it('writes a phone_task row without an answer, replaces the same task id, and traces the decision with the items (TSD-06: in meta only their count)', async () => {
       const h = build();
 
       await h.service.askPhone(EDIT, 'task-1', 'cut_broll', [{ chunk: 'c1' }]);
@@ -194,7 +210,10 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       expect(h.rows[0]).toMatchObject({ stage: 'phone_task', taskId: 'task-1', request: { kind: 'cut_broll', items: [{ chunk: 'c1' }, { chunk: 'c2' }] } });
       expect(h.rows[0].answer).toBeUndefined();
       expect(traced(h)[0]).toMatchObject({ step: 'phone', kind: 'decision', payload: { decision: 'phone_task', task_kind: 'cut_broll', task_id: 'task-1', item_count: 1 } });
-      expect(JSON.stringify(traced(h))).not.toContain('c1');
+      // TSD-06: the items sent ride next to their count in full mode; meta keeps their count only
+      expect(fullOf(traced(h)[1].payload).items).toEqual([{ chunk: 'c1' }, { chunk: 'c2' }]);
+      expect(metaOf(traced(h)[1].payload)).toMatchObject({ item_count: 2, items: { count: 2 } });
+      expect(JSON.stringify(traced(h).map((t: any) => metaOf(t.payload)))).not.toContain('c1');
     });
 
     it('refuses a kind that no stage answers, without retrying', async () => {
@@ -213,6 +232,19 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       await expect(h.service.gateResult(EDIT, '')).resolves.toEqual({ go: true });
 
       expect(traced(h)[0]).toMatchObject({ step: 'gates', payload: { decision: 'render', ok: true, fails: [] } });
+    });
+
+    it('keeps the phone\'s whole report in the trace (TSD-06): whole in full mode, counts and sizes in meta', async () => {
+      const h = build();
+      const report = { gate: 'check_cuts', ok: false, fails: ['cut_1', 'cut_2'], ratio: 0.5, extra: { note: 'a longer text the phone sent' } };
+      h.rows.push({ editId: EDIT, stage: 'gate-results', taskId: 't-1', request: report, answer: { go: 'stop' } });
+
+      await h.service.gateResult(EDIT, 't-1');
+
+      expect(fullOf(traced(h)[0].payload).request).toEqual(report);
+      const meta = metaOf(traced(h)[0].payload);
+      expect(meta.request).toMatchObject({ ok: false, fails: { count: 2 }, ratio: 0.5, extra: { note_chars: report.extra.note.length } });
+      expect(JSON.stringify(meta)).not.toContain('a longer text');
     });
 
     it('says stop when the route answered stop, or when there is no row', async () => {
@@ -299,6 +331,21 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       expect(profile.source_ms).toBe(15000);
       expect(profile.families_on).toContain('mood:calm');
       expect(traced(h).map((t) => `${t.step}:${t.kind}`)).toEqual(['clef_profile:input', 'clef_profile:output', 'clef_profile:decision', 'clef_profile:metric']);
+    });
+
+    it('writes the candidates of the peaks on the clef_profile decision row (TSD-05): numbers only, the profile row carries none', async () => {
+      const h = build();
+      withWindows(h);
+
+      await h.service.clefProfile(EDIT, 'task-1');
+
+      const decision = traced(h).find((t: any) => t.step === 'clef_profile' && t.kind === 'decision' && t.payload?.decision === 'clef_profile');
+      const rows = decision.payload.rows;
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.every((r: any) => r.point === 'clef_peak')).toBe(true);
+      expect(rows.find((r: any) => r.subject.qid === 'gesture').candidates).toHaveLength(2);
+      expect(JSON.stringify(rows)).not.toContain('Hello');
+      expect(JSON.stringify(profileRow(h)!.answer)).not.toContain('"point":');
     });
 
     it('does nothing a second time: a retried activity finds the kept profile', async () => {
@@ -417,7 +464,25 @@ describe('ai.video-editing flow v2: workflow steps', () => {
           payload: expect.objectContaining({ decision: 'plan_inputs', cuts: 1, words_in: 2, words_out: 1, clef: false, phone_trimmed_ignored: true }),
         })
       );
-      expect(JSON.stringify(traced(h))).not.toContain('world');
+      // TSD-06: the trimmed words and event log ride in full mode only; meta keeps counts (never a word)
+      expect(JSON.stringify(traced(h).map((t: any) => metaOf(t.payload)))).not.toContain('world');
+    });
+
+    it('traces the trimmed words and event log as the plan_inputs row keeps them (TSD-06): whole in full mode, counts in meta', async () => {
+      const h = build({ request });
+      plan(h);
+
+      await h.service.planPrepare(EDIT, '');
+
+      const payload = decisionOf(h, 'plan_request', 'plan_inputs').payload;
+      const stored = JSON.parse(JSON.stringify(inputsRow(h)!.answer));
+      const full = fullOf(payload);
+      expect(full.words).toEqual(stored.sub.words);
+      expect(full.words).toEqual([{ text: 'world.', startMs: 110, endMs: 560, type: 'word' }]);
+      expect(full.eventlog).toEqual(stored.eventlog);
+      const meta = metaOf(payload);
+      expect(meta).toMatchObject({ words_out: 1, words: { count: 1 }, eventlog: { activity_map: { count: 1 }, chapters: { count: 1 }, facecam_track: { count: 2 } } });
+      expect(JSON.stringify(meta)).not.toContain('world');
     });
 
     it('fails without a retry when the request is missing or its cuts are not a cuts.json', async () => {
@@ -501,7 +566,20 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       await h.service.planText(EDIT);
 
       expect(h.model.ask).toHaveBeenCalledTimes(1);
-      expect(JSON.stringify(traced(h))).not.toContain(textFixture('newest').overlays[0].overlay_text);
+      // TSD-06: the overlays ride in full mode only; meta keeps their count (never a word)
+      expect(JSON.stringify(traced(h).map((t: any) => metaOf(t.payload)))).not.toContain(textFixture('newest').overlays[0].overlay_text);
+    });
+
+    it('traces the overlays kept next to their count (TSD-06): whole in full mode, a count in meta', async () => {
+      const h = build({ answer: loadReplayRun('newest').replayAnswer('text') });
+      withInputs(h, 'newest');
+
+      await h.service.planText(EDIT);
+
+      const overlays = textFixture('newest').overlays;
+      const payload = decisionOf(h, 'text', 'text_overlays').payload;
+      expect(fullOf(payload)).toMatchObject({ overlays: overlays.length, overlays_list: JSON.parse(JSON.stringify(overlays)) });
+      expect(metaOf(payload)).toMatchObject({ overlays: overlays.length, overlays_list: { count: overlays.length } });
     });
 
     it('fails without a retry when the plan inputs are missing', async () => {
@@ -619,6 +697,54 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       expect(h.model.ask).toHaveBeenCalledTimes(2);
       expect(JSON.stringify(traced(h))).not.toContain(f.plain[0].script_reference);
       expect(JSON.stringify(traced(h))).not.toContain(f.plain[0].reason);
+    });
+
+    it('traces the effects kept, the Clef merge and the plain answer next to their counts (TSD-06), without their spoken text; meta keeps counts', async () => {
+      const f = effectsFixture('reference');
+      const h = build({ answerFor: answersOf('reference') });
+      withInputs(h, 'reference');
+
+      await h.service.planEffects(EDIT);
+
+      const payload = decisionOf(h, 'effects', 'effects').payload;
+      const full = fullOf(payload);
+      expect(full.effects_list).toEqual(JSON.parse(JSON.stringify(withoutWords(f.merged))));
+      expect(full.plain_list).toEqual(JSON.parse(JSON.stringify(withoutWords(f.plain))));
+      expect(full.clef_merge).toEqual(f.merge_info);
+      // every field but the spoken text stays: the id, the times, the visual
+      expect(full.effects_list.map((e: any) => [e.effect_id, e.start, e.end])).toEqual(f.merged.map((e: any) => [e.effect_id, e.start, e.end]));
+      for (const e of [...full.effects_list, ...full.plain_list]) {
+        expect(e.script_reference).toBeUndefined();
+        expect(e.anchor).toBeUndefined();
+        expect(e.reason).toBeUndefined();
+      }
+      expect(full).toMatchObject({ effects: f.merged.length, plain: f.plain.length, added: f.merge_info.added.length, skipped: f.merge_info.skipped.length });
+      const meta = metaOf(payload);
+      expect(meta).toMatchObject({
+        effects: f.merged.length,
+        effects_list: { count: f.merged.length },
+        plain_list: { count: f.plain.length },
+        clef_merge: { added: { count: f.merge_info.added.length }, skipped: { count: f.merge_info.skipped.length } },
+      });
+      // the stage row the variation reads is as before
+      expect(effectsRow(h)!.answer).toEqual({ effects: f.merged, clef_merge: f.merge_info, problems: f.check_merged });
+    });
+
+    it('traces the candidates of the merge and the check (TSD-04): one row per Clef item and per problem; the stage row carries none', async () => {
+      const f = effectsFixture('reference');
+      const h = build({ answerFor: answersOf('reference') });
+      withInputs(h, 'reference');
+
+      await h.service.planEffects(EDIT);
+
+      const candidates = traced(h).filter((t: any) => t.step === 'effects' && t.kind === 'decision' && t.payload?.decision === 'candidates');
+      expect(candidates).toHaveLength(1);
+      const rows = candidates[0].payload.rows;
+      expect(rows.filter((r: any) => r.point === 'effect_merge' && r.picked !== null)).toHaveLength(f.merge_info.added.length);
+      expect(rows.filter((r: any) => r.point === 'effect_check').map((r: any) => r.note)).toEqual(f.check_merged);
+      // the stage row the variation reads is as before
+      expect(effectsRow(h)!.answer).toEqual({ effects: f.merged, clef_merge: f.merge_info, problems: f.check_merged });
+      expect(JSON.stringify(effectsRow(h)!.answer)).not.toContain('"point":');
     });
 
     it('fails without a retry when the plan inputs are missing or the level is not known', async () => {
@@ -796,6 +922,47 @@ describe('ai.video-editing flow v2: workflow steps', () => {
         expect(Object.keys(brollRow(h)!.answer.clips)).toEqual([first.chunk]);
       });
 
+      it('traces the candidates of each round trip (TSD-05): every Pexels result, the settle and the skipped choices; the state row carries none', async () => {
+        const h = await prepared();
+        await h.service.planBroll(EDIT);
+        answered(h, 'task-1', [{ chunk: first.chunk, asset_id: 'broll_1', ok: false, why: 'download_failed' }]);
+        await h.service.planBroll(EDIT, 'task-1');
+
+        const candidates = traced(h).filter((t: any) => t.step === 'broll' && t.kind === 'decision' && t.payload?.decision === 'candidates');
+        expect(candidates).toHaveLength(2);
+        expect(candidates[0].payload.rows).toEqual([
+          expect.objectContaining({ point: 'broll_pick', subject: expect.objectContaining({ chunk: first.chunk, query: first.show }), picked: String(f.clips[first.chunk].pexels.id) }),
+        ]);
+        expect(candidates[1].payload.rows.map((r: any) => r.point)).toEqual(['broll_settle', 'broll_skipped', 'broll_pick']);
+        expect(candidates[1].payload.rows[0].candidates[0]).toMatchObject({ ok: false, reason: 'phone:download_failed' });
+        expect(JSON.stringify(brollRow(h)!.answer)).not.toContain('"point":');
+      });
+
+      it('traces the whole cut_broll item sent on the broll_pick row and the phone\'s clips on the settle row (TSD-06); meta keeps no link', async () => {
+        const h = await prepared();
+        const ask = await h.service.planBroll(EDIT);
+        const sent = ask.ask!.items[0] as any;
+        const clip = cutOf(first.chunk, f.clips[first.chunk].cut_ms);
+        answered(h, 'task-1', [clip]);
+        await h.service.planBroll(EDIT, 'task-1');
+
+        const pick = decisionOf(h, 'broll', 'broll_pick').payload;
+        expect(fullOf(pick)).toMatchObject({ chunk: sent.chunk, pexels_id: sent.pexels_id, n: 1, item: JSON.parse(JSON.stringify(sent)) });
+        const meta = metaOf(pick);
+        expect(meta.item).toMatchObject({ asset_id: 'broll_1', pexels_id: sent.pexels_id, n: 1, link_chars: sent.link.length });
+        expect(JSON.stringify(meta)).not.toContain('videos.pexels.com');
+        expect(fullOf(decisionOf(h, 'broll', 'broll_cut').payload).phone_clips).toEqual([clip]);
+        expect(metaOf(decisionOf(h, 'broll', 'broll_cut').payload).phone_clips).toEqual({ count: 1 });
+      });
+
+      it('traces no candidates row when a repeat of the step only asks for the same clip again', async () => {
+        const h = await prepared();
+        await h.service.planBroll(EDIT);
+        await h.service.planBroll(EDIT);
+
+        expect(traced(h).filter((t: any) => t.step === 'broll' && t.payload?.decision === 'candidates')).toHaveLength(1);
+      });
+
       it('settles a task once: a repeat of the step after the answer changes nothing', async () => {
         const h = await prepared();
         await h.service.planBroll(EDIT);
@@ -911,6 +1078,38 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       await expect(down.service.planVariation(EDIT)).rejects.toBe(boom);
       expect(down.model.ask.mock.calls[0][1].prompt).toBe(down.model.ask.mock.calls[1][1].prompt);
       expect(variationRow(down)).toBeUndefined();
+    });
+
+    it.each(['reference', 'newest'] as const)('traces the candidates of the variation for the %s proof run (TSD-04); the stage row carries none', async (run) => {
+      const f = variationFixture(run);
+      const h = build({ answer: loadReplayRun(run).replayAnswer('variation'), request: { capabilities: f.capabilities } });
+      withDecisions(h, run);
+
+      await h.service.planVariation(EDIT);
+
+      const candidates = traced(h).filter((t: any) => t.step === 'variation' && t.kind === 'decision' && t.payload?.decision === 'candidates');
+      expect(candidates).toHaveLength(1);
+      const rows = candidates[0].payload.rows;
+      expect(rows.filter((r: any) => r.point === 'variation_choice').map((r: any) => r.subject.id)).toEqual(f.items.map((i: any) => i.id));
+      expect(floats(variationRow(h)!.answer)).toEqual(
+        floats({ palette: f.palette, color_names: f.color_names, items: f.items, timing_notes: f.timing_notes, variation_notes: f.variation_notes })
+      );
+      expect(JSON.stringify(variationRow(h)!.answer)).not.toContain('"point":');
+    });
+
+    it('traces the items with their variation and the options each was offered next to the counts (TSD-06); meta keeps counts', async () => {
+      const f = variationFixture('newest');
+      const h = build({ answer: loadReplayRun('newest').replayAnswer('variation'), request: { capabilities: f.capabilities } });
+      withDecisions(h, 'newest');
+
+      await h.service.planVariation(EDIT);
+
+      const payload = decisionOf(h, 'variation', 'variation').payload;
+      const full = fullOf(payload);
+      expect(floats(full.items_list)).toEqual(floats(f.items));
+      expect(floats(full.items_list)).toEqual(floats(variationRow(h)!.answer.items));
+      expect(Object.keys(full.options).sort()).toEqual(f.items.map((i: any) => i.id).sort());
+      expect(metaOf(payload)).toMatchObject({ items: f.items.length, items_list: { count: f.items.length } });
     });
 
     it('does nothing a second time', async () => {
@@ -1034,6 +1233,48 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       );
     });
 
+    it.each(['reference', 'newest'] as const)('traces the candidates of the %s proof run\'s build (TSD-04); the plan_build row carries none', async (run) => {
+      const h = build();
+      const f = withRows(h, run);
+
+      await h.service.planBuild(EDIT);
+
+      const candidates = traced(h).filter((t: any) => t.step === 'build' && t.kind === 'decision' && t.payload?.decision === 'candidates');
+      expect(candidates).toHaveLength(1);
+      const points = new Set(candidates[0].payload.rows.map((r: any) => r.point));
+      for (const point of ['build_options', 'text_place', 'text_zone', 'priority_pass']) {
+        expect(points.has(point)).toBe(true);
+      }
+      const answer = JSON.parse(JSON.stringify(buildRow(h)!.answer));
+      expect(answer.plan).toEqual({ ...f.saved.plan, session_id: 'session-1' });
+      expect(answer.placement).toEqual(f.saved.placement);
+      expect(JSON.stringify(answer)).not.toContain('"point":');
+    });
+
+    it('traces what the plan_build row keeps next to the counts (TSD-06): the plan, the placement and its order, the pictures; meta keeps counts', async () => {
+      const h = build();
+      const f = withRows(h, 'reference');
+
+      await h.service.planBuild(EDIT);
+
+      const payload = decisionOf(h, 'build', 'plan').payload;
+      const full = fullOf(payload);
+      const kept = JSON.parse(JSON.stringify(buildRow(h)!.answer));
+      expect(full.plan).toEqual({ ...f.saved.plan, session_id: 'session-1' });
+      expect(full.placement).toEqual(f.saved.placement);
+      expect(full.placement_order).toEqual(kept.placement_order);
+      expect(full.pictures).toEqual(kept.pictures);
+      expect(full.smooth_zoom).toEqual(kept.smooth_zoom);
+      expect(full.items).toBe(f.saved.plan.items.length);
+      const meta = metaOf(payload);
+      expect(meta).toMatchObject({
+        items: f.saved.plan.items.length,
+        plan: { items: { count: f.saved.plan.items.length }, assets: { count: f.saved.plan.assets.length } },
+        placement_order: { count: kept.placement_order.length },
+        pictures: { count: kept.pictures.length },
+      });
+    });
+
     it('builds a plan with no picture and no clip when the job has no pictures row and no B-roll row', async () => {
       const h = build();
       withRows(h, 'reference', { pictures: false, broll: false });
@@ -1104,6 +1345,9 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       expect(gates).toMatchObject({ ok: true, payload: expect.objectContaining({ decision: 'gates_passed', fails: [] }) });
       expect((gates as any).payload.word_sync[0]).toMatch(/^id /);
       expect((gates as any).payload.layout.slice(-1)[0]).toMatch(/^--- layout: .*; OK$/);
+      // TSD-06: every line of both gates and each gate's verdict; meta keeps the counts of the lines
+      expect(fullOf((gates as any).payload)).toMatchObject({ word_sync_ok: true, layout_ok: true, word_sync: (gates as any).payload.word_sync, layout: (gates as any).payload.layout });
+      expect(metaOf((gates as any).payload)).toMatchObject({ word_sync_ok: true, layout_ok: true, word_sync: { count: (gates as any).payload.word_sync.length } });
       expect(h.rows.find((r) => r.stage === 'plan')).toMatchObject({ editId: EDIT, taskId: '', answer: f.saved.plan });
     });
 
@@ -1146,11 +1390,18 @@ describe('ai.video-editing flow v2: workflow steps', () => {
     const fixtureAt = (path: string) => JSON.parse(readFileSync(join(__dirname, `../../../ai-video-edit/v2/${path}`), 'utf8'));
     const BASE = 'https://cdn.test/';
     let savedBase: string | undefined;
+    // the proof runs ran on 2026-12-02: the service reads the library of that day (the owner dropped the cartoon "thank you" effect on 2026-12-05)
+    let librarySpies: jest.SpyInstance[] = [];
     beforeEach(() => {
       savedBase = process.env.AI_EDIT_SOUNDS_BASE_URL;
       process.env.AI_EDIT_SOUNDS_BASE_URL = BASE;
+      librarySpies = [
+        jest.spyOn(soundLibraryModule, 'soundLibrary').mockImplementation(libraryAsOf20261202),
+        jest.spyOn(soundLibraryModule, 'soundManifests').mockImplementation(manifestsAsOf20261202),
+      ];
     });
     afterEach(() => {
+      librarySpies.forEach((spy) => spy.mockRestore());
       if (savedBase === undefined) {
         delete process.env.AI_EDIT_SOUNDS_BASE_URL;
       } else {
@@ -1250,6 +1501,46 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       const report = traced(h).find((t: any) => t.step === 'sound' && t.kind === 'output');
       expect(report).toMatchObject({ payload: expect.objectContaining({ decision: 'sound_answered', summary: f.saved.summary, seed: f.seed }) });
       expect((report as any).payload.notes).toEqual(f.saved.notes);
+    });
+
+    it('traces the candidates of every sound choice (TSD-03): the pools, the moments, the effects and the music in soundCalls, the opening in soundAnswer', async () => {
+      const h = build({ id: REPLAY_RUNS.newest, answerFor: answers('newest') });
+      const f = withRows(h, 'newest');
+      await h.service.soundCalls(h.edit.id, '');
+      const picks = JSON.parse(JSON.stringify(row(h, 'sound_picks')!.answer));
+      h.rows.push({ editId: h.edit.id, stage: 'music-openings', taskId: 'task-9', request: { task_id: 'task-9', openings: f.openings } });
+
+      await h.service.soundAnswer(h.edit.id, 'task-9');
+
+      const candidates = traced(h).filter((t: any) => t.step === 'sound' && t.kind === 'decision' && t.payload?.decision === 'candidates');
+      expect(candidates).toHaveLength(2);
+      const points = (t: any) => [...new Set(t.payload.rows.map((r: any) => r.point))];
+      expect(points(candidates[0])).toEqual(['sound_library', 'sound_moment', 'sound_effect', 'music_shortlist']);
+      expect(points(candidates[1])).toEqual(['music_opening']);
+      const effects = candidates[0].payload.rows.filter((r: any) => r.point === 'sound_effect' && r.picked !== null).map((r: any) => r.picked);
+      expect(effects).toEqual(picks.effects.map((e: any) => e.file_id));
+      expect(candidates[1].payload.rows[0].picked).toBe(row(h, 'sound')!.answer.music.file_id);
+      // the stage row the phone reads carries no candidates
+      expect(JSON.stringify(row(h, 'sound_picks')!.answer)).not.toContain('"point":');
+      expect(JSON.stringify(row(h, 'sound')!.answer)).not.toContain('"point":');
+    });
+
+    it('traces the whole picks on the sound_picks and sound_answered rows (TSD-06); meta keeps counts', async () => {
+      const h = build({ id: REPLAY_RUNS.newest, answerFor: answers('newest') });
+      const f = withRows(h, 'newest');
+      await h.service.soundCalls(h.edit.id, '');
+      h.rows.push({ editId: h.edit.id, stage: 'music-openings', taskId: 'task-9', request: { task_id: 'task-9', openings: f.openings } });
+      await h.service.soundAnswer(h.edit.id, 'task-9');
+
+      const kept = JSON.parse(JSON.stringify(row(h, 'sound_picks')!.answer));
+      const picked = decisionOf(h, 'sound', 'sound_picks').payload;
+      expect(fullOf(picked).picks).toEqual(kept);
+      expect(fullOf(picked).effects).toBe(kept.effects.length);
+      const answered = traced(h).find((t: any) => t.step === 'sound' && t.kind === 'output').payload;
+      expect(fullOf(answered).picks).toEqual(kept);
+      for (const p of [picked, answered]) {
+        expect(metaOf(p).picks).toMatchObject({ seed: kept.seed, effects: { count: kept.effects.length }, dropped: { count: kept.dropped.length }, ask: { items: { count: kept.ask.items.length } } });
+      }
     });
 
     it('does nothing a second time: the same task, the same row, no new model call', async () => {

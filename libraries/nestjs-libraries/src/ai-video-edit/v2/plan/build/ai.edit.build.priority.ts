@@ -7,6 +7,7 @@ import { AssetFor, BuildInput, PictureRow, PlanBuild, PlanDoc } from './ai.edit.
 import { BROLL_DROP_WHY } from './ai.edit.build.broll';
 import { BuildCuts, PlanMeta } from './ai.edit.build.finish';
 import { Decision, Placement, Shrink, SmoothRow } from './ai.edit.build.types';
+import { CandidatesLog } from '../../trace/ai.edit.candidates';
 
 // sim: build-plan.py:SHRINK_ROUNDS: at most this many extra builds to give a picture back its place.
 export const SHRINK_ROUNDS = 12;
@@ -46,9 +47,10 @@ export interface BuiltPlan extends BuiltPass {
 }
 
 // sim: build-plan.py:build_pass / main: one whole build of the same decisions, in the sim's order. `smooth` false builds the picture priority's reference: the
-// smooth zoom off and no B-roll (the sim's scratch folder holds no broll.json).
-export const buildPass = (sources: PlanSources, smooth: boolean, shrink: Shrink, withBroll: boolean): BuiltPass => {
-  const b = new PlanBuild({ ...sources.input, options: { ...sources.input.options, smoothZoom: smooth, shrink } });
+// smooth zoom off and no B-roll (the sim's scratch folder holds no broll.json). `candidates` (diagnosis trace, TSD-04): the rows of this pass's choice
+// points; it changes nothing.
+export const buildPass = (sources: PlanSources, smooth: boolean, shrink: Shrink, withBroll: boolean, candidates?: CandidatesLog): BuiltPass => {
+  const b = new PlanBuild({ ...sources.input, options: { ...sources.input.options, smoothZoom: smooth, shrink } }, candidates);
   b.start();
   b.settlePictures(sources.assetFor);
   b.effects();
@@ -67,9 +69,12 @@ const placed = (rows: readonly PictureRow[]) => rows.filter((r) => r.status !== 
 // take the band's room): build once with the smooth zoom off (the reference), then with it on; a picture the reference places and the smooth build leaves out
 // gets its zoom shortened to the zoom's minimum, then dropped (the nearest stretched zoom first, one step per build), until no picture is newly left out. The
 // picture never yields. A picture a B-roll clip took is not "lost". Every step is in the log. `pass` is the build of one pass (a spec scripts it).
-export const buildWithPicturePriority = (sources: PlanSources, pass: typeof buildPass = buildPass): BuiltPlan => {
+// With `candidates` (diagnosis trace, TSD-04): the rows of the pass whose plan is kept (each pass collects its own; the others are thrown away), and,
+// with the smooth zoom on, one `priority_pass` row per smooth build: the pictures it lost (`lost_to_zoom`) and the zoom chosen to shorten or drop (the
+// nearest; the others `farther`), or why the passes stop. The log changes nothing.
+export const buildWithPicturePriority = (sources: PlanSources, pass: typeof buildPass = buildPass, candidates?: CandidatesLog): BuiltPlan => {
   if (!sources.input.options.smoothZoom) {
-    return { ...pass(sources, false, {}, true), smooth_zoom: null };
+    return { ...pass(sources, false, {}, true, candidates), smooth_zoom: null };
   }
   const decisions = new Map(sources.input.decisions.items.map((d) => [d.id, d]));
   const reference = pass(sources, false, {}, false);
@@ -79,11 +84,25 @@ export const buildWithPicturePriority = (sources: PlanSources, pass: typeof buil
   let last!: BuiltPass;
   let lost: string[] = [];
   let finished = false;
+  // the rows of the last pass (the one whose plan is kept), and the `priority_pass` rows (diagnosis only)
+  let passRows: CandidatesLog | undefined;
+  const priority = candidates ? new CandidatesLog() : undefined;
   for (let round = 0; round <= SHRINK_ROUNDS; round += 1) {
-    last = pass(sources, true, shrink, true);
+    passRows = candidates ? new CandidatesLog() : undefined;
+    last = pass(sources, true, shrink, true, passRows);
     const kept = new Set(last.pictures.filter((r) => r.status !== 'left out' || r.why === BROLL_DROP_WHY).map((r) => r.id)); // C5: a clip took it, not a zoom
     lost = [...wanted].filter((id) => !kept.has(id)).sort();
+    const shrinkNow: Shrink = priority ? JSON.parse(JSON.stringify(shrink)) : {};
+    const passRow = (picked: string | null, zooms: Array<{ id: string; ok: boolean; reason?: string; score?: number; detail?: { [key: string]: unknown } }>, note: string) =>
+      priority?.add(() => ({
+        point: 'priority_pass',
+        subject: { round, wanted: [...wanted].sort(), shrink: shrinkNow },
+        picked,
+        candidates: [...lost.map((id) => ({ id, ok: false, reason: 'lost_to_zoom' })), ...zooms],
+        note,
+      }));
     if (!lost.length) {
+      passRow(null, [], 'every picture the reference places is placed: this pass is kept');
       finished = true;
       break;
     }
@@ -102,18 +121,32 @@ export const buildWithPicturePriority = (sources: PlanSources, pass: typeof buil
     );
     if (!near.length) {
       notes.push(`smooth zoom: picture ${lost[0]} (${pic.visual ?? ''}) is left out and no stretched zoom is near it; the smooth zoom is not the cause`);
+      passRow(null, [], `no stretched zoom near picture ${lost[0]}: the smooth zoom is not the cause, this pass is kept`);
       finished = true;
       break;
     }
     const gap = (z: SmoothRow) => Math.max(0, z.start_ms / 1000 - pic.end, pic.start - (z.start_ms + (z.ms as number)) / 1000);
     const z = near.reduce((best, x) => (gap(x) < gap(best) ? x : best));
     const level = (z.ms as number) <= z.min_ms || shrink[z.id]?.level === 1 ? 2 : 1;
+    passRow(
+      z.id,
+      near.map((x) =>
+        x === z
+          ? { id: x.id, ok: true, score: gap(x), detail: { effect: x.effect, ms: x.ms, min_ms: x.min_ms, level: level === 2 ? 'drop' : 'shorten' } }
+          : { id: x.id, ok: false, reason: 'farther', score: gap(x), detail: { effect: x.effect, ms: x.ms, min_ms: x.min_ms } }
+      ),
+      `picture ${lost[0]} had no room: the nearest stretched zoom is ${level === 2 ? 'dropped' : 'shortened to its minimum'} in the next build`
+    );
     shrink[z.id] = { level, why: `picture ${lost[0]} (${pic.visual ?? ''}) had no room` };
   }
   if (!finished) {
     notes.push(`smooth zoom: picture(s) ${lost.join(', ')} still left out after ${SHRINK_ROUNDS} builds`);
   }
   last.log.push(...notes);
+  if (candidates) {
+    for (const r of passRows?.rows ?? []) candidates.add(r);
+    for (const r of priority?.rows ?? []) candidates.add(r);
+  }
   return {
     ...last,
     smooth_zoom: {

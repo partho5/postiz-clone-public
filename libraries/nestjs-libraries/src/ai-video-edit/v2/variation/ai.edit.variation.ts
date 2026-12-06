@@ -13,6 +13,7 @@ import { formatG, pyRound, reprStr } from '../py/format';
 import { CODE_OWNED, CODE_OWNED_BY_EFFECT, COLOR_NAMES, SIZE_INTENT } from '../registry/ai.edit.registry.constants';
 import { contractEffects } from '../registry/ai.edit.registry';
 import { variationPrompt } from './ai.edit.variation.prompts';
+import { Candidate, CandidatesLog } from '../trace/ai.edit.candidates';
 
 // sim: Capabilities.java:LEGACY_TEXT_MOTIONS (every installed phone draws them; assumed when the request lists no motions) and
 // TextLookSupport.java:SHIPPED_LOOKS (the looks that need no feature; assumed when the request lists no looks).
@@ -70,6 +71,16 @@ export interface PhoneCapabilities {
 
 const isObject = (value: unknown): value is { [key: string]: unknown } => !!value && typeof value === 'object' && !Array.isArray(value);
 const has = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
+
+// What the candidates log (diagnosis trace, TSD-04) shows of a decided item.
+const itemSubject = (item: Partial<VariationItem>): { [key: string]: unknown } => ({
+  id: item.id ?? null,
+  kind: item.kind ?? null,
+  effect_id: item.effect_id ?? null,
+  start: item.start ?? null,
+  end: item.end ?? null,
+});
+const allowedOf = (allowed: Allowed): unknown => (Array.isArray(allowed) ? allowed : { range: allowed.range });
 
 // Python truthiness of a JSON value.
 const truthy = (value: unknown): boolean =>
@@ -154,7 +165,9 @@ const entryRange = (effectId: string): [number, number] => {
 };
 
 // sim: run-variation.py:options_for: {option: allowed values list | (lo, hi) range} for one decided item. Code-owned params are never offered.
-export const optionsFor = (item: Pick<VariationItem, 'kind' | 'effect_id'>, text: TextOptions): Options => {
+// With a `log` (diagnosis trace, TSD-04), one `variation_options` row per effect item: every param of its registry defaults, offered (with what may be
+// chosen) or why not (`code_owned`, `no_choice_list`). The log changes nothing.
+export const optionsFor = (item: Pick<VariationItem, 'kind' | 'effect_id'>, text: TextOptions, log?: CandidatesLog): Options => {
   if (item.kind === 'text') {
     return {
       look: text.looks,
@@ -172,8 +185,10 @@ export const optionsFor = (item: Pick<VariationItem, 'kind' | 'effect_id'>, text
   const e = reg(item.effect_id);
   const skip = new Set([...CODE_OWNED, ...(CODE_OWNED_BY_EFFECT[e.id] ?? [])]);
   const out: Options = {};
+  const looked: Candidate[] = [];
   for (const name of Object.keys(e.default_params ?? {})) {
     if (skip.has(name)) {
+      looked.push({ id: name, ok: false, reason: 'code_owned' });
       continue;
     }
     if (has(e.param_enums ?? {}, name)) {
@@ -186,7 +201,9 @@ export const optionsFor = (item: Pick<VariationItem, 'kind' | 'effect_id'>, text
       // a free direction with no enum in the registry (tr_whip)
       out[name] = ['left', 'right'];
     }
+    looked.push(has(out, name) ? { id: name, ok: true, detail: { offered: allowedOf(out[name]) } } : { id: name, ok: false, reason: 'no_choice_list' });
   }
+  log?.add(() => ({ point: 'variation_options', subject: itemSubject(item as Partial<VariationItem>), picked: null, candidates: looked }));
   return out;
 };
 
@@ -201,7 +218,16 @@ export const optionsText = (opts: Options): string =>
 // changes, strokes, board and cuts; only motion effects count as changes here). Code only refuses a shift; it adds and picks nothing.
 // `layout` null (the event log cannot be read): the items stay as they are, as the sim's `except`. `limitS` = the level's still limit, the
 // sim's `layout.IDLE_GAP_MAX_S`; `punchMs` = the jump cuts' output times.
-export const keepMotionGaps = (items: VariationItem[], notes: string[], layout: Layout | null, punchMs: number[], limitS: number): VariationItem[] => {
+// With a `log` (diagnosis trace, TSD-04), one `variation_motion_gap` row per moved motion effect: the word time and the model's time with the still
+// screen each leaves (ms), and the one kept. The log changes nothing.
+export const keepMotionGaps = (
+  items: VariationItem[],
+  notes: string[],
+  layout: Layout | null,
+  punchMs: number[],
+  limitS: number,
+  log?: CandidatesLog
+): VariationItem[] => {
   if (!layout) {
     return items;
   }
@@ -225,7 +251,20 @@ export const keepMotionGaps = (items: VariationItem[], notes: string[], layout: 
   for (const i of moved) {
     const to: [number, number] = [i.start, i.end];
     [i.start, i.end] = [i.model_start as number, i.model_end as number];
-    if (over() < overMoved(i, to)) {
+    // the same two calls in the same order as before (`over() < overMoved(i, to)`), kept for the trace
+    const modelOver = over();
+    const wordOver = overMoved(i, to);
+    const keepModel = modelOver < wordOver;
+    log?.add(() => ({
+      point: 'variation_motion_gap',
+      subject: { ...itemSubject(i), anchor_word: i.anchor_word ?? null },
+      picked: keepModel ? 'model_time' : 'word_time',
+      candidates: [
+        { id: 'word_time', ok: !keepModel, ...(keepModel ? { reason: 'opens_still_stretch' } : {}), score: wordOver, detail: { start: to[0], end: to[1], still_ms: wordOver } },
+        { id: 'model_time', ok: keepModel, ...(keepModel ? {} : { reason: 'no_less_still' }), score: modelOver, detail: { start: i.start, end: i.end, still_ms: modelOver } },
+      ],
+    }));
+    if (keepModel) {
       const away = pyRound(to[0] - i.start, 2);
       i.model_time_kept = { anchor_word: i.anchor_word, anchor_ms: i.anchor_ms, away_s: away };
       delete i.anchor_word;
@@ -252,8 +291,9 @@ export interface CoreInput {
 
 // sim: run-variation.py:core_items: the core decisions as one time-ordered list with ids: t1.. text overlays, e1.. other effects (numbered by their
 // place in the answer). Word-timed items move onto their anchor word; the model's times stay in model_start / model_end. An effect that has no
-// effect id or no times is left out (the sim's run stops there); it keeps its number.
-export const coreItems = (input: CoreInput, notes: string[]): VariationItem[] => {
+// effect id or no times is left out (the sim's run stops there); it keeps its number. `log` (diagnosis trace, TSD-04): a `variation_core` row per
+// effect left out and the `variation_motion_gap` rows of keepMotionGaps; it changes nothing.
+export const coreItems = (input: CoreInput, notes: string[], log?: CandidatesLog): VariationItem[] => {
   const items: VariationItem[] = input.overlays.map((t, n) => ({
     id: `t${n + 1}`,
     kind: 'text',
@@ -267,6 +307,12 @@ export const coreItems = (input: CoreInput, notes: string[]): VariationItem[] =>
   }));
   input.effects.forEach((e, n) => {
     if (typeof e.effect_id !== 'string' || typeof e.start !== 'number' || typeof e.end !== 'number') {
+      log?.add(() => ({
+        point: 'variation_core',
+        subject: { id: `e${n + 1}`, effect_id: e.effect_id ?? null, start: e.start ?? null, end: e.end ?? null },
+        picked: null,
+        candidates: [{ id: `e${n + 1}`, ok: false, reason: 'no_effect_id_or_times' }],
+      }));
       return;
     }
     items.push({
@@ -286,7 +332,8 @@ export const coreItems = (input: CoreInput, notes: string[]): VariationItem[] =>
     notes,
     input.layout,
     input.punchMs,
-    input.limitS
+    input.limitS,
+    log
   );
   return timed.sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 };
@@ -349,19 +396,32 @@ export const numberOf = (value: unknown): number | null => {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 };
 
-// sim: run-variation.py:validate: keep only the allowed values; numbers are clamped into their range.
-export const validateChoice = (item: Pick<VariationItem, 'id'>, opts: Options, choice: { [name: string]: unknown }, notes: string[]): { [name: string]: unknown } => {
+// sim: run-variation.py:validate: keep only the allowed values; numbers are clamped into their range. With a `log` (diagnosis trace, TSD-04), one
+// `variation_choice` row for the item: every option offered (what may be chosen), what the model asked and what is used (`default`: the registry's),
+// the reason code of a refused or changed value (`not_given`, `not_allowed`, `clamped`, `not_a_number`) and the model's fields no option offers
+// (`not_offered`). The log changes nothing.
+export const validateChoice = (
+  item: Pick<VariationItem, 'id'>,
+  opts: Options,
+  choice: { [name: string]: unknown },
+  notes: string[],
+  log?: CandidatesLog
+): { [name: string]: unknown } => {
   const out: { [name: string]: unknown } = {};
+  const looked: Candidate[] = [];
   for (const [name, allowed] of Object.entries(opts)) {
     if (!has(choice, name)) {
+      looked.push({ id: name, ok: false, reason: 'not_given', detail: { offered: allowedOf(allowed), used: 'default' } });
       continue;
     }
     const v = choice[name];
     if (Array.isArray(allowed)) {
       if (typeof v === 'string' && allowed.includes(v)) {
         out[name] = v;
+        looked.push({ id: name, ok: true, detail: { offered: allowed, asked: v, used: v } });
       } else {
         notes.push(`${item.id} ${name}=${repr(v)} not allowed, default kept`);
+        looked.push({ id: name, ok: false, reason: 'not_allowed', detail: { offered: allowed, asked: v === undefined ? null : v, used: 'default' } });
       }
     } else if (numberOf(v) !== null) {
       const n = numberOf(v)!;
@@ -370,10 +430,32 @@ export const validateChoice = (item: Pick<VariationItem, 'id'>, opts: Options, c
       if (out[name] !== n) {
         notes.push(`${item.id} ${name}=${py(n)} clamped to ${py(out[name])}`);
       }
+      looked.push({
+        id: name,
+        ok: true,
+        ...(out[name] !== n ? { reason: 'clamped' } : {}),
+        detail: { offered: allowedOf(allowed), asked: v === undefined ? null : v, used: out[name] },
+      });
     } else {
       notes.push(`${item.id} ${name}=${repr(v)} is not a number, default kept`);
+      looked.push({ id: name, ok: false, reason: 'not_a_number', detail: { offered: allowedOf(allowed), asked: v === undefined ? null : v, used: 'default' } });
     }
   }
+  log?.add(() => {
+    for (const name of Object.keys(choice)) {
+      if (name !== 'id' && name !== 'why' && !has(opts, name)) {
+        looked.push({ id: name, ok: false, reason: 'not_offered', detail: { asked: choice[name] === undefined ? null : choice[name] } });
+      }
+    }
+    const given = Object.keys(choice).length > 0;
+    return {
+      point: 'variation_choice',
+      subject: { ...itemSubject(item as Partial<VariationItem>), why: has(choice, 'why') ? choice.why : null },
+      picked: given ? item.id : null,
+      candidates: looked,
+      ...(given ? {} : { note: 'no choice given, defaults kept' }),
+    };
+  });
   return out;
 };
 
@@ -393,17 +475,32 @@ export const parseChoices = (answer: string): Map<string, { [name: string]: unkn
   return choices;
 };
 
-// The options of every item the contract knows (sim: `items = [i for i ... i["effect_id"] in reg]`, then `options_for`).
-export const knownItems = (items: VariationItem[]): VariationItem[] => items.filter((i) => i.kind !== 'effect' || contractEffects().has(i.effect_id));
+// The options of every item the contract knows (sim: `items = [i for i ... i["effect_id"] in reg]`, then `options_for`). `log` (diagnosis trace,
+// TSD-04): a `variation_core` row per item left out (`not_in_contract`); it changes nothing.
+export const knownItems = (items: VariationItem[], log?: CandidatesLog): VariationItem[] =>
+  items.filter((i) => {
+    const keep = i.kind !== 'effect' || contractEffects().has(i.effect_id);
+    if (!keep) {
+      log?.add(() => ({ point: 'variation_core', subject: itemSubject(i), picked: null, candidates: [{ id: i.id, ok: false, reason: 'not_in_contract' }] }));
+    }
+    return keep;
+  });
 
-// sim: run-variation.py:main, from the answer on: each item gets its validated `variation` and the model's reason. Changes `items` in place.
-export const applyChoices = (items: VariationItem[], allOpts: Map<string, Options>, choices: Map<string, { [name: string]: unknown }>, notes: string[]): VariationItem[] => {
+// sim: run-variation.py:main, from the answer on: each item gets its validated `variation` and the model's reason. Changes `items` in place. `log`
+// (diagnosis trace, TSD-04): the `variation_choice` row of every item (validateChoice); it changes nothing.
+export const applyChoices = (
+  items: VariationItem[],
+  allOpts: Map<string, Options>,
+  choices: Map<string, { [name: string]: unknown }>,
+  notes: string[],
+  log?: CandidatesLog
+): VariationItem[] => {
   for (const i of items) {
     const c = choices.get(i.id) ?? {};
     if (!Object.keys(c).length) {
       notes.push(`${i.id}: no choice given, defaults kept`);
     }
-    i.variation = validateChoice(i, allOpts.get(i.id)!, c, notes);
+    i.variation = validateChoice(i, allOpts.get(i.id)!, c, notes, log);
     i.variation_why = has(c, 'why') ? c.why : '';
   }
   return items;
@@ -415,9 +512,14 @@ export const variationOf = (answer: unknown): VariationAnswer | null => {
   return a && Array.isArray(a.items) && Array.isArray(a.palette) && isObject(a.color_names) ? (a as VariationAnswer) : null;
 };
 
-// The whole step from the model's side: the options and the prompt of the decided items, then (after the call) the answer applied.
-export const prepareVariation = (items: VariationItem[], text: TextOptions): { items: VariationItem[]; options: Map<string, Options>; prompt: string } => {
-  const known = knownItems(items);
-  const options = new Map(known.map((i) => [i.id, optionsFor(i, text)] as const));
+// The whole step from the model's side: the options and the prompt of the decided items, then (after the call) the answer applied. `log` (diagnosis
+// trace, TSD-04): the rows of knownItems and optionsFor; it changes nothing.
+export const prepareVariation = (
+  items: VariationItem[],
+  text: TextOptions,
+  log?: CandidatesLog
+): { items: VariationItem[]; options: Map<string, Options>; prompt: string } => {
+  const known = knownItems(items, log);
+  const options = new Map(known.map((i) => [i.id, optionsFor(i, text, log)] as const));
   return { items: known, options, prompt: buildVariationPrompt(known, options, text) };
 };

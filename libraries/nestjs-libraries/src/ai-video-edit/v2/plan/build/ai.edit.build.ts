@@ -30,6 +30,7 @@ import { clearEntrances, enforce, entranceOnCut, firstSecondGuard, head } from '
 import { placeTexts, textZone } from './ai.edit.build.texts';
 import { Decision, FateTable, Placement, PlanItem, Shrink, SmoothRow } from './ai.edit.build.types';
 import { varyAlternating, varyPace, varyZoomBlurs } from './ai.edit.build.variations';
+import { CandidatesLog } from '../../trace/ai.edit.candidates';
 
 // What the request's switches say about the build (guide S9). A switch that is absent keeps the sim's default (on).
 export interface BuildOptions {
@@ -41,18 +42,35 @@ export interface BuildOptions {
   shrink: Shrink; // picture priority (TS2-14): the zooms to shorten (level 1) or drop (level 2)
 }
 
+// `log` (diagnosis trace, TSD-04): one `build_options` row: each switch of the build, on or `switched_off`, with the value the request gave
+// (`null`: absent, so on). It changes nothing.
 export const buildOptionsOf = (
   switches: { [name: string]: boolean | string[] | undefined } | undefined,
   ecOn: string[],
-  shrink: Shrink = {}
-): BuildOptions => ({
-  smoothZoom: switches?.smooth_zoom !== false,
-  effectVariations: switches?.effect_variations !== false,
-  nonlinearPace: switches?.nonlinear_pace !== false,
-  firstSecondGuard: switches?.first_second_guard !== false,
-  ecOn,
-  shrink,
-});
+  shrink: Shrink = {},
+  log?: CandidatesLog
+): BuildOptions => {
+  const options: BuildOptions = {
+    smoothZoom: switches?.smooth_zoom !== false,
+    effectVariations: switches?.effect_variations !== false,
+    nonlinearPace: switches?.nonlinear_pace !== false,
+    firstSecondGuard: switches?.first_second_guard !== false,
+    ecOn,
+    shrink,
+  };
+  log?.add(() => ({
+    point: 'build_options',
+    subject: { ec_on: ecOn, shrink },
+    picked: null,
+    candidates: (['smooth_zoom', 'effect_variations', 'nonlinear_pace', 'first_second_guard'] as const).map((name) => {
+      const given = switches?.[name];
+      return given === false
+        ? { id: name, ok: false, reason: 'switched_off', detail: { given } }
+        : { id: name, ok: true, detail: { given: given === undefined ? null : given } };
+    }),
+  }));
+  return options;
+};
 
 // What a build reads (the plan inputs of the edit: output time, the same as the sim's `trimmed/` folder).
 export interface BuildInput {
@@ -135,7 +153,12 @@ export class PlanBuild {
   texts: Decision[] = [];
   lay!: Layout;
 
-  constructor(private readonly input: BuildInput) {
+  // `candidates` (diagnosis trace, TSD-04): the build's choice points write their rows there (guards, texts, layout, variations, B-roll); null: nothing
+  // is collected. It never changes the plan.
+  constructor(
+    private readonly input: BuildInput,
+    private readonly candidates?: CandidatesLog
+  ) {
     this.options = input.options;
     this.decisions = JSON.parse(JSON.stringify(input.decisions.items));
     const log = input.eventlog;
@@ -167,7 +190,7 @@ export class PlanBuild {
   // it again on a fresh build gives the same list, so the picture code (TS2-13) can run it first to learn which pictures to search for.
   start(): void {
     const cut = this.input.jumpCutPoints;
-    clearEntrances(this.decisions, this.words, cut, this.log, this.fate);
+    clearEntrances(this.decisions, this.words, cut, this.log, this.fate, this.candidates);
     this.others = enforce(
       this.decisions.filter((d) => d.kind !== 'text'),
       this.reg,
@@ -176,7 +199,8 @@ export class PlanBuild {
       this.acts,
       this.options.ecOn,
       cut,
-      this.fate
+      this.fate,
+      this.candidates
     );
     // lengths into the registry's limits now, so texts are placed against the real end times
     for (const d of this.others) {
@@ -189,9 +213,20 @@ export class PlanBuild {
       if (!(lo - 0.0005 <= d.end - d.start && d.end - d.start <= hi + 0.0005)) {
         const newEnd = pyRound(d.start + Math.max(lo, Math.min(hi, d.end - d.start)), 3);
         this.log.push(`${d.effect_id} ${py(d.start)}-${py(d.end)}: length clamped to ${formatG(lo)}-${formatG(hi)} s -> ends ${py(newEnd)}`);
+        this.lengthRow(d.id, d.effect_id, d.start, d.end, newEnd, lo, hi, 'decision');
         d.end = newEnd;
       }
     }
+  }
+
+  // The `guard_length` row of a length clamped into the registry's limits (seconds; diagnosis only).
+  private lengthRow(id: string | null, eid: string, start: number, end: number, newEnd: number, lo: number, hi: number, on: string): void {
+    this.candidates?.add(() => ({
+      point: 'guard_length',
+      subject: { id, effect_id: eid, start, end, on },
+      picked: `ends ${py(newEnd)}`,
+      candidates: [{ id: `ends ${py(end)}`, ok: false, reason: end - start < lo ? 'shorter_than_min' : 'longer_than_max', detail: { min_s: lo, max_s: hi, end: newEnd } }],
+    }));
   }
 
   // The pictures that survived `start()` (the sim's `pictures` before the asset check), in decision order.
@@ -205,6 +240,13 @@ export class PlanBuild {
     for (const d of this.others) {
       if (isPicture(d) && !assetFor(d, this.log)) {
         this.fate[d.id] = { status: 'left out', why: 'no picture found that shows it' };
+        this.candidates?.add(() => ({
+          point: 'guard_no_asset',
+          subject: { id: d.id, kind: d.kind, visual: d.visual ?? null, start: d.start, end: d.end },
+          picked: null,
+          candidates: [{ id: d.id, ok: false, reason: 'no_asset' }],
+          note: 'no picture found that shows it',
+        }));
       }
     }
     this.others = this.others.filter((d) => !isPicture(d) || assetFor(d, this.log));
@@ -233,6 +275,7 @@ export class PlanBuild {
     if (!keepLength && !(lo <= eMs - sMs && eMs - sMs <= hi)) {
       const newEnd = sMs + Math.max(lo, Math.min(hi, eMs - sMs));
       this.log.push(`${effectId} ${py(start)}-${py(end)}: length clamped to ${lo}-${hi} ms -> ends ${py(newEnd / 1000)}`);
+      this.lengthRow(src ? src.id : null, effectId, sMs / 1000, eMs / 1000, newEnd / 1000, lo / 1000, hi / 1000, 'plan item');
       eMs = newEnd;
     }
     const it: PlanItem = {
@@ -286,8 +329,17 @@ export class PlanBuild {
     const row: SmoothRow = { id: d.id, effect: eid, start_ms: aMs, model_ms: cur, min_ms: lo, max_ms: hi };
     this.smoothTable.push(row);
     const cut = this.options.shrink[d.id];
+    // the `build_smooth_zoom` row (diagnosis only)
+    const traceRow = (ms: number | null, reason: string | null, detail: { [key: string]: unknown }) =>
+      this.candidates?.add(() => ({
+        point: 'build_smooth_zoom',
+        subject: { id: d.id, effect_id: eid, start_ms: aMs, model_ms: cur, min_ms: lo, max_ms: hi },
+        picked: ms === null ? null : `${ms} ms`,
+        candidates: [{ id: ms === null ? `${cur} ms` : `${ms} ms`, ok: ms !== null, ...(reason === null ? {} : { reason }), detail }],
+      }));
     if (cut?.level === 2) {
       this.log.push(`smooth zoom: ${eid} ${formatG(aMs / 1000)} s dropped to keep a picture: ${cut.why ?? ''}`);
+      traceRow(null, 'dropped_for_picture', { why: cut.why ?? '' });
       row.ms = null;
       row.why = 'dropped for a picture';
       return null;
@@ -314,6 +366,7 @@ export class PlanBuild {
       this.log.push(
         `smooth zoom: no room before ${before}: ${eid} ${formatG(aMs / 1000)}-${formatG(bMs / 1000)} s needs ${formatG(lo / 1000)} s, has ${formatG(Math.max(0, room) / 1000)} s, dropped`
       );
+      traceRow(null, 'no_room', { before, room_ms: Math.max(0, room) });
       row.ms = null;
       row.why = `no room before ${before}`;
       return null;
@@ -324,6 +377,7 @@ export class PlanBuild {
           (ms < want ? ` (room before ${before})` : '') +
           (cut?.level === 1 ? ` (shortened to keep a picture: ${cut.why})` : '')
       );
+      traceRow(ms, cut?.level === 1 ? 'shortened_for_picture' : ms < want ? 'room_before_next' : 'held_in_smooth_span', { want_ms: want, room_ms: room, before });
     }
     row.ms = ms;
     return ms;
@@ -339,6 +393,7 @@ export class PlanBuild {
       const entry = this.reg.get(eid);
       if (!entry) {
         this.log.push(`${eid}: not in the registry, skipped`);
+        this.effectRow(d, 'not_in_registry');
         continue;
       }
       const params: { [name: string]: unknown } = { ...(d.variation ?? {}) };
@@ -353,6 +408,7 @@ export class PlanBuild {
       if (eid === 'v_spotlight') {
         if (box === null) {
           this.log.push(`v_spotlight ${py(a)}-${py(b)}: no stroke drawn then, skipped`);
+          this.effectRow(d, 'spotlight_no_stroke');
           continue;
         }
         const x0 = Math.max(0, box[0] - 0.03);
@@ -379,6 +435,16 @@ export class PlanBuild {
     // (the sim's E2 variety second pass runs only without the effects collection: not ported)
   }
 
+  // The `build_effect` row of an effect decision that gets no plan item (diagnosis only).
+  private effectRow(d: Decision, reason: string): void {
+    this.candidates?.add(() => ({
+      point: 'build_effect',
+      subject: { id: d.id, effect_id: d.effect_id, start: d.start, end: d.end },
+      picked: null,
+      candidates: [{ id: d.id, ok: false, reason }],
+    }));
+  }
+
   // ---- the layout (sim: build-plan.py:main, "2. pictures", its first lines) ----
 
   // The layout of the items so far (every face move and zoom): `captions` are off (out of this pipeline); a band may not enter within a guard of any cut.
@@ -386,6 +452,7 @@ export class PlanBuild {
   makeLayout(): Layout {
     this.lay = new Layout({ eventlog: this.input.eventlog, words: this.input.words, planItems: this.items, captions: false });
     this.lay.cutPoints = this.input.cutPoints;
+    this.lay.candidates = this.candidates ?? null;
     if (this.lay.notes.length) {
       this.log.push(...this.lay.notes.map((n) => `layout: ${n}`));
     }
@@ -403,8 +470,8 @@ export class PlanBuild {
   placePictures(measureOf: (d: Decision) => MeasuredPicture | null): void {
     const { items, log, lay } = this;
     const overlayStarts = [...this.pictures, ...this.decisions.filter((d) => d.kind === 'text')].map((x) => pyRound(x.start * 1000)).sort((a, b) => a - b);
-    const kept = capPictures(this.pictures, log, this.fate);
-    const placed = placePictures(kept, lay, items, this.words, measureOf, log, this.fate, overlayStarts, VISUAL_BAND_TRANSITION);
+    const kept = capPictures(this.pictures, log, this.fate, this.candidates);
+    const placed = placePictures(kept, lay, items, this.words, measureOf, log, this.fate, overlayStarts, VISUAL_BAND_TRANSITION, this.candidates);
     for (const { d, g, measured } of placed) {
       const { asset } = measured;
       const aid = g.asset_id as string;
@@ -450,7 +517,8 @@ export class PlanBuild {
       this.textMax,
       this.log,
       videoEnd,
-      this.acts
+      this.acts,
+      this.candidates
     );
     this.texts = texts;
     const zones = lay.zones;
@@ -459,7 +527,7 @@ export class PlanBuild {
       const want = TEXT_FIRST_ZONE;
       const sMs = pyRound(d.start * 1000);
       const eMs = pyRound(Math.min(d.end, d.start + this.textMax) * 1000);
-      const [z, box, firstWhy, over] = textZone(lay, zones, want, sMs, eMs);
+      const [z, box, firstWhy, over] = textZone(lay, zones, want, sMs, eMs, this.candidates, { id: d.id, text: d.text ?? null });
       if (z === null) {
         this.log.push(
           `text "${d.text}" ${py(d.start)}-${py(d.end)}: every zone would cover the face, leave the safe area or be cut by a crop (${(firstWhy ?? []).join(', ')}), dropped`
@@ -520,15 +588,16 @@ export class PlanBuild {
     const { items, log } = this;
     const cut = this.input.jumpCutPoints;
     const o = this.options;
+    const c = this.candidates;
     for (let i = 0; i < items.length; ) {
-      if (entranceOnCut(items[i], this.placement, log, cut)) items.splice(i, 1);
+      if (entranceOnCut(items[i], this.placement, log, cut, c)) items.splice(i, 1);
       else i += 1;
     }
-    firstSecondGuard(items, this.reg, this.firstNotes, cut, o.firstSecondGuard); // EC13: before the variations, so they see the final items
-    varyZoomBlurs(items, log, o.effectVariations);
-    varyAlternating(items, log, o.effectVariations, () => new Layout({ eventlog: this.input.eventlog, words: this.input.words, planItems: items, captions: false }));
-    varyPace(items, this.reg, log, this.durationMs, o.nonlinearPace);
-    firstSecondGuard(items, this.reg, this.firstNotes, cut, o.firstSecondGuard); // EC13 again: the dip colour's flash length re-centres it and may start it earlier
+    firstSecondGuard(items, this.reg, this.firstNotes, cut, o.firstSecondGuard, c); // EC13: before the variations, so they see the final items
+    varyZoomBlurs(items, log, o.effectVariations, c);
+    varyAlternating(items, log, o.effectVariations, () => new Layout({ eventlog: this.input.eventlog, words: this.input.words, planItems: items, captions: false }), c);
+    varyPace(items, this.reg, log, this.durationMs, o.nonlinearPace, c);
+    firstSecondGuard(items, this.reg, this.firstNotes, cut, o.firstSecondGuard, c); // EC13 again: the dip colour's flash length re-centres it and may start it earlier
   }
 
   // ---- Step 23: the B-roll clips ----
@@ -548,7 +617,8 @@ export class PlanBuild {
         words: this.words,
         log: this.log,
       },
-      broll
+      broll,
+      this.candidates
     );
   }
 

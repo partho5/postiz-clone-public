@@ -15,6 +15,7 @@ import { formatFixed, formatG, reprFloat } from '../py/format';
 import { CONTENT, EffectRegistry, collectionMenu, lookGroupsText, stillStretches, stillText } from '../registry/ai.edit.registry';
 import { EC_ACTIVITY_HEAD, EC_MENU_SEED } from '../registry/ai.edit.registry.constants';
 import { SECTION_HEAD, effectsPrompt, effectsRules } from './ai.edit.effects.prompts';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 
 // sim: run.py:TOGETHER_S, PAIRS_OK, MOMENT_MARGIN_S.
 export const TOGETHER_S = 1.0; // two effects starting closer than this count as one moment
@@ -41,6 +42,16 @@ type Timed = EffectItem & { start: number; end: number };
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const timed = (e: EffectItem): e is Timed => isNum(e.start) && isNum(e.end);
 const isContent = (eid: unknown): boolean => typeof eid === 'string' && Object.prototype.hasOwnProperty.call(CONTENT, eid);
+
+// How the candidates log (diagnosis trace, TSD-04) names one effect of an answer, and the fields it shows of it (as written by the model). The effects
+// trace carries no word of the transcript (no script_reference, anchor, visual or reason), only ids, times and reason codes.
+const effectTag = (e: EffectItem): string => `${py(e.effect_id)} ${py(e.start)}-${py(e.end)}`;
+const effectSubject = (e: EffectItem, extra: { [key: string]: unknown } = {}): { [key: string]: unknown } => ({
+  effect_id: e.effect_id === undefined ? null : e.effect_id,
+  start: e.start === undefined ? null : e.start,
+  end: e.end === undefined ? null : e.end,
+  ...extra,
+});
 
 // Python `str(x)` for a JSON value, in a line that only goes to the trace (a float with no fraction prints as an int: the parsed JSON cannot tell).
 export const py = (v: unknown): string => {
@@ -212,8 +223,22 @@ export const buildEffectsPrompts = (input: EffectsInput): EffectsPrompts => {
 };
 
 // The effects of a level without pictures (Basic, or the `pictures` switch off) carry no picture: a model that names one anyway is not followed
-// (guide Q2, Q27: the prompt has no picture parts, so the registry has no picture either).
-export const dropPictures = (effects: EffectItem[]): EffectItem[] => effects.filter((e) => !isContent(e.effect_id));
+// (guide Q2, Q27: the prompt has no picture parts, so the registry has no picture either). With a `log` (diagnosis trace, TSD-04), one `effect_check`
+// row per picture left out (`no_pictures_at_level`); the log changes nothing.
+export const dropPictures = (effects: EffectItem[], log?: CandidatesLog): EffectItem[] =>
+  effects.filter((e, index) => {
+    const keep = !isContent(e.effect_id);
+    if (!keep) {
+      log?.add(() => ({
+        point: 'effect_check',
+        subject: effectSubject(e, { index: index + 1 }),
+        picked: null,
+        candidates: [{ id: effectTag(e), ok: false, reason: 'no_pictures_at_level' }],
+        note: 'the level has no pictures: a picture the model names is not followed',
+      }));
+    }
+    return keep;
+  });
 
 // ---- the answers ----
 
@@ -298,13 +323,16 @@ export interface EffectsMergeInfo {
 // `checkEffects`: its length, no overlap with a picture, not starting in a NO PICTURE time, at most PICTURES_MAX_PER_MIN per PICTURES_WINDOW_S.
 // It needs no speaker-moment span. `transcriptText`: the transcript the prompt carried. The transition-style and variety guards of the sim's old
 // path are not ported (the collection is always on).
+// With `candidates` (diagnosis trace, TSD-04): one `effect_merge` row for the plain base (every item kept) and one per Clef item, added or the reason
+// code it was skipped with the numbers that decided it. The log changes nothing here.
 export const mergeEffects = (
   plain: EffectItem[],
   clef: EffectItem[],
   spans: ReadonlyArray<readonly [number, number]>,
   ctx: EffectsContext,
   pictures: boolean,
-  transcriptText: string
+  transcriptText: string,
+  candidates?: CandidatesLog
 ): { merged: EffectItem[]; log: string[]; info: EffectsMergeInfo } => {
   const { allowed, layers } = ctx.registry;
   const facecam = layers.get('facecam');
@@ -313,45 +341,68 @@ export const mergeEffects = (
     (e) => `plain   keep ${py(e.effect_id)} ${py(e.start)}-${py(e.end)}` + (e.visual ? ` (${py(e.visual)})` : '')
   );
   const info: EffectsMergeInfo = { added: [], skipped: [] };
+  candidates?.add(() => ({
+    point: 'effect_merge',
+    subject: { source: 'plain', items: plain.length },
+    picked: null,
+    candidates: plain.map((e) => ({ id: effectTag(e), ok: true, detail: effectSubject(e) })),
+    note: 'the plain answer is the base and stays whole',
+  }));
+  // one row per Clef item (`index`: its place in the Clef answer, from 1)
+  const row = (e: EffectItem, index: number, ok: boolean, reason?: string, detail: { [key: string]: unknown } = {}, note?: string) =>
+    candidates?.add(() => ({
+      point: 'effect_merge',
+      subject: effectSubject(e, { source: 'clef', index }),
+      picked: ok ? effectTag(e) : null,
+      candidates: [{ id: effectTag(e), ok, ...(reason === undefined ? {} : { reason }), detail }],
+      ...(note === undefined ? {} : { note }),
+    }));
 
-  const skip = (e: EffectItem, why: string) => {
+  const skip = (e: EffectItem, why: string, index = 0, code = 'skipped', detail: { [key: string]: unknown } = {}) => {
     info.skipped.push({ effect_id: e.effect_id, start: e.start, end: e.end, why });
     log.push(`clef    skip ${py(e.effect_id)} ${py(e.start)}-${py(e.end)}: ${why}`);
+    row(e, index, false, code, detail, why);
   };
 
-  for (const e of clef) {
+  for (let k = 0; k < clef.length; k += 1) {
+    const e = clef[k];
+    const index = k + 1;
     const eid = e.effect_id;
     if (isContent(eid) && !pictures) {
+      row(e, index, false, 'picture_only_from_plain', {}, 'pictures come only from the plain answer (the Clef prompt carried no KNOWN MOOD)');
       continue; // pictures come only from the plain answer
     }
     if (typeof eid !== 'string' || !allowed.has(eid) || !timed(e) || e.end < e.start) {
-      skip(e, 'not an allowed effect or bad times');
+      skip(e, 'not an allowed effect or bad times', index, typeof eid !== 'string' || !allowed.has(eid) ? 'not_allowed' : 'bad_times');
       continue;
     }
     const picture = isContent(eid);
     if (picture) {
       const line = transcriptLine(e.script_reference, transcriptText);
       if (line === null) {
-        skip(e, 'picture: its script_reference is not a transcript line');
+        skip(e, 'picture: its script_reference is not a transcript line', index, 'picture_reference_not_in_transcript');
         continue;
       }
       if (!anchorInLine(e.anchor, line)) {
-        skip(e, 'picture: its anchor is not in that line');
+        skip(e, 'picture: its anchor is not in that line', index, 'picture_anchor_not_in_line');
         continue;
       }
       if (!e.visual) {
-        skip(e, 'picture: no visual');
+        skip(e, 'picture: no visual', index, 'picture_no_visual');
         continue;
       }
     } else if (!spans.some(([a, b]) => a - MOMENT_MARGIN_S <= e.start && e.start <= b + MOMENT_MARGIN_S)) {
-      skip(e, `starts outside every speaker-moment span (+-${formatG(MOMENT_MARGIN_S)} s)`);
+      skip(e, `starts outside every speaker-moment span (+-${formatG(MOMENT_MARGIN_S)} s)`, index, 'outside_speaker_moment', { margin_s: MOMENT_MARGIN_S, spans: spans.length });
       continue;
     }
     const twin = plain.find((x): x is Timed => x.effect_id === eid && timed(x) && Math.abs(x.start - e.start) < TOGETHER_S);
     if (twin) {
       skip(
         e,
-        twin.start !== e.start || twin.end !== e.end ? `the plain answer has ${eid} at ${py(twin.start)}-${py(twin.end)} (kept)` : `the plain answer has the same ${eid}`
+        twin.start !== e.start || twin.end !== e.end ? `the plain answer has ${eid} at ${py(twin.start)}-${py(twin.end)} (kept)` : `the plain answer has the same ${eid}`,
+        index,
+        'plain_has_it',
+        { plain_start: twin.start, plain_end: twin.end }
       );
       continue;
     }
@@ -363,14 +414,25 @@ export const mergeEffects = (
     const busy = ctx.activity.find(([x, y]) => a < y + 0.01 && x - 0.01 < b);
     const isFacecam = !!facecam && facecam.has(eid);
     let why: string | null = null;
+    // the candidates log's reason code and numbers for `why` (diagnosis trace only)
+    let code = 'skipped';
+    let detail: { [key: string]: unknown } = {};
     if (near) {
       why = `within ${formatG(TOGETHER_S)} s of ${py(near.effect_id)} ${py(near.start)}`;
+      code = 'near_other_effect';
+      detail = { other: near.effect_id, other_start: near.start, together_s: TOGETHER_S };
     } else if (same.length >= cap) {
       why = `${eid} is at its cap of ${cap}`;
+      code = 'at_cap';
+      detail = { cap, used: same.length };
     } else if (same.some((x) => a - x.end < gap - 0.01 && x.start - b < gap - 0.01)) {
       why = `closer than ${formatG(gap)} s to another ${eid}`;
+      code = 'cooldown';
+      detail = { gap_s: gap };
     } else if (busy && !isFacecam) {
       why = `overlaps the activity ${formatG(busy[0])}-${formatG(busy[1])} (${busy[2]})`;
+      code = 'on_activity';
+      detail = { activity_start: busy[0], activity_end: busy[1], activity: busy[2] };
     } else if (picture) {
       // K7: the picture checks of check()
       const { minS: lo, maxS: hi } = allowed.get(eid)!;
@@ -378,16 +440,22 @@ export const mergeEffects = (
       const starts = [...pics.map((x) => x.start)].sort((x, y) => x - y).concat([a]);
       if (!(lo - 0.05 <= b - a && b - a <= hi + 0.05)) {
         why = `lasts ${formatFixed(b - a, 2)} s, allowed ${formatG(lo)}-${formatG(hi)} s`;
+        code = 'picture_length';
+        detail = { length_s: b - a, min_s: lo, max_s: hi };
       } else if (pics.some((x) => a < x.end && x.start < b)) {
         why = 'overlaps another picture';
+        code = 'picture_overlap';
       } else if (ctx.noPicture.some(([x, y]) => x <= a && a < y)) {
         why = 'starts in a no-picture time';
+        code = 'no_picture_time';
       } else if (starts.some((s0) => starts.filter((t) => s0 <= t && t < s0 + PICTURES_WINDOW_S).length > PICTURES_MAX_PER_MIN)) {
         why = `more than ${PICTURES_MAX_PER_MIN} pictures within ${formatG(PICTURES_WINDOW_S)} s`;
+        code = 'pictures_per_window';
+        detail = { max: PICTURES_MAX_PER_MIN, window_s: PICTURES_WINDOW_S };
       }
     }
     if (why) {
-      skip(e, why);
+      skip(e, why, index, code, detail);
       continue;
     }
     out.push(e);
@@ -396,16 +464,25 @@ export const mergeEffects = (
       : 'at a speaker moment, nothing like it in the plain answer';
     info.added.push({ effect_id: eid, start: a, end: b, why: reason });
     log.push(`clef    add  ${eid} ${py(a)}-${py(b)}: ${reason}`);
+    row(e, index, true, undefined, { picture }, reason);
   }
   out.sort((x, y) => (isNum(x.start) ? x.start : 0) - (isNum(y.start) ? y.start : 0));
   return { merged: out, log, info };
 };
 
 // sim: run.py:check: every rule the answer breaks. The model is not trusted; this is what code would enforce. The sim prints it; the step records
-// it in the trace and goes on. `effects` null: the answer was no JSON of the shape.
-export const checkEffects = (effects: EffectItem[] | null, ctx: EffectsContext): string[] => {
+// it in the trace and goes on. `effects` null: the answer was no JSON of the shape. With a `log` (diagnosis trace, TSD-04), one `effect_check` row per
+// problem: the item (or the effect id / the pictures for a rule over several), the reason code and the numbers; the log changes nothing.
+export const checkEffects = (effects: EffectItem[] | null, ctx: EffectsContext, log?: CandidatesLog): string[] => {
+  // a problem: its line (as before) and, for the trace only, its row
+  const problem = (problems: string[], text: string, subject: () => { [key: string]: unknown }, id: string, reason: string, detail: { [key: string]: unknown } = {}) => {
+    problems.push(text);
+    log?.add(() => ({ point: 'effect_check', subject: subject(), picked: null, candidates: [{ id, ok: false, reason, detail }], note: text }));
+  };
   if (!Array.isArray(effects)) {
-    return ['answer is not the JSON shape asked for'];
+    const problems: string[] = [];
+    problem(problems, 'answer is not the JSON shape asked for', () => ({ answer: 'not_json_shape' }), 'answer', 'not_json_shape');
+    return problems;
   }
   const { allowed } = ctx.registry;
   const problems: string[] = [];
@@ -416,35 +493,37 @@ export const checkEffects = (effects: EffectItem[] | null, ctx: EffectsContext):
     const a = e.start;
     const b = e.end;
     const tag = `#${n} ${py(eid)} ${py(a)}-${py(b)}`;
+    const subject = () => effectSubject(e, { index: n });
+    const flag = (text: string, reason: string, detail: { [key: string]: unknown } = {}) => problem(problems, text, subject, tag, reason, detail);
     if (typeof eid !== 'string' || !allowed.has(eid)) {
-      problems.push(`${tag}: not an allowed effect_id, the app cannot play it`);
+      flag(`${tag}: not an allowed effect_id, the app cannot play it`, 'not_allowed');
       return;
     }
     if (!isNum(a) || !isNum(b) || b < a) {
-      problems.push(`${tag}: bad times`);
+      flag(`${tag}: bad times`, 'bad_times');
       return;
     }
     const { minS: lo, maxS: hi } = allowed.get(eid)!;
     if (!(lo - 0.05 <= b - a && b - a <= hi + 0.05)) {
-      problems.push(`${tag}: lasts ${formatFixed(b - a, 2)} s, allowed ${formatG(lo)}-${formatG(hi)} s`);
+      flag(`${tag}: lasts ${formatFixed(b - a, 2)} s, allowed ${formatG(lo)}-${formatG(hi)} s`, 'length', { length_s: b - a, min_s: lo, max_s: hi });
     }
     if (isContent(eid)) {
       if (!e.visual) {
-        problems.push(`${tag}: no visual`);
+        flag(`${tag}: no visual`, 'picture_no_visual');
       }
       for (const [x, y, what] of ctx.activity) {
         if (a < y + 0.01 && x - 0.01 < b) {
-          problems.push(`${tag}: overlaps activity ${formatG(x)}-${formatG(y)} (${what})`);
+          flag(`${tag}: overlaps activity ${formatG(x)}-${formatG(y)} (${what})`, 'picture_on_activity', { activity_start: x, activity_end: y, activity: what });
         }
       }
       for (const [x, y, other] of shown) {
         if (a < y && x < b) {
-          problems.push(`${tag}: overlaps #${other}`);
+          flag(`${tag}: overlaps #${other}`, 'picture_overlap', { other });
         }
       }
       for (const [x, y] of ctx.noPicture) {
         if (x <= a && a < y) {
-          problems.push(`${tag}: starts in the no-picture time ${formatFixed(x, 1)}-${formatFixed(y, 1)}`);
+          flag(`${tag}: starts in the no-picture time ${formatFixed(x, 1)}-${formatFixed(y, 1)}`, 'no_picture_time', { from_s: x, to_s: y });
         }
       }
       shown.push([a, b, n]);
@@ -456,7 +535,14 @@ export const checkEffects = (effects: EffectItem[] | null, ctx: EffectsContext):
     .sort((x, y) => x - y);
   for (const a of starts) {
     if (starts.filter((x) => a <= x && x < a + PICTURES_WINDOW_S).length > PICTURES_MAX_PER_MIN) {
-      problems.push(`more than ${PICTURES_MAX_PER_MIN} pictures within ${formatG(PICTURES_WINDOW_S)} s from ${py(a)} s`);
+      problem(
+        problems,
+        `more than ${PICTURES_MAX_PER_MIN} pictures within ${formatG(PICTURES_WINDOW_S)} s from ${py(a)} s`,
+        () => ({ effect_id: 'pictures', from_s: a }),
+        `pictures from ${py(a)}`,
+        'pictures_per_window',
+        { max: PICTURES_MAX_PER_MIN, window_s: PICTURES_WINDOW_S, starts }
+      );
       break;
     }
   }
@@ -467,19 +553,29 @@ export const checkEffects = (effects: EffectItem[] | null, ctx: EffectsContext):
     const same = ok.filter((e) => e.effect_id === eid);
     const { maxPerVideo: cap, gapS: gap } = allowed.get(eid)!;
     if (same.length > cap) {
-      problems.push(`${eid}: used ${same.length} times, at most ${cap} per video`);
+      problem(problems, `${eid}: used ${same.length} times, at most ${cap} per video`, () => ({ effect_id: eid }), eid, 'over_cap', { used: same.length, cap });
     }
     same.slice(1).forEach((y, k) => {
       const x = same[k];
       if (y.start - x.end < gap - 0.01) {
-        problems.push(`${eid}: ${py(x.end)} -> ${py(y.start)} is closer than ${formatG(gap)} s apart`);
+        problem(problems, `${eid}: ${py(x.end)} -> ${py(y.start)} is closer than ${formatG(gap)} s apart`, () => ({ effect_id: eid, start: y.start }), effectTag(y), 'cooldown', {
+          previous_end: x.end,
+          gap_s: gap,
+        });
       }
     });
   }
   ok.slice(1).forEach((y, k) => {
     const x = ok[k];
     if (y.start - x.start < TOGETHER_S && !pairOk(x.effect_id, y.effect_id)) {
-      problems.push(`two marks at one moment: ${py(x.effect_id)} ${py(x.start)} + ${py(y.effect_id)} ${py(y.start)}`);
+      problem(
+        problems,
+        `two marks at one moment: ${py(x.effect_id)} ${py(x.start)} + ${py(y.effect_id)} ${py(y.start)}`,
+        () => ({ effect_id: y.effect_id, start: y.start }),
+        effectTag(y),
+        'two_at_one_moment',
+        { other: x.effect_id, other_start: x.start, together_s: TOGETHER_S }
+      );
     }
   });
   return problems;

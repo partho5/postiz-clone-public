@@ -15,6 +15,7 @@ import {
   visibleKey,
   visibleOf,
 } from './ai.edit.pictures.rounds';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 
 const asset = (id: string, over: Partial<PictureAsset> = {}): PictureAsset => ({ id, name: `Name ${id}`, url: `https://cdn.example/${id}.png`, lottie: false, ...over });
 const art = { bbox: [0.1, 0.1, 0.9, 0.9], aspect: 1, card: false, card_why: '' };
@@ -194,5 +195,80 @@ describe('what the plan build reads back', () => {
     expect(of(decision('e3', 'none'))).toBeNull();
     expect(of(decision('e4', 'left'))).toBeNull();
     expect(of(decision('e5', 'unknown'))).toBeNull();
+  });
+});
+
+// TSD-05: the candidates log of the measures and of the art kept in the cache. It only writes down: the same state and assets with or without it.
+describe('measures: the candidates log (diagnosis trace, TSD-05)', () => {
+  const trimmed = { asset_id: 'A-trim', aspect: 1.2, bbox: [0.04, 0.04, 0.96, 0.96], trimmed: true };
+  const items = [
+    { asset_uuid: 'A', url: 'u', lottie: false },
+    { asset_uuid: 'B', url: 'v', lottie: true, ms: 2100 },
+    { asset_uuid: 'C', url: 'w', lottie: false, art },
+    { asset_uuid: 'D', url: 'x', lottie: false },
+    { asset_uuid: 'E', url: 'y', lottie: false },
+    { asset_uuid: 'F', url: 'z', lottie: false },
+    { asset_uuid: 'G', url: 'g', lottie: false },
+    { asset_uuid: 'H', url: 'h', lottie: false },
+  ];
+  const request = {
+    assets: [
+      { asset_uuid: 'A', lottie: false, art, trimmed }, // kept, the phone's art
+      { asset_uuid: 'B', lottie: true, art, trimmed }, // kept, the cache's length
+      { asset_uuid: 'C', lottie: false }, // the cache's art, no trim
+      { asset_uuid: 'D', lottie: false, trimmed }, // no art at all
+      { asset_uuid: 'E', lottie: false, art, trimmed: { ...trimmed, asset_id: 7 } },
+      { asset_uuid: 'F', lottie: false, art, trimmed: { ...trimmed, bbox: [0, 0, 1] } },
+      { asset_uuid: 'G', lottie: false, art, trimmed: { ...trimmed, aspect: 0 } },
+      { asset_uuid: 'Z', lottie: false, art, trimmed }, // never asked
+    ],
+  };
+
+  it('settles the same measures and log lines with a log, and names every measure sent or missing', () => {
+    const plain = state({ measure_items: items });
+    const logged = state({ measure_items: items });
+    const log = new CandidatesLog();
+
+    settleMeasures(plain, request);
+    settleMeasures(logged, request, log);
+
+    expect(logged).toEqual(plain);
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0]).toMatchObject({ point: 'picture_measure', subject: { asked: 8, sent: 8 } });
+    expect(log.rows[0].candidates.map((c) => [c.id, c.ok, c.reason])).toEqual([
+      ['A', true, undefined],
+      ['B', true, undefined],
+      ['C', false, 'no_trim'],
+      ['D', false, 'no_art'],
+      ['E', false, 'trim_no_asset_id'],
+      ['F', false, 'trim_bad_bbox'],
+      ['G', false, 'trim_bad_aspect'],
+      ['Z', false, 'not_asked'],
+      ['H', false, 'not_sent'],
+    ]);
+    expect(log.rows[0].candidates[1].detail).toMatchObject({ art_from: 'phone', ms: 2100, ms_from: 'cache' });
+  });
+
+  it('a trim without its flag is named too', () => {
+    const log = new CandidatesLog();
+    settleMeasures(state({ measure_items: [items[0]] }), { assets: [{ asset_uuid: 'A', art, trimmed: { ...trimmed, trimmed: 'yes' } }] }, log);
+    expect(log.rows[0].candidates[0]).toMatchObject({ id: 'A', ok: false, reason: 'trim_no_trimmed_flag' });
+  });
+
+  it('gives the same cached asset with a log and says why an art is not cached (the unreadable prefix)', () => {
+    const log = new CandidatesLog();
+    const bad = { art: { ...art, card: true, card_why: 'nothing drawn after keying' }, trim: trimmed };
+    const unread = { art: { ...art, card: true, card_why: 'could not read the asset (URLError)' }, trim: trimmed };
+
+    expect(measuredAsset(asset('A'), bad, log)).toEqual(measuredAsset(asset('A'), bad));
+    expect(measuredAsset(asset('B'), unread, log)).toEqual(measuredAsset(asset('B'), unread));
+    expect(measuredAsset(asset('C'), { art, ms: 2500, trim: trimmed }, log)).toEqual(measuredAsset(asset('C'), { art, ms: 2500, trim: trimmed }));
+    expect(measuredAsset(asset('D'), { trim: trimmed }, log)).toEqual(asset('D'));
+
+    expect(log.rows.map((r) => [r.point, r.picked, r.candidates[0].reason])).toEqual([
+      ['picture_art_kept', null, 'unreadable:nothing_drawn_after_keying'],
+      ['picture_art_kept', null, 'unreadable:could_not_read_the_asset'],
+      ['picture_art_kept', 'C', undefined],
+    ]);
   });
 });

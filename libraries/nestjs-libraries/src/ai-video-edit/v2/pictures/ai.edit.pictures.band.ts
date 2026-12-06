@@ -27,6 +27,7 @@ import { sentences } from '../plan/build/ai.edit.build.guards';
 import { alternativeAnchors } from '../plan/build/ai.edit.build.texts';
 import { Decision, FateTable, PlanItem } from '../plan/build/ai.edit.build.types';
 import { PictureArt, PictureAsset } from './ai.edit.pictures';
+import { Candidate, CandidatesLog } from '../trace/ai.edit.candidates';
 
 // sim: build-plan.py:picture_geometry: per unit box side S (share of the output width): the box that must stay clear as width kw and height kh in width
 // units, its centre's offset from the box centre, and vis = the visible art's longer side. The clear box is the whole picture (or its card), not just the
@@ -212,12 +213,17 @@ export const bandPlan = (
 };
 
 // sim: build-plan.py:cap_pictures (V14): at most PICTURES_MAX_PER_MIN pictures in any PICTURES_WINDOW_S window, on the decisions' own starts: a supporting
-// picture is dropped before a key one, then the later one (logged). Returns the kept pictures, by start.
+// picture is dropped before a key one, then the later one (logged). Returns the kept pictures, by start. `candidates` (diagnosis trace, TSD-04): the
+// `layout_pictures_over_limit` row of each window found over; it changes nothing.
 const sizeOf = (d: Decision): unknown => (d.variation ?? {}).size ?? 'supporting';
-export const capPictures = (pictures: readonly Decision[], log: string[], fate: FateTable): Decision[] => {
+export const capPictures = (pictures: readonly Decision[], log: string[], fate: FateTable, candidates?: CandidatesLog): Decision[] => {
   const keep = [...pictures].sort((a, b) => a.start - b.start);
   for (;;) {
-    const over = picturesOverLimit(keep.map((d) => pyRound(d.start * 1000)));
+    const over = picturesOverLimit(
+      keep.map((d) => pyRound(d.start * 1000)),
+      candidates,
+      { on: 'decision starts' }
+    );
     if (over === null) {
       return keep;
     }
@@ -275,7 +281,8 @@ export const placePictures = (
   log: string[],
   fate: FateTable,
   overlayStarts: readonly number[] = [],
-  transition: string = VISUAL_BAND_TRANSITION
+  transition: string = VISUAL_BAND_TRANSITION,
+  candidates?: CandidatesLog
 ): PlacedPicture[] => {
   const recs: Rec[] = [];
   const keys = new Set<number>();
@@ -324,7 +331,12 @@ export const placePictures = (
     let moved: Rec['moved'] = null;
     let lastAlt: string | null = null;
     if (!band) {
-      for (const w of alternativeAnchors(d, words, spans)) {
+      // diagnosis trace (TSD-04): the `text_anchor` row: its own word, then every other word of its sentence (nearest first) with why it had no band,
+      // the one it moved to, and the words never tried after it
+      const alternatives = alternativeAnchors(d, words, spans);
+      const tried: Candidate[] = [{ id: `${orig.anchor_word ?? 'None'} ${py(origS)}`, ok: false, reason: 'no_band', detail: { why: bandWhy } }];
+      let pickedWord: string | null = null;
+      for (const w of alternatives) {
         d.anchor_ms = w.startMs;
         d.anchor_word = w.text;
         d.start = pyRound(Math.max(0.0, w.startMs / 1000 - LEAD_S), 2);
@@ -334,12 +346,25 @@ export const placePictures = (
         if (!band && lastAlt === null) {
           lastAlt = altWhy; // the nearest other word's reason
         }
+        const wid = `${w.text} ${py(w.startMs / 1000)}`;
+        tried.push(band ? { id: wid, ok: true, detail: { anchor_ms: w.startMs } } : { id: wid, ok: false, reason: 'no_band', detail: { anchor_ms: w.startMs, why: altWhy } });
         if (band) {
+          pickedWord = wid;
           moved = { from_anchor_ms: orig.anchor_ms !== null ? orig.anchor_ms : pyRound((orig.start + LEAD_S) * 1000), from_word: orig.anchor_word };
           log.push(`${name}: no band at its word (${bandWhy}); moved ${formatFixed(moved.from_anchor_ms / 1000, 2)} -> ${formatFixed(w.startMs / 1000, 2)} s (${reprStr(w.text)}, same sentence)`);
           break;
         }
       }
+      candidates?.add(() => ({
+        point: 'text_anchor',
+        subject: { id: d.id, kind: d.kind, visual: d.visual ?? null, anchor_word: orig.anchor_word, anchor_s: origS },
+        picked: pickedWord,
+        candidates: [
+          ...tried,
+          ...alternatives.slice(tried.length - 1).map((w) => ({ id: `${w.text} ${py(w.startMs / 1000)}`, ok: false, reason: 'not_tried', detail: { anchor_ms: w.startMs } })),
+        ],
+        ...(alternatives.length ? {} : { note: 'no other word in its sentence' }),
+      }));
       if (!band) {
         Object.assign(d, orig);
         if (lastAlt && lastAlt !== bandWhy) {
@@ -357,7 +382,11 @@ export const placePictures = (
 
   // at most PICTURES_MAX_PER_MIN in any 60 s, on the final starts: a supporting one goes before a key one, then the later
   for (;;) {
-    const over = picturesOverLimit(recs.map((r) => r.band.t0));
+    const over = picturesOverLimit(
+      recs.map((r) => r.band.t0),
+      candidates,
+      { on: 'band starts' }
+    );
     if (over === null) {
       break;
     }

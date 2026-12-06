@@ -80,8 +80,14 @@ import {
   TraceEntry,
   TraceService,
   TraceStep,
+  redact,
   traceMode,
+  traceSettings,
 } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service';
+import {
+  AiVideoEditStageRepository,
+  RENDER_REPORT_STAGE,
+} from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.stage.repository';
 import {
   FailureCause,
   UsageStep,
@@ -157,8 +163,8 @@ const TRACE_BATCH_MS = 10000;
 const SERVE_LOG_MS = 60 * 1000;
 const MAX_SERVED = 1000;
 
-// The most receipts (`render_report` rows) one edit keeps, and the receipts remembered by this process to answer a repeat
-// that races its first (bounded, the oldest forgotten first).
+// The most receipts (`render_report` trace rows, and stage rows since TSD-07) one edit keeps, and the receipts remembered
+// by this process to answer a repeat that races its first (bounded, the oldest forgotten first).
 const MAX_RECEIPTS = 50;
 const MAX_REMEMBERED_RECEIPTS = 1000;
 
@@ -171,6 +177,9 @@ const FAILED_TEXT = 'The AI edit could not be made for this recording.';
 const AUDIO_FAILED_TEXT = 'The audio of this recording could not be transcribed.';
 const NO_SPEECH_TEXT = 'No speech was found in this recording.';
 const NOT_STARTED_TEXT = 'The AI edit could not be started.';
+const HOLD_FAILED_TEXT = 'The credits for the AI edit could not be held.';
+// The error code an edit whose credit hold was refused is kept FAILED with (TSD-02).
+const HOLD_FAILED_CODE = 'credits_hold_failed';
 
 // The answer of `create`: the job (made now or before; `status` is where it stands now) and the credits it holds.
 export interface AiVideoEditCreated {
@@ -279,7 +288,7 @@ export class AiVideoEditsService {
   private readonly _receipts = new Set<string>();
 
   // Receives the storage of the jobs, the credits service that holds and settles their cost, the transcriber, the
-  // workflow engine and the trace every step writes to.
+  // workflow engine, the trace every step writes to and the stage rows (where each render receipt is kept whole).
   constructor(
     private _aiVideoEditsRepository: AiVideoEditsRepository,
     private _aiChargingService: AiChargingService,
@@ -292,7 +301,8 @@ export class AiVideoEditsService {
     private _brands: BrandsService,
     private _assets: EditAssetsService,
     private _aiCaptions: AiCaptionsService,
-    private _trace: TraceService
+    private _trace: TraceService,
+    private _stages: AiVideoEditStageRepository
   ) {}
 
   // The engine contract the phone renders with: the app's contract.json (the master), exactly (owner 2026-12-04). A fresh
@@ -302,9 +312,9 @@ export class AiVideoEditsService {
   }
 
   // Starts the AI edit of a recording at a level. A repeat for the same recording and level answers the job it
-  // made and holds nothing again, unless that job FAILED: then it is replaced by a new one. Refuses with 404 CAPTION_NOT_FOUND, AUDIO_NOT_FOUND or UPLOAD_NOT_FOUND, 409
+  // made and holds nothing again, unless that job FAILED: then it is set aside (kept) and a new one takes its place. Refuses with 404 CAPTION_NOT_FOUND, AUDIO_NOT_FOUND or UPLOAD_NOT_FOUND, 409
   // UPLOAD_NOT_COMPLETE, 400 AUDIO_NOT_SUPPORTED or VIDEO_TOO_LONG, 402 INSUFFICIENT_CREDITS or AI_CAP_REACHED
-  // (nothing held, no job kept) and 503 AI_EDIT_NOT_CONFIGURED. A repeat that finds its job dead ends it first.
+  // (nothing held; the job is kept FAILED and set aside, TSD-02) and 503 AI_EDIT_NOT_CONFIGURED. A repeat that finds its job dead ends it first.
   // `requestId` is the request's `x-request-id`, written on the trace rows of the call.
   async create(
     orgId: string,
@@ -343,9 +353,16 @@ export class AiVideoEditsService {
         return again;
       }
       // A failed edit is tried again: its credits were given back and its uploads deleted, so the phone sends new
-      // ones and a new job takes the recording and level
+      // ones and a new job takes the recording and level. The failed job is never deleted (TSD-02): it is kept with
+      // its stages and traces under a session of its own, out of the recording's slot.
       replaced = existing.id;
-      await this._aiVideoEditsRepository.deleteEdit(orgId, existing.id);
+      const aside = `${body.sessionId}:failed:${existing.id}`;
+      await this._aiVideoEditsRepository.setAside(orgId, existing.id, aside);
+      await this.trace(
+        existing,
+        { step: 'create', kind: 'decision', payload: { decision: 'set_aside_failed', status: existing.status, set_aside_as: aside } },
+        requestId
+      );
     }
 
     // What is charged is the length the server can read (the audio, or the caption made from it) and never less
@@ -410,7 +427,7 @@ export class AiVideoEditsService {
         await this.trace(winner, { step: 'create', kind: 'decision', payload: { decision: 'repeat_raced' } }, requestId);
         return this.repeated(winner);
       }
-      // the winner could not hold its credits and removed its row; this create holds nothing either
+      // the winner could not hold its credits and set its row aside; this create holds nothing either
       throw new AiVideoEditsException(
         409,
         'EDIT_CONFLICT',
@@ -418,12 +435,15 @@ export class AiVideoEditsService {
       );
     }
 
+    // the first row of every new edit (today's flow and flow v2 alike) says which trace mode, row cap and retention
+    // were in effect
     await this.trace(
       edit,
       {
         step: 'create',
         kind: 'input',
         payload: {
+          trace: traceSettings(),
           level: body.level,
           sourceSeconds: seconds,
           videoDurationMs: body.request.video.duration_ms,
@@ -463,8 +483,9 @@ export class AiVideoEditsService {
         metadata: { route: 'ai-edits' },
       });
     } catch (err) {
-      // Nothing is held, so nothing is made: the recording may ask again (402 passes on as it came)
-      await this._aiVideoEditsRepository.deleteEdit(orgId, edit.id);
+      // Nothing is held, so the job never starts: it is kept FAILED and set aside, so the recording may ask again (402
+      // passes on as it came). Nothing else runs on it: no credits to give back, no workflow, no upload deleted.
+      await this.setAsideRefusedHold(orgId, body.sessionId, edit, err, requestId);
       throw err;
     }
 
@@ -571,10 +592,12 @@ export class AiVideoEditsService {
     return body;
   }
 
-  // The phone's receipt of one render attempt (`render-report`): stored as a `render_report` trace row with the ids that tie
-  // it to the edit, the request and the app, and whether the body the phone parsed is the one stored as `delivered`
-  // (`hash_match`). 404 EDIT_NOT_FOUND for another workspace's edit. Idempotent per `(editId, attemptId)`: a repeat is
-  // answered `duplicate` and writes nothing. Never fails for the trace: a row that cannot be written is only logged.
+  // The phone's receipt of one render attempt (`render-report`): kept whole as a `render_report` stage row (task id = the
+  // attempt id; stage rows are kept in every trace mode, TSD-07), and as a `render_report` trace row with the ids that tie
+  // it to the edit, the request and the app, whether the body the phone parsed is the one stored as `delivered`
+  // (`hash_match`), and what the phone applied and its failed steps (`applied`, `failures`; `meta` summarises them as
+  // usual). 404 EDIT_NOT_FOUND for another workspace's edit. Idempotent per `(editId, attemptId)`: a repeat is answered
+  // `duplicate` and writes nothing. Never fails for the trace or the stage row: a row that cannot be written is only logged.
   async renderReport(
     orgId: string,
     id: string,
@@ -597,9 +620,14 @@ export class AiVideoEditsService {
     if (await this.receiptKnown(edit, body.attemptId)) {
       return { ok: true, duplicate: true };
     }
+    // the stage row's unique (edit, stage, task id) answers a repeat that raced past the checks above, also after a restart
+    if (!(await this.keepReceipt(edit.id, body))) {
+      return { ok: true, duplicate: true };
+    }
     const deliveredSha = this.deliveredSha(edit);
     const outputs = Array.isArray(body.outputs) ? body.outputs : [];
     const warnings = Array.isArray(body.warnings) ? body.warnings : [];
+    const failures = Array.isArray(body.failures) ? body.failures : [];
     await this.trace(
       edit,
       {
@@ -634,12 +662,49 @@ export class AiVideoEditsService {
           ),
           // the phone's post-render checks, stored only: they never change the row's `ok`, the edit's status or its credits
           ...(body.post_render_checks ? { post_render_checks: this.postRenderChecksOf(body.post_render_checks) } : {}),
+          // what the phone applied per ratio and in the sound mix, whole (TSD-07)
+          ...(body.applied ? { applied: body.applied } : {}),
+          // the failed media steps, keyed (`f1`, `f2`...) so the `meta` form keeps their step, code, ratio and numbers
+          ...(failures.length
+            ? {
+                failure_count: failures.length,
+                failures: Object.fromEntries(failures.map((f, i) => [`f${i + 1}`, this.failureOf(f)])),
+              }
+            : {}),
         },
       },
       requestId
     );
     await this.signalRenderReport(edit, body.attemptId);
     return { ok: true, duplicate: false };
+  }
+
+  // Keeps the whole receipt as the edit's `render_report` stage row of this attempt (redacted as a trace row is: never a
+  // credential or a signed URL query). False when the row is there already (a repeat); true when it was written, and also
+  // when it could not be (logged only: the receipt is still traced and answered).
+  private async keepReceipt(editId: string, body: AiVideoEditRenderReportDto) {
+    try {
+      const row = await this._stages.create({
+        editId,
+        stage: RENDER_REPORT_STAGE,
+        taskId: body.attemptId,
+        request: (redact(body) ?? {}) as Prisma.InputJsonValue,
+        answer: { ok: true },
+      });
+      return row !== null;
+    } catch (err) {
+      this._logger.warn(`The receipt of an edit could not be kept as a stage row: ${(err as Error)?.name}`);
+      return true;
+    }
+  }
+
+  // One failed media step as the receipt's trace row keeps it: the fields the phone sent, nothing added.
+  private failureOf(failure: NonNullable<AiVideoEditRenderReportDto['failures']>[number]) {
+    return Object.fromEntries(
+      (['step', 'code', 'rc', 'command', 'log_tail', 'exception', 'message', 'ratio', 'at_ms'] as const)
+        .filter((key) => failure[key] !== undefined && failure[key] !== null)
+        .map((key) => [key, failure[key]])
+    );
   }
 
   // The post-render checks as the receipt row keeps them: keyed (`c1`, `c2`...) with the check's name under `code`, so the `meta`
@@ -681,17 +746,25 @@ export class AiVideoEditsService {
     }
   }
 
-  // Whether the edit already has a receipt of this attempt, or its receipts are at the limit (then a new one is not kept).
-  // A trace that cannot be read says no.
+  // Whether the edit already has a receipt of this attempt, or its receipts are at the limit (then a new one is not kept):
+  // by its trace rows (also the receipts kept before TSD-07) and by the count of its `render_report` stage rows (kept in
+  // every trace mode). A trace or a count that cannot be read says no.
   private async receiptKnown(edit: StoredEdit, attemptId: string) {
     try {
       const rows = await this._trace.list(edit.organizationId, edit.id, { step: 'render_report' });
-      return (
+      if (
         rows.length >= MAX_RECEIPTS ||
         rows.some((r) => (r.payload as { attempt_id?: unknown } | null)?.attempt_id === attemptId)
-      );
+      ) {
+        return true;
+      }
     } catch (err) {
       this._logger.warn(`The receipts of an edit could not be read: ${(err as Error)?.name}`);
+    }
+    try {
+      return (await this._stages.count(edit.id, RENDER_REPORT_STAGE)) >= MAX_RECEIPTS;
+    } catch (err) {
+      this._logger.warn(`The receipt rows of an edit could not be counted: ${(err as Error)?.name}`);
       return false;
     }
   }
@@ -1874,6 +1947,66 @@ export class AiVideoEditsService {
       await dropped(failures.length ? 'all_calls_failed' : 'no_usable_answers');
     }
     return kept;
+  }
+
+  // Keeps a new edit whose credit hold was refused (TSD-02: an edit is never deleted): FAILED with `credits_hold_failed`
+  // and the hold's own cause in `log.failure`, then set aside as `<session>:hold-failed:<id>` so the recording may ask
+  // again. Nothing was held and no workflow started, so nothing is given back and no upload is deleted: the phone may
+  // send the same uploads with its next ask. The row stops naming them (their ids stay in `log.failure` and in the
+  // create input row), so the sweep of old uploads treats them as it did when this row was deleted. Never throws: the
+  // caller rethrows the hold's own error.
+  private async setAsideRefusedHold(
+    orgId: string,
+    sessionId: string,
+    edit: StoredEdit,
+    err: unknown,
+    requestId?: string
+  ) {
+    const cause = failureCause(err, 'create');
+    const failure = {
+      ...cause,
+      error_code: HOLD_FAILED_CODE,
+      hold_error_code: cause.error_code,
+      message: (err as Error)?.message ?? '',
+      client_error: HOLD_FAILED_TEXT,
+      outcome_code: 'failed',
+      audio_upload_id: edit.audioUploadId ?? null,
+      proxy_upload_ids: edit.proxyUploadIds ?? [],
+    };
+    await this.trace(edit, { step: 'create', kind: 'error', ok: false, payload: failure }, requestId);
+    try {
+      await this._aiVideoEditsRepository.updateEdit(orgId, edit.id, {
+        status: 'FAILED',
+        error: HOLD_FAILED_TEXT,
+        log: { failure } as unknown as Prisma.InputJsonValue,
+        audioUploadId: null,
+        proxyUploadIds: [],
+      });
+    } catch (writeErr) {
+      this._logger.error(`Could not keep edit ${edit.id} as FAILED after its hold was refused: ${(writeErr as Error)?.message}`);
+    }
+    // set aside even when the write above failed, so the recording's slot is free for the next ask
+    const aside = `${sessionId}:hold-failed:${edit.id}`;
+    try {
+      await this._aiVideoEditsRepository.setAside(orgId, edit.id, aside);
+    } catch (asideErr) {
+      this._logger.error(`Could not set edit ${edit.id} aside after its hold was refused: ${(asideErr as Error)?.message}`);
+    }
+    await this.trace(
+      edit,
+      {
+        step: 'create',
+        kind: 'decision',
+        payload: {
+          decision: 'set_aside_hold_failed',
+          status: 'FAILED',
+          error_code: HOLD_FAILED_CODE,
+          hold_error_code: cause.error_code,
+          set_aside_as: aside,
+        },
+      },
+      requestId
+    );
   }
 
   // The answer for an edit that exists already: where it stands now and what it holds. A deleted edit is gone for

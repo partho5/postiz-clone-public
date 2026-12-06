@@ -5,18 +5,21 @@ import { VariationAnswer } from '../../variation/ai.edit.variation';
 import { planInputsOf } from '../ai.edit.plan.inputs';
 import { BuildInput, buildOptionsOf } from './ai.edit.build';
 import { Decision, Shrink } from './ai.edit.build.types';
+import { CandidatesLog } from '../../trace/ai.edit.candidates';
 
+// `log` (diagnosis trace, TSD-04): the `build_options` row of buildOptionsOf; it changes nothing.
 export const buildInputOf = (
   inputs: NonNullable<ReturnType<typeof planInputsOf>>,
   variation: VariationAnswer,
   switches: { [name: string]: boolean | string[] | undefined } | undefined,
   ecOn: string[],
-  shrink: Shrink = {}
+  shrink: Shrink = {},
+  log?: CandidatesLog
 ): BuildInput => ({
   decisions: { palette: variation.palette, color_names: variation.color_names, items: variation.items as unknown as Decision[] },
   eventlog: inputs.eventlog as unknown as LayoutEventLog,
   words: inputs.sub.words,
   cutPoints: cutPointsOf(inputs.cuts, inputs.tm),
   jumpCutPoints: punchTimes(inputs.cuts, inputs.tm),
-  options: buildOptionsOf(switches, ecOn, shrink),
+  options: buildOptionsOf(switches, ecOn, shrink, log),
 });

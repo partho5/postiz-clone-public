@@ -40,9 +40,17 @@ jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.service',
   () => ({ AiCaptionsService: class {} })
 );
+// the trace service is a stub; its pure settings readers are the real ones (TSD-01: the create row carries them)
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.repository',
+  () => ({ AiVideoEditTraceRepository: class {} })
+);
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service',
-  () => ({ TraceService: class {} })
+  () => ({
+    ...jest.requireActual('@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service'),
+    TraceService: class {},
+  })
 );
 jest.mock('nestjs-temporal-core', () => ({ TemporalService: class {} }));
 
@@ -459,8 +467,10 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(h.charging.reserve).toHaveBeenCalledTimes(2);
     });
 
-    it('keeps no job and holds nothing when the credits do not fit (402 as it came)', async () => {
+    it('holds nothing and keeps the job FAILED and set aside when the credits do not fit (402 as it came, TSD-02)', async () => {
       const h = build();
+      const deleteEdit = jest.spyOn(h.repo, 'deleteEdit');
+      const setAside = jest.spyOn(h.repo, 'setAside');
       h.charging.reserve.mockRejectedValue(
         new HttpException(
           { statusCode: 402, code: 'INSUFFICIENT_CREDITS', message: 'short' },
@@ -472,13 +482,58 @@ describe('ai.video-editing: AiVideoEditsService', () => {
 
       expect(err.getStatus()).toBe(402);
       expect(codeOf(err)).toBe('INSUFFICIENT_CREDITS');
-      expect(h.repo.edits).toHaveLength(0);
+      // the edit is never deleted: it is kept FAILED, out of the recording's slot, its uploads named only in its log
+      expect(deleteEdit).not.toHaveBeenCalled();
+      expect(setAside).toHaveBeenCalledWith(ORG, 'edit-1', `${SESSION}:hold-failed:edit-1`);
+      expect(h.repo.edits).toHaveLength(1);
+      expect(h.repo.edits[0]).toMatchObject({
+        id: 'edit-1',
+        status: 'FAILED',
+        sessionId: `${SESSION}:hold-failed:edit-1`,
+        audioUploadId: null,
+        proxyUploadIds: [],
+        log: {
+          failure: {
+            step: 'create',
+            error_code: 'credits_hold_failed',
+            hold_error_code: 'INSUFFICIENT_CREDITS',
+            audio_upload_id: AUDIO,
+            outcome_code: 'failed',
+          },
+        },
+      });
+      // nothing else runs on it: no credits given back, no workflow, no upload deleted
       expect(h.charging.finish).not.toHaveBeenCalled();
       expect(h.start).not.toHaveBeenCalled();
+      expect(mockDeleteObject).not.toHaveBeenCalled();
+      const decision = h.trace.record.mock.calls
+        .map(([editId, entry]: [string, any]) => ({ editId, ...entry }))
+        .find((r: any) => r.step === 'create' && r.payload?.decision === 'set_aside_hold_failed');
+      expect(decision).toMatchObject({
+        editId: 'edit-1',
+        kind: 'decision',
+        payload: { status: 'FAILED', error_code: 'credits_hold_failed', hold_error_code: 'INSUFFICIENT_CREDITS' },
+      });
 
-      // the recording may ask again once the credits are there
+      // the recording may ask again once the credits are there, with the same audio
       h.charging.reserve.mockResolvedValue({ id: 'ledger-2' });
-      expect(await create(h)).toMatchObject({ status: 'PENDING' });
+      expect(await create(h)).toEqual({ id: 'edit-2', status: 'PENDING', cost: 1 });
+      expect(h.repo.edits.map((e) => [e.id, e.sessionId])).toEqual([
+        ['edit-1', `${SESSION}:hold-failed:edit-1`],
+        ['edit-2', SESSION],
+      ]);
+    });
+
+    it('throws the very error the hold threw, whatever it is, and still sets the job aside', async () => {
+      const h = build();
+      const refused = new Error('ledger down');
+      h.charging.reserve.mockRejectedValueOnce(refused);
+
+      const err = await failure(create(h));
+
+      expect(err).toBe(refused);
+      expect(h.repo.edits[0]).toMatchObject({ status: 'FAILED', sessionId: `${SESSION}:hold-failed:edit-1` });
+      expect(h.repo.edits[0].log.failure).toMatchObject({ error_code: 'credits_hold_failed', message: 'ledger down' });
     });
 
     it('refuses audio longer than AI_EDIT_MAX_SECONDS with 400 VIDEO_TOO_LONG, holding nothing', async () => {
@@ -546,18 +601,46 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(mockDeleteObject).toHaveBeenCalledWith(AUDIO_KEY);
     });
 
-    it('replaces a FAILED job with a new one when the recording asks again', async () => {
+    it('replaces a FAILED job with a new one when the recording asks again, keeping the failed one set aside (TSD-02)', async () => {
       const h = build();
+      const deleteEdit = jest.spyOn(h.repo, 'deleteEdit');
+      const setAside = jest.spyOn(h.repo, 'setAside');
       h.start.mockRejectedValueOnce(new Error('temporal down'));
       await failure(create(h));
+      const failedRows = h.trace.record.mock.calls.filter(([editId]: [string]) => editId === 'edit-1').length;
 
       const again = await create(h);
 
       expect(again).toEqual({ id: 'edit-2', status: 'PENDING', cost: 1 });
-      expect(h.repo.edits.map((e) => e.id)).toEqual(['edit-2']);
+      // both rows are kept; the failed one is out of the recording's slot with its status and log
+      expect(deleteEdit).not.toHaveBeenCalled();
+      expect(setAside).toHaveBeenCalledWith(ORG, 'edit-1', `${SESSION}:failed:edit-1`);
+      expect(h.repo.edits.map((e) => [e.id, e.sessionId, e.status])).toEqual([
+        ['edit-1', `${SESSION}:failed:edit-1`, 'FAILED'],
+        ['edit-2', SESSION, 'PENDING'],
+      ]);
+      expect(h.repo.edits[0].log.failure).toMatchObject({ client_error: 'The AI edit could not be started.' });
       expect(h.charging.reserve).toHaveBeenLastCalledWith(
         expect.objectContaining({ idempotencyKey: 'ai:edit:edit-2' })
       );
+      const traced = h.trace.record.mock.calls.map(([editId, entry]: [string, any]) => ({ editId, ...entry }));
+      // the decision is written on the failed edit, before any row of the new job
+      const aside = traced.findIndex((r: any) => r.payload?.decision === 'set_aside_failed');
+      expect(aside).toBe(failedRows);
+      expect(traced[aside]).toMatchObject({
+        editId: 'edit-1',
+        step: 'create',
+        kind: 'decision',
+        payload: { decision: 'set_aside_failed', status: 'FAILED', set_aside_as: `${SESSION}:failed:edit-1` },
+      });
+      expect(traced.slice(aside + 1).every((r: any) => r.editId === 'edit-2')).toBe(true);
+      // `replaced` keeps its meaning: the new job names the job it replaces
+      expect(traced.find((r: any) => r.editId === 'edit-2' && r.step === 'create' && r.kind === 'input').payload)
+        .toMatchObject({ replacedEditId: 'edit-1' });
+      expect(traced.find((r: any) => r.editId === 'edit-2' && r.payload?.decision === 'replaced_failed_edit')).toBeDefined();
+
+      // a repeat now answers the new job, never the set-aside one
+      expect((await create(h)).id).toBe('edit-2');
     });
 
     it('starts a new flow v2 job when the recording\'s job at that level was made by today\'s flow, keeping the old one', async () => {
@@ -1456,6 +1539,60 @@ describe('ai.video-editing: AiVideoEditsService', () => {
         requestId: 'req-42',
       });
       expect(decision(h, 'create', 'new_edit')?.payload).toMatchObject({ caption_reuse: false, uploads_accepted: 1 });
+    });
+
+    describe('the trace settings on the first row of every edit (TSD-01)', () => {
+      const KEYS = ['AI_EDIT_TRACE', 'AI_EDIT_TRACE_MAX_BYTES', 'AI_EDIT_TRACE_DAYS'];
+      const saved: Record<string, string | undefined> = {};
+      beforeEach(() => {
+        KEYS.forEach((key) => {
+          saved[key] = process.env[key];
+          delete process.env[key];
+        });
+      });
+      afterEach(() => {
+        KEYS.forEach((key) => (saved[key] === undefined ? delete process.env[key] : (process.env[key] = saved[key])));
+      });
+
+      // The first row written for an edit: its create input row.
+      const firstRow = (h: Harness, editId: string) =>
+        rows(h).find((r: any) => r.editId === editId && r.step === 'create');
+
+      it('carries the defaults in full mode: full, 8 MiB, 365 days', async () => {
+        const h = build();
+        await create(h);
+
+        const first = firstRow(h, 'edit-1');
+        expect(first.kind).toBe('input');
+        expect(first.payload.trace).toEqual({ mode: 'full', max_bytes: 8388608, days: 365 });
+      });
+
+      it('carries the values in effect in meta mode, on a flow v2 job and on a new edit replacing a failed one', async () => {
+        process.env.AI_EDIT_TRACE = 'meta';
+        process.env.AI_EDIT_TRACE_MAX_BYTES = '1000000';
+        process.env.AI_EDIT_TRACE_DAYS = '30';
+        const settings = { mode: 'meta', max_bytes: 1000000, days: 30 };
+        const h = build();
+        h.start.mockRejectedValueOnce(new Error('temporal down'));
+        await failure(create(h));
+        await create(h);
+        await create(h, { request: { ...REQUEST, flow: 'v2' } });
+
+        expect(firstRow(h, 'edit-1').payload.trace).toEqual(settings);
+        expect(firstRow(h, 'edit-2').payload).toMatchObject({ trace: settings, replacedEditId: 'edit-1' });
+        expect(h.start.mock.calls[h.start.mock.calls.length - 1][0]).toBe('aiVideoEditWorkflowV200');
+        expect(firstRow(h, 'edit-3').payload.trace).toEqual(settings);
+        expect(firstRow(h, 'edit-3').kind).toBe('input');
+      });
+
+      it('is only on the first row: a repeat answers the job without it', async () => {
+        const h = build();
+        await create(h);
+        await create(h);
+
+        expect(rows(h, 'create').filter((r: any) => r.payload.trace)).toHaveLength(1);
+        expect(decision(h, 'create', 'repeat')?.payload.trace).toBeUndefined();
+      });
     });
 
     it('traces a repeat of the same recording as a decision on the job it answers', async () => {

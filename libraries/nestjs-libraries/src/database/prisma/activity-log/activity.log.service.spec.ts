@@ -1,5 +1,5 @@
 // api.activity-log (S2-S4): what an upload keeps, the merge of a device's anonymous rows into a user, the
-// timeline text and the 90-day purge. Runs on a hand-made repository; needs no database.
+// timeline text and the 365-day purge. Runs on a hand-made repository; needs no database.
 import {
   ActivityLogService,
   cleanEvent,
@@ -134,10 +134,10 @@ describe('api.activity-log: ActivityLogService', () => {
     expect(repo.claimDevice).toHaveBeenCalled();
   });
 
-  it('purges what was received more than 90 days ago', async () => {
+  it('purges what was received more than 365 days ago', async () => {
     await expect(service.deleteExpired(NOW)).resolves.toEqual({ deleted: 3 });
     expect(repo.deleteReceivedBefore).toHaveBeenCalledWith(
-      new Date('2026-07-22T12:00:00Z')
+      new Date('2025-10-20T12:00:00Z')
     );
   });
 

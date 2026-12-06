@@ -104,11 +104,12 @@ async function start() {
     next();
   });
 
-  // The phone's render receipt is codes and ids: a body over 64 KB is refused (413) before it is read.
+  // The phone's render receipt: codes and ids, plus (TSD-07) what it applied per ratio and its failed media steps with their
+  // commands and log tails, so up to 8 MB; a bigger body is refused (413) before it is read.
   app.use(
     '/public/v1/ai-edits/:id/render-report',
     (req: any, res: any, next: any) => {
-      json({ limit: '64kb' })(req, res, next);
+      json({ limit: '8mb' })(req, res, next);
     }
   );
 

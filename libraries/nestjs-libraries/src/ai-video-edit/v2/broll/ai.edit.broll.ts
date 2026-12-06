@@ -23,6 +23,7 @@ import {
   transcript,
 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/ai.edit.transcript';
 import { brollPrompt } from '@gitroom/nestjs-libraries/ai-video-edit/v2/broll/ai.edit.broll.prompts';
+import { Candidate, CandidatesLog } from '@gitroom/nestjs-libraries/ai-video-edit/v2/trace/ai.edit.candidates';
 
 // sim: broll.py constants.
 export const CHUNK_MIN_MS = 8000; // a chunk's length (it ends at a sentence end) ...
@@ -323,44 +324,77 @@ const idText = (id: unknown) => (id === undefined || id === null ? 'None' : Stri
 
 // sim: broll.py:pexels_pick. [pick or null, log lines]. Walk the results in order; skip the wrong orientation, a video below 1080x1920, an id already
 // used in this video, and one with no 1080x1920 mp4 file; prefer a duration of needS + 1 or more (else the first valid one). First match wins: no
-// model pick. A failed search is no pick (the sim's RuntimeError).
+// model pick. A failed search is no pick (the sim's RuntimeError). `candidates` (diagnosis trace, TSD-05): one `broll_pick` row with every result looked
+// at and why it is out (`subject` names the chunk and the show it was searched for); it changes nothing.
 export const pexelsPick = async (
   query: string,
   needS: number,
   used: ReadonlySet<number>,
-  search: (query: string) => Promise<PexelsVideo[]>
+  search: (query: string) => Promise<PexelsVideo[]>,
+  candidates?: CandidatesLog,
+  subject: Record<string, unknown> = {}
 ): Promise<{ pick: PexelsPick | null; log: string[] }> => {
   let videos: PexelsVideo[];
   try {
     videos = await search(query);
   } catch (err) {
     if (err instanceof PexelsError) {
+      candidates?.add(() => ({ point: 'broll_pick', subject: { ...subject, query, need_s: needS }, picked: null, candidates: [], note: `search_failed: ${err.message}` }));
       return { pick: null, log: [`search ${reprStr(query)}: ${err.message}`] };
     }
     throw err;
   }
   const log: string[] = [];
   const valid: Array<[PexelsVideo, PexelsFile]> = [];
-  for (const v of videos) {
+  // the reason each result is out (TSD-05), by its place in the results; the ones that pass are ranked below
+  const out = new Map<number, string>();
+  videos.forEach((v, k) => {
     const w = v.width || 0;
     const h = v.height || 0;
     if (h <= w) {
       log.push(`  skip ${idText(v.id)}: not portrait`);
+      out.set(k, 'not_portrait');
     } else if (w < OUT_W || h < OUT_H) {
       log.push(`  skip ${idText(v.id)}: ${w}x${h} is below ${OUT_W}x${OUT_H}`);
+      out.set(k, 'too_small');
     } else if (used.has(v.id as number)) {
       log.push(`  skip ${idText(v.id)}: already used in this video`);
+      out.set(k, 'already_used');
     } else {
       const f = bestFile(v);
       if (f === null) {
         log.push(`  skip ${idText(v.id)}: no ${OUT_W}x${OUT_H} mp4 file`);
+        out.set(k, 'no_mp4_at_size');
       } else {
         valid.push([v, f]);
       }
     }
-  }
+  });
   const long = valid.filter(([v]) => (v.duration || 0) >= needS + 1);
   const pool = long.length ? long : valid;
+  candidates?.add(() => {
+    const fileOf = new Map(valid.map(([vv, ff]) => [vv, ff]));
+    const won = pool.length ? pool[0][0] : null;
+    return {
+      point: 'broll_pick',
+      subject: { ...subject, query, need_s: needS, results: videos.length, long_enough: long.length },
+      picked: won ? idText(won.id) : null,
+      candidates: videos.map((vv, k): Candidate => {
+        const detail = { w: vv.width || 0, h: vv.height || 0, duration_s: vv.duration || 0 };
+        const reason = out.get(k);
+        if (reason) {
+          return { id: idText(vv.id), ok: false, reason, detail };
+        }
+        const ff = fileOf.get(vv)!;
+        const file = { w: ff.width, h: ff.height };
+        // first match wins (no score): one that passed loses by being shorter than the window + 1 s while a long one exists, or by coming later
+        return vv === won
+          ? { id: idText(vv.id), ok: true, detail: { ...detail, file } }
+          : { id: idText(vv.id), ok: true, reason: long.length && !long.some(([lv]) => lv === vv) ? 'shorter_than_window' : 'later_result', detail: { ...detail, file } };
+      }),
+      ...(won ? {} : { note: 'none_usable' }),
+    };
+  });
   if (!pool.length) {
     return { pick: null, log: [`search ${reprStr(query)}: ${videos.length} results, none usable`, ...log] };
   }
@@ -370,10 +404,12 @@ export const pexelsPick = async (
 };
 
 // sim: broll.py:pick_for_choice. The clip for one choice: `show`, then `show_backup`; none usable -> null and the choice is skipped (no generic search).
+// `candidates` (diagnosis trace, TSD-05): a `broll_pick` row per query searched.
 export const pickForChoice = async (
-  choice: Pick<BrollChoice, 'show' | 'start_ms' | 'end_ms'> & { show_backup?: string | null },
+  choice: Pick<BrollChoice, 'show' | 'start_ms' | 'end_ms'> & { show_backup?: string | null; chunk?: string },
   used: ReadonlySet<number>,
-  search: (query: string) => Promise<PexelsVideo[]>
+  search: (query: string) => Promise<PexelsVideo[]>,
+  candidates?: CandidatesLog
 ): Promise<{ pick: PexelsPick | null; log: string[] }> => {
   const need = (choice.end_ms - choice.start_ms) / 1000;
   const log: string[] = [];
@@ -384,7 +420,7 @@ export const pickForChoice = async (
     if (!pyStrip(query)) {
       continue;
     }
-    const found = await pexelsPick(query, need, used, search);
+    const found = await pexelsPick(query, need, used, search, candidates, { chunk: choice.chunk ?? null, show: choice.show, which });
     log.push(...found.log);
     if (found.pick) {
       return { pick: { ...found.pick, which }, log };
@@ -498,10 +534,18 @@ export const brollStateOf = (stored: unknown): BrollState | null => {
 };
 
 // sim: broll.py:run, the cut's end. The phone's answer for the clip being cut: a clip that was cut is kept and its Pexels id is used from now on (Q11 a);
-// anything else (a clip not cut, no answer for it) leaves the choice without a clip and the id free. The task is settled once.
-export const settleClip = (state: BrollState, taskId: string, clips: PhoneClip[] | null | undefined): void => {
+// anything else (a clip not cut, no answer for it) leaves the choice without a clip and the id free. The task is settled once. `candidates` (diagnosis
+// trace, TSD-05): a `broll_settle` row (what the phone answered and whether the clip was kept) and a `broll_skipped` row for a choice left without a clip.
+export const settleClip = (state: BrollState, taskId: string, clips: PhoneClip[] | null | undefined, candidates?: CandidatesLog): void => {
   const pending = state.pending;
   if (!pending || state.answered.includes(taskId)) {
+    candidates?.add(() => ({
+      point: 'broll_settle',
+      subject: { task_id: taskId, chunk: pending?.chunk ?? null },
+      picked: null,
+      candidates: [],
+      note: pending ? 'already_settled' : 'nothing_pending',
+    }));
     return;
   }
   const got = (clips ?? []).find((c) => c.chunk === pending.chunk);
@@ -513,20 +557,43 @@ export const settleClip = (state: BrollState, taskId: string, clips: PhoneClip[]
     state.skipped.push({ chunk: pending.chunk, show: pending.show, why });
     state.log.push(`  skipped: ${why}`);
   }
+  candidates?.add(() => {
+    const kept = !!(got?.ok && got.cut);
+    // the phone's own code when it sent one; else what was missing
+    const reason = kept ? undefined : !got ? 'no_answer_for_chunk' : got.ok ? 'no_cut_given' : got.why ? `phone:${got.why}` : 'phone_not_cut';
+    return {
+      point: 'broll_settle',
+      subject: { task_id: taskId, chunk: pending.chunk, show: pending.show, asset_id: pending.item.asset_id },
+      picked: kept ? String(pending.pick.id) : null,
+      candidates: [
+        {
+          id: String(pending.pick.id),
+          ok: kept,
+          ...(reason ? { reason } : {}),
+          detail: { answered: !!got, phone_ok: got?.ok ?? null, cut: got?.cut ?? null, cut_ms: got?.cut_ms ?? null, asked_cut_ms: pending.item.cut_ms },
+        },
+      ],
+    };
+  });
+  if (!(got?.ok && got.cut)) {
+    candidates?.add(() => ({ point: 'broll_skipped', subject: { chunk: pending.chunk, show: pending.show }, picked: null, candidates: [], note: state.skipped[state.skipped.length - 1].why }));
+  }
   state.answered.push(taskId);
   state.pending = null;
 };
 
 // sim: broll.py:run, per choice. Picks the clip of the next choice that has one (a choice with none is skipped and logged, the edit goes on) and
-// answers the item the phone is told to cut; null when no choice is left. `search` is the Pexels search.
-export const pickNext = async (state: BrollState, search: (query: string) => Promise<PexelsVideo[]>): Promise<CutBrollItem | null> => {
+// answers the item the phone is told to cut; null when no choice is left. `search` is the Pexels search. `candidates` (diagnosis trace, TSD-05): the
+// `broll_pick` rows of every search and a `broll_skipped` row for a choice with no usable clip.
+export const pickNext = async (state: BrollState, search: (query: string) => Promise<PexelsVideo[]>, candidates?: CandidatesLog): Promise<CutBrollItem | null> => {
   while (state.next < state.choices.length) {
     const choice = state.choices[state.next];
     state.next += 1;
-    const { pick, log } = await pickForChoice(choice, new Set(state.used), search);
+    const { pick, log } = await pickForChoice(choice, new Set(state.used), search, candidates);
     state.log.push(`${choice.chunk} ${reprStr(choice.show)}:`, ...log.map((line) => `  ${line}`));
     if (!pick) {
       state.skipped.push({ chunk: choice.chunk, show: choice.show, why: 'no usable Pexels clip (show and backup)' });
+      candidates?.add(() => ({ point: 'broll_skipped', subject: { chunk: choice.chunk, show: choice.show }, picked: null, candidates: [], note: state.skipped[state.skipped.length - 1].why }));
       continue;
     }
     // the clips cut so far number the next one, so a clip that failed leaves no gap

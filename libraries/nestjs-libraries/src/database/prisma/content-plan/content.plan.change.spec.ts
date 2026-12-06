@@ -149,10 +149,16 @@ class FakeRepository {
       this.weeks.find((week) => week.id === carry.weekId).carryIn = carry.items;
     }
   };
-  markRecorded = async (orgId: string, dayId: string, at: Date) => {
+  markRecorded = async (orgId: string, dayId: string, at: Date, recordedById?: string) => {
     const day = this.days.find((known) => known.id === dayId && known.organizationId === orgId);
     if (day && day.status !== 'RECORDED') {
-      Object.assign(day, { status: 'RECORDED', busy: false, recordedAt: at, version: day.version + 1 });
+      Object.assign(day, {
+        status: 'RECORDED',
+        busy: false,
+        recordedAt: at,
+        recordedById: recordedById ?? null,
+        version: day.version + 1,
+      });
     }
   };
   saveVideosPerWeek = async (_id: string, videosPerWeek: number) => {

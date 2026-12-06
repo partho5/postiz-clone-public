@@ -9,6 +9,7 @@ import { CONTRACT_MIRROR, ContractEffect } from '../data/contract.mirror';
 import { SubtitleWord, spokenWords } from '../plan/ai.edit.transcript';
 import { TimeMap, TimeMapCut } from '../plan/ai.edit.timemap';
 import { formatFixed, formatG, pyRound } from '../py/format';
+import { Candidate, CandidatesLog, CandidatesRow } from '../trace/ai.edit.candidates';
 import {
   BAND_AFTER_SLIDE_S,
   BAND_END_GUARD_S,
@@ -233,9 +234,51 @@ export const pEnum = (item: Pick<LayoutItem, 'params'>, entry: ContractEffect | 
   return typeof v === 'string' && (!allowed || !allowed.length || allowed.includes(v)) ? v : d;
 };
 
+// The `layout_face_move` row of faceMovePose, or null when the pose follows the params as written (nothing is added then). Reads only.
+const faceMoveRow = (item: LayoutItem & { effect: string }, entry: ContractEffect | undefined, t: number, c: Circle): CandidatesRow | null => {
+  const eid = item.effect;
+  const [, , rw, rh] = c;
+  const looked: Candidate[] = [];
+  // the enum params the pose reads, with the fallbacks faceMovePose uses
+  const enums: Array<[string, string]> = eid === 'f_roll' ? [['direction', 'right']] : eid === 'f_step_aside' ? [['direction', 'down']] : eid === 'f_dodge' ? [['to', 'left']] : [];
+  for (const [key, fallback] of enums) {
+    const asked = (item.params ?? {})[key];
+    const used = pEnum(item, entry, key, fallback);
+    if (asked !== undefined && asked !== used) {
+      looked.push({ id: key, ok: false, reason: 'not_allowed', detail: { asked, used } });
+    }
+  }
+  if (eid === 'f_hero') {
+    const want = Math.max(1.0, pNum(item, entry, 'scale_to', 1.4));
+    let sc = want;
+    if (rw > 0) {
+      sc = Math.min(sc, 0.5 / rw);
+    }
+    if (rh > 0) {
+      sc = Math.min(sc, 0.5 / rh);
+    }
+    sc = Math.max(1.0, sc);
+    if (sc !== want) {
+      looked.push({ id: 'scale_to', ok: true, reason: 'held_inside_frame', detail: { asked: want, used: sc, face_w: rw, face_h: rh } });
+    }
+  }
+  if (!looked.length) {
+    return null;
+  }
+  return {
+    point: 'layout_face_move',
+    subject: { effect: eid, start_ms: item.start_ms, end_ms: item.end_ms, t_ms: t },
+    picked: null,
+    candidates: looked,
+  };
+};
+
 // sim: layout.py:face_move_pose: the face copy during a move at output time t, given the home circle c = [cx, cy, rw, rh] in output fractions:
-// a list of circles (empty when the face is off screen). Ported from the renderer's FaceMove subclasses.
-export const faceMovePose = (item: LayoutItem & { effect: string }, entry: ContractEffect | undefined, t: number, c: Circle): Circle[] => {
+// a list of circles (empty when the face is off screen). Ported from the renderer's FaceMove subclasses. With a `log` (diagnosis trace, TSD-04), one
+// `layout_face_move` row when the pose does not follow the move's params as written: an enum value the contract does not allow (the default is used)
+// or the f_hero scale held so the face stays inside the frame. The log changes nothing.
+export const faceMovePose = (item: LayoutItem & { effect: string }, entry: ContractEffect | undefined, t: number, c: Circle, log?: CandidatesLog): Circle[] => {
+  log?.add(() => faceMoveRow(item, entry, t, c));
   const eid = item.effect;
   const s = item.start_ms;
   const e = item.end_ms;
@@ -356,6 +399,10 @@ export class Layout {
   readonly words: SubtitleWord[];
   // The output ms of every cut: a run sets it (sim: layout.cut_points(run_dir)); a band may not enter there.
   cutPoints: number[] = [];
+  // Diagnosis trace (TSD-04): a build sets it so the face moves' `layout_face_move` rows are written, once per move and ratio (the first time a pose
+  // is looked at). Null: nothing is collected. Reading it never changes a box.
+  candidates: CandidatesLog | null = null;
+  private readonly posesLogged = new Set<string>();
 
   constructor(input: LayoutInput) {
     const video = input.eventlog?.video;
@@ -498,7 +545,16 @@ export class Layout {
       if (moving.length) {
         // the baked circle is painted over; the copy is where the move puts it
         const m = moving[moving.length - 1];
-        for (const c of faceMovePose(m as LayoutItem & { effect: string }, ENTRIES.get(m.effect as string), t, home)) {
+        // the trace's row of this move, the first time it is looked at in this ratio (diagnosis only)
+        let poseLog: CandidatesLog | undefined;
+        if (this.candidates) {
+          const key = `${ratio}|${m.effect}|${m.start_ms}|${m.end_ms}`;
+          if (!this.posesLogged.has(key)) {
+            this.posesLogged.add(key);
+            poseLog = this.candidates;
+          }
+        }
+        for (const c of faceMovePose(m as LayoutItem & { effect: string }, ENTRIES.get(m.effect as string), t, home, poseLog)) {
           res.push([`face (${m.effect})`, ['circle', ...c]]);
         }
       } else {
@@ -758,8 +814,9 @@ export class Layout {
   // ---- text boxes and the clear-box check (TS2-12, guide Step 21) ----
 
   // sim: Layout.text_box: where the phone draws a one-line text of `zone` at time t: output rect [x0, y0, x1, y1], or null when it fits nowhere
-  // (the phone skips it). The phone's maths: the zone's centre in the safe rect, pushed off the home face.
-  textBox(zone: string, t: number, ratio: string = '9:16', zones?: { [zone: string]: [number, number] }): Rect | null {
+  // (the phone skips it). The phone's maths: the zone's centre in the safe rect, pushed off the home face. `log` (diagnosis trace, TSD-04): the
+  // `layout_text_place` row of phonePlace when the box is pushed off the face or fits nowhere; it changes nothing.
+  textBox(zone: string, t: number, ratio: string = '9:16', zones?: { [zone: string]: [number, number] }, log?: CandidatesLog): Rect | null {
     const f = this.frames[ratio];
     const ow = f.out_w;
     const oh = f.out_h;
@@ -769,7 +826,7 @@ export class Layout {
     const home = this.faceHome(t, ratio);
     const circle: [number, number, number] | null = home ? [home[0] * ow, home[1] * oh, home[2] * ow] : null;
     const want: [number, number] = [(safe.x0 + zx * (safe.x1 - safe.x0)) * ow, (safe.y0 + zy * (safe.y1 - safe.y0)) * oh];
-    const p = phonePlace(want, half, safe, ow, oh, circle);
+    const p = phonePlace(want, half, safe, ow, oh, circle, log, { zone, t_ms: t, ratio });
     if (p === null) {
       return null;
     }
@@ -929,14 +986,18 @@ export class Layout {
 }
 
 // sim: layout.py:phone_place (s0_facts.place = the phone's TextPlacement.place), in output pixels: the centre of a text box of half size `half` nearest
-// to `want` that stays in the safe rect and clear of the face circle [cx, cy, r], or null.
+// to `want` that stays in the safe rect and clear of the face circle [cx, cy, r], or null. With a `log` (diagnosis trace, TSD-04), one
+// `layout_text_place` row when the box cannot stay where the zone puts it (`on_face`): where it went (moved up / down / sideways, by how many pixels)
+// or that it fits nowhere. `about` goes into the row's subject. The log changes nothing.
 export const phonePlace = (
   want: [number, number],
   half: [number, number],
   safe: { x0: number; x1: number; y0: number; y1: number },
   outW: number,
   outH: number,
-  circle: [number, number, number] | null
+  circle: [number, number, number] | null,
+  log?: CandidatesLog,
+  about: { [key: string]: unknown } = {}
 ): [number, number] | null => {
   const clamp = (c: number, h: number, lo: number, hi: number) => (h * 2 >= hi - lo ? (lo + hi) / 2 : Math.max(lo + h, Math.min(hi - h, c)));
   const clear = (x: number, y: number) => {
@@ -952,6 +1013,20 @@ export const phonePlace = (
   const s = [safe.x0 * outW, safe.y0 * outH, safe.x1 * outW, safe.y1 * outH];
   const x = clamp(want[0], half[0], s[0], s[2]);
   const y = clamp(want[1], half[1], s[1], s[3]);
+  // the row of a box the face pushed (diagnosis only)
+  const moved = (at: [number, number] | null, axis: string | null, byPx: number | null): [number, number] | null => {
+    log?.add(() => ({
+      point: 'layout_text_place',
+      subject: { ...about, want_px: want, half_px: half, face_px: circle },
+      picked: at ? `${axis} ${formatFixed(byPx as number, 1)} px` : null,
+      candidates: [
+        { id: 'at_zone', ok: false, reason: 'on_face', detail: { x, y } },
+        at ? { id: `${axis} ${formatFixed(byPx as number, 1)} px`, ok: true, detail: { x: at[0], y: at[1], axis, by_px: byPx } } : { id: 'any_shift', ok: false, reason: 'no_clear_place' },
+      ],
+      ...(at ? {} : { note: 'fits nowhere off the face: the phone skips it' }),
+    }));
+    return at;
+  };
   if (clear(x, y)) {
     return [x, y];
   }
@@ -960,7 +1035,7 @@ export const phonePlace = (
     for (const sign of [-1, 1]) {
       const cy = clamp(y + sign * d, half[1], s[1], s[3]);
       if (clear(x, cy)) {
-        return [x, cy];
+        return moved([x, cy], sign < 0 ? 'up' : 'down', d);
       }
     }
     d += 0.02 * outH;
@@ -970,12 +1045,12 @@ export const phonePlace = (
     for (const sign of [-1, 1]) {
       const cx = clamp(x + sign * d, half[0], s[0], s[2]);
       if (clear(cx, y)) {
-        return [cx, y];
+        return moved([cx, y], sign < 0 ? 'left' : 'right', d);
       }
     }
     d += 0.02 * outW;
   }
-  return null;
+  return moved(null, null, null);
 };
 
 // sim: layout.py:idle_stretches: the stretches longer than limitS with no visible change, [start ms, end ms] (single source section 2, "the screen
@@ -1028,11 +1103,19 @@ export const punchTimes = (cuts: TimeMapCut[], tm: TimeMap): number[] =>
     .sort((a, b) => a - b);
 
 // sim: layout.py:pictures_over_limit: the start (ms) of the first PICTURES_WINDOW_S window that holds more than PICTURES_MAX_PER_MIN picture starts, or null.
-export const picturesOverLimit = (startsMs: readonly number[]): number | null => {
+// With a `log` (diagnosis trace, TSD-04), one `layout_pictures_over_limit` row when a window is over: the starts in it (`over_limit`). `about` goes into
+// the row's subject. The log changes nothing.
+export const picturesOverLimit = (startsMs: readonly number[], log?: CandidatesLog, about: { [key: string]: unknown } = {}): number | null => {
   const s = [...startsMs].sort((a, b) => a - b);
   const win = PICTURES_WINDOW_S * 1000;
   for (const a of s) {
     if (s.filter((x) => a <= x && x < a + win).length > PICTURES_MAX_PER_MIN) {
+      log?.add(() => ({
+        point: 'layout_pictures_over_limit',
+        subject: { ...about, window_from_ms: a, window_s: PICTURES_WINDOW_S, max: PICTURES_MAX_PER_MIN },
+        picked: null,
+        candidates: s.filter((x) => a <= x && x < a + win).map((x) => ({ id: `${x} ms`, ok: false, reason: 'over_limit', detail: { start_ms: x } })),
+      }));
       return a;
     }
   }

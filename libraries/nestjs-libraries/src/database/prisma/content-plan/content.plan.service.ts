@@ -386,14 +386,15 @@ export class ContentPlanService {
     return this.dayView(await this.dayOfOrganization(org, dayId));
   }
 
-  // Marks a video as recorded (an AI day, or else an instant idea); one that is recorded already is answered as it is.
-  async recorded(org: PlanOrganization, dayId: string): Promise<PlanDayView> {
+  // Marks a video as recorded (an AI day, or else an instant idea) by the signed-in user who reported it, kept for the
+  // user's video timeline; one that is recorded already is answered as it is.
+  async recorded(org: PlanOrganization, dayId: string, userId?: string): Promise<PlanDayView> {
     const day = await this._contentPlanRepository.dayOfOrganization(org.id, dayId);
     if (!day) {
-      return this.instantRecorded(org, dayId);
+      return this.instantRecorded(org, dayId, userId);
     }
     if (day.status !== 'RECORDED') {
-      await this._contentPlanRepository.markRecorded(org.id, day.id, new Date());
+      await this._contentPlanRepository.markRecorded(org.id, day.id, new Date(), userId);
     }
     return this.dayView(await this.dayOfOrganization(org, dayId));
   }
@@ -1136,13 +1137,17 @@ export class ContentPlanService {
 
   // Marks an instant idea of the workspace as recorded, answering as a day; 404 DAY_NOT_FOUND when there is no such row (a
   // draft is not a video yet).
-  private async instantRecorded(org: PlanOrganization, id: string): Promise<PlanDayView> {
+  private async instantRecorded(
+    org: PlanOrganization,
+    id: string,
+    userId?: string
+  ): Promise<PlanDayView> {
     const idea = await this._contentPlanRepository.getInstantIdea(org.id, id);
     if (!idea || idea.status === 'DRAFT') {
       throw new PlanNotFoundException('DAY_NOT_FOUND');
     }
     if (idea.status !== 'RECORDED') {
-      await this._contentPlanRepository.markInstantRecorded(org.id, id, new Date());
+      await this._contentPlanRepository.markInstantRecorded(org.id, id, new Date(), userId);
     }
     return this.instantDayView(
       (await this._contentPlanRepository.getInstantIdea(org.id, id)) as PlanInstantIdea,

@@ -5,6 +5,7 @@ import { Decision } from '../plan/build/ai.edit.build.types';
 import { AssetFor } from '../plan/build/ai.edit.build';
 import { MeasuredPicture } from './ai.edit.pictures.band';
 import { PictureArt, PictureAsset, PictureJob, SearchHit, cacheKeyOf } from './ai.edit.pictures';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 
 // The most checks one `check_icons` task carries (the route's limit, `AI_EDIT_MAX_PICTURES`). The first tries of every picture come first, so a cut costs
 // the later tries of the last pictures: a try the phone did not check has no kept hit.
@@ -123,29 +124,70 @@ export const artIsKept = (art: PictureArt): boolean => !UNREADABLE.some((why) =>
 export const CLIP_DEFAULT_MS = 2000;
 
 // Reads the phone's answer of a `measure_pictures` task: the measures of the assets that were asked (an asset not asked for, or with no usable art or trim,
-// is left out: its picture is then left out of the plan). A clip's length is the phone's `ms`, else the cache's, else the default.
-export const settleMeasures = (state: PicturesState, request: unknown): void => {
+// is left out: its picture is then left out of the plan). A clip's length is the phone's `ms`, else the cache's, else the default. `candidates`
+// (diagnosis trace, TSD-05): one `picture_measure` row: every measure the phone sent, kept or why not, and every asked asset it did not send.
+export const settleMeasures = (state: PicturesState, request: unknown, candidates?: CandidatesLog): void => {
   const sent = (request as { assets?: Array<{ asset_uuid?: unknown; ms?: unknown; art?: PictureArt; trimmed?: PictureMeasure['trim'] }> } | null)?.assets;
+  const seen: Array<{ id: unknown; ok: boolean; reason?: string; detail: Record<string, unknown> }> = [];
   for (const a of Array.isArray(sent) ? sent : []) {
     const asked = state.measure_items.find((m) => m.asset_uuid === a?.asset_uuid);
-    if (!asked) continue;
+    if (!asked) {
+      seen.push({ id: a?.asset_uuid, ok: false, reason: 'not_asked', detail: {} });
+      continue;
+    }
     const art = validArt(a.art) ? a.art : asked.art;
     const t = a.trimmed;
     if (!art || !t || typeof t.asset_id !== 'string' || !isBox(t.bbox) || typeof t.aspect !== 'number' || !(t.aspect > 0) || typeof t.trimmed !== 'boolean') {
       state.log.push(`the phone's measure of ${asked.asset_uuid} is not usable, its picture is left out`);
+      seen.push({ id: asked.asset_uuid, ok: false, reason: measureFault(art, t), detail: { phone_art: a.art !== undefined, phone_art_valid: validArt(a.art), cache_art: !!asked.art } });
       continue;
     }
     const ms = asked.lottie ? (typeof a.ms === 'number' && a.ms >= 0 ? Math.trunc(a.ms) : (asked.ms ?? CLIP_DEFAULT_MS)) : undefined;
     state.measures[asked.asset_uuid] = { ...(ms !== undefined ? { ms } : {}), art, trim: { asset_id: t.asset_id, aspect: t.aspect, bbox: t.bbox, trimmed: t.trimmed } };
+    seen.push({ id: asked.asset_uuid, ok: true, detail: { art_from: validArt(a.art) ? 'phone' : 'cache', ...(ms !== undefined ? { ms, ms_from: typeof a.ms === 'number' && a.ms >= 0 ? 'phone' : asked.ms !== undefined ? 'cache' : 'default' } : {}), trimmed: t.trimmed } });
   }
+  candidates?.add(() => {
+    const sentIds = new Set(seen.map((x) => x.id));
+    const missing = state.measure_items.filter((m) => !sentIds.has(m.asset_uuid)).map((m) => ({ id: m.asset_uuid, ok: false, reason: 'not_sent', detail: {} }));
+    return {
+      point: 'picture_measure',
+      subject: { asked: state.measure_items.length, sent: Array.isArray(sent) ? sent.length : 0 },
+      picked: null,
+      candidates: [...seen.map((x) => ({ ...x, id: String(x.id) })), ...missing],
+    };
+  });
 };
 
-// What the cache should hold of an asset once measured: the clip's length and the art (only an art the sim would cache).
-export const measuredAsset = (asset: PictureAsset, measure: PictureMeasure): PictureAsset => ({
-  ...asset,
-  ...(measure.ms !== undefined ? { ms: measure.ms } : {}),
-  ...(measure.art && artIsKept(measure.art) ? { art: measure.art } : {}),
-});
+// Why a measure is not usable (TSD-05), in the order settleMeasures checks it.
+const measureFault = (art: PictureArt | undefined, t: PictureMeasure['trim'] | undefined): string => {
+  if (!art) return 'no_art';
+  if (!t) return 'no_trim';
+  if (typeof t.asset_id !== 'string') return 'trim_no_asset_id';
+  if (!isBox(t.bbox)) return 'trim_bad_bbox';
+  if (typeof t.aspect !== 'number' || !(t.aspect > 0)) return 'trim_bad_aspect';
+  return 'trim_no_trimmed_flag';
+};
+
+// What the cache should hold of an asset once measured: the clip's length and the art (only an art the sim would cache). `candidates` (diagnosis
+// trace, TSD-05): a `picture_art_kept` row: the art cached, or not (`unreadable:<the phone's reason prefix>`).
+export const measuredAsset = (asset: PictureAsset, measure: PictureMeasure, candidates?: CandidatesLog): PictureAsset => {
+  candidates?.add(() => {
+    if (!measure.art) return null;
+    const kept = artIsKept(measure.art);
+    const why = UNREADABLE.find((prefix) => (measure.art!.card_why ?? '').startsWith(prefix));
+    return {
+      point: 'picture_art_kept',
+      subject: { asset_id: asset.id },
+      picked: kept ? asset.id : null,
+      candidates: [{ id: asset.id, ok: kept, ...(kept ? {} : { reason: `unreadable:${(why ?? '').replace(/ /g, '_')}` }), detail: { card: measure.art!.card, card_why: measure.art!.card_why } }],
+    };
+  });
+  return {
+    ...asset,
+    ...(measure.ms !== undefined ? { ms: measure.ms } : {}),
+    ...(measure.art && artIsKept(measure.art) ? { art: measure.art } : {}),
+  };
+};
 
 // ---- what the plan build reads ----
 

@@ -861,8 +861,8 @@ export class PublicIntegrationsController {
     return this._aiVideoEditStagesService.poll(org.id, id, appVersionOf(appVersion));
   }
 
-  // The phone's receipt of one render attempt of an edit's plan (ai.video-editing): codes, ids and numbers only (a field
-  // that is not in the receipt, or is free text, is a 400), body at most 64 KB (main.ts). The workspace's own edit only (404
+  // The phone's receipt of one render attempt of an edit's plan (ai.video-editing): codes, ids and numbers, plus what the
+  // phone applied and its failed media steps (TSD-07; a field that is not in the receipt is a 400), body at most 8 MB (main.ts). The workspace's own edit only (404
   // EDIT_NOT_FOUND otherwise). Idempotent per attemptId: a repeat answers 200 and writes nothing. Scope `posts:write`, as
   // the other `/ai-edits` writes: there is no `ai-edit` scope.
   @Post('/ai-edits/:id/render-report')

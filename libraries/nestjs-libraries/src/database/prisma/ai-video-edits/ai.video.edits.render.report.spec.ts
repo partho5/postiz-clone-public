@@ -1,6 +1,7 @@
 // ai.video-editing (L5): the trace bundle and the render receipt. The service runs on in-memory stand-ins for the edits and
 // the trace rows, with the real TraceService; needs no database, no network and no Temporal. Covers the receipt (own workspace
-// only, idempotent per attempt, hash match, never failing for the trace, the DTO refusing free text), the bundle (ordered,
+// only, idempotent per attempt, hash match, never failing for the trace, the DTO refusing free text; TSD-07: the whole
+// receipt kept as a `render_report` stage row, the applied record and the failures in the trace), the bundle (ordered,
 // filtered, the served body only in `full` mode) and the admin route's gate.
 import 'reflect-metadata';
 import { createHash } from 'crypto';
@@ -108,12 +109,33 @@ class FakeTraceRepository {
   }
 }
 
+// The stage rows as the stage repository writes and counts them (one per edit, stage and task id).
+class FakeStages {
+  rows: any[] = [];
+  failCreate: Error | null = null;
+  async create(data: any) {
+    if (this.failCreate) {
+      throw this.failCreate;
+    }
+    if (this.rows.some((r) => r.editId === data.editId && r.stage === data.stage && r.taskId === data.taskId)) {
+      return null;
+    }
+    const row = { ...data, answer: data.answer ?? null, createdAt: new Date(1700000000000 + this.rows.length * 1000) };
+    this.rows.push(row);
+    return row;
+  }
+  async count(editId: string, stage: string) {
+    return this.rows.filter((r) => r.editId === editId && r.stage === stage).length;
+  }
+}
+
 const build = () => {
   const edits = new FakeEdits();
   const repository = new FakeTraceRepository(edits);
   const trace = new TraceService(repository as any);
-  const service = new AiVideoEditsService(edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, trace);
-  return { edits, repository, trace, service };
+  const stages = new FakeStages();
+  const service = new AiVideoEditsService(edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, trace, stages as any);
+  return { edits, repository, trace, stages, service };
 };
 
 const report = (over: Record<string, unknown> = {}) =>
@@ -141,6 +163,51 @@ const POST_CHECKS = {
     { name: 'cuts_14', ratio: '4:5', ok: true },
   ],
 };
+
+// What the phone applied (app TAD-02, RenderReceipt.applied): per ratio and the sound mix.
+const APPLIED = {
+  ratios: {
+    '9:16': {
+      ratio: '9:16',
+      items: [
+        { id: 'i3', kind: 'text', layer: 'overlay', planned_ms: [1000, 2500], drawn_ms: [1000, 2500], facts: { size_px: 64, lines: 2 } },
+        { id: 'i7', kind: 'face_move', planned_ms: [4000, 5000], skipped: 'face_not_in_frame' },
+      ],
+    },
+  },
+  sound: { effects: [{ id: 's1', file: 'whoosh_02.mp3', at_ms: 3000, gain_db: -6 }], music: null },
+};
+
+// The failed media steps (app TAD-03, FailureRecord).
+const FAILURES = [
+  {
+    step: 'post_mix',
+    code: 'ffmpeg_failed',
+    rc: 1,
+    command: '-y -i voice.m4a -i whoosh_02.mp3 -filter_complex amix=inputs=2 out.m4a',
+    log_tail: 'Error while filtering: Invalid argument',
+    exception: 'java.lang.IllegalStateException',
+    message: 'ffmpeg returned 1',
+    ratio: '9:16',
+    at_ms: 41250,
+  },
+];
+
+// An applied record of more than 3 MB: many items, each with a long drawn text.
+const bigApplied = () => ({
+  ratios: {
+    '9:16': {
+      items: Array.from({ length: 6000 }, (_, i) => ({
+        id: `i${i}`,
+        kind: 'text',
+        planned_ms: [i * 100, i * 100 + 900],
+        drawn_ms: [i * 100 + 5, i * 100 + 905],
+        facts: { text: 'x'.repeat(480) },
+      })),
+    },
+  },
+  sound: { effects: [] },
+});
 
 let savedMode: string | undefined;
 beforeEach(() => {
@@ -202,7 +269,7 @@ describe('ai.video-editing: render report', () => {
     expect(h.repository.rows).toHaveLength(1);
 
     // a restarted process knows the attempt from the stored row
-    const again = new AiVideoEditsService(h.edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace);
+    const again = new AiVideoEditsService(h.edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
     await expect(again.renderReport(ORG, EDIT, report())).resolves.toEqual({ ok: true, duplicate: true });
     expect(h.repository.rows).toHaveLength(1);
 
@@ -215,7 +282,7 @@ describe('ai.video-editing: render report', () => {
     h.edits.edits[0].request = { ...input.request, flow: 'v2' };
     const signal = jest.fn().mockResolvedValue(undefined);
     const temporal = { client: { getRawClient: () => ({ workflow: { getHandle: jest.fn(() => ({ signal })) } }) } };
-    const service = new AiVideoEditsService(h.edits as any, {} as any, {} as any, temporal as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace);
+    const service = new AiVideoEditsService(h.edits as any, {} as any, {} as any, temporal as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
 
     await service.renderReport(ORG, EDIT, report());
     await service.renderReport(ORG, EDIT, report());
@@ -230,7 +297,7 @@ describe('ai.video-editing: render report', () => {
     const h = build();
     const getRawClient = jest.fn();
     const temporal = { client: { getRawClient } };
-    const service = new AiVideoEditsService(h.edits as any, {} as any, {} as any, temporal as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace);
+    const service = new AiVideoEditsService(h.edits as any, {} as any, {} as any, temporal as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
 
     await service.renderReport(ORG, EDIT, report());
 
@@ -278,6 +345,100 @@ describe('ai.video-editing: render report', () => {
     await expect(h.service.renderReport(ORG, EDIT, report())).resolves.toEqual({ ok: true, duplicate: false });
   });
 
+  it('keeps an old app\'s receipt as a stage row too, and its trace row without applied or failures (TSD-07)', async () => {
+    const h = build();
+
+    await expect(h.service.renderReport(ORG, EDIT, report())).resolves.toEqual({ ok: true, duplicate: false });
+
+    expect(h.stages.rows).toHaveLength(1);
+    expect(h.stages.rows[0]).toMatchObject({ editId: EDIT, stage: 'render_report', taskId: 'attempt-1', answer: { ok: true } });
+    expect(h.stages.rows[0].request).toEqual(JSON.parse(JSON.stringify(report())));
+    expect(h.repository.rows[0].payload).not.toHaveProperty('applied');
+    expect(h.repository.rows[0].payload).not.toHaveProperty('failures');
+  });
+
+  it('keeps a 3 MB applied record and the failures in the stage row and in the full trace row (TSD-07)', async () => {
+    const h = build();
+    const applied = bigApplied();
+
+    await expect(h.service.renderReport(ORG, EDIT, report({ applied, failures: FAILURES }))).resolves.toEqual({ ok: true, duplicate: false });
+
+    const [stage] = h.stages.rows;
+    expect(stage.request.applied).toEqual(applied);
+    expect(stage.request.failures).toEqual(FAILURES);
+    const [row] = h.repository.rows;
+    expect(row.payload).not.toHaveProperty('truncated');
+    expect(row.payload.applied).toEqual(applied);
+    expect(row.payload.failure_count).toBe(1);
+    expect(row.payload.failures).toEqual({ f1: FAILURES[0] });
+    // the receipt's own row says ok as before: a failure is written down, it changes nothing
+    expect(row.ok).toBe(false);
+    expect(h.edits.edits[0]).toMatchObject({ status: 'READY', cost: 3, error: null });
+  });
+
+  it('summarises the applied record and keeps the failures\' codes in meta mode, the stage row whole (TSD-07)', async () => {
+    process.env.AI_EDIT_TRACE = 'meta';
+    const h = build();
+
+    await h.service.renderReport(ORG, EDIT, report({ applied: APPLIED, failures: FAILURES }));
+
+    expect(h.stages.rows[0].request.applied).toEqual(APPLIED);
+    const { payload } = h.repository.rows[0];
+    expect(payload.failures.f1).toMatchObject({ step: 'post_mix', code: 'ffmpeg_failed', rc: 1, ratio: '9:16', at_ms: 41250 });
+    expect(payload.failures.f1).not.toHaveProperty('log_tail');
+    expect(payload.failures.f1.log_tail_chars).toBe(FAILURES[0].log_tail.length);
+    expect(payload.applied).toBeDefined();
+  });
+
+  it('keeps a warning code the list does not name (TSD-07)', async () => {
+    const h = build();
+
+    await h.service.renderReport(ORG, EDIT, report({ warnings: [{ code: 'face_not_in_frame', item_id: 'i7' }] }));
+
+    expect(h.repository.rows[0].payload.warnings).toEqual({ w1: { code: 'face_not_in_frame', item_id: 'i7' } });
+    expect(h.stages.rows[0].request.warnings).toEqual([{ code: 'face_not_in_frame', item_id: 'i7' }]);
+  });
+
+  it('answers a repeat with applied and failures as duplicate and writes nothing (TSD-07)', async () => {
+    const h = build();
+    const body = () => report({ applied: APPLIED, failures: FAILURES });
+
+    await h.service.renderReport(ORG, EDIT, body());
+    await expect(h.service.renderReport(ORG, EDIT, body())).resolves.toEqual({ ok: true, duplicate: true });
+    const again = new AiVideoEditsService(h.edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
+    await expect(again.renderReport(ORG, EDIT, body())).resolves.toEqual({ ok: true, duplicate: true });
+
+    expect(h.stages.rows).toHaveLength(1);
+    expect(h.repository.rows).toHaveLength(1);
+  });
+
+  it('knows a repeat from the stage row when the trace is off, and keeps at most 50 receipts (TSD-07)', async () => {
+    process.env.AI_EDIT_TRACE = 'off';
+    const h = build();
+
+    await expect(h.service.renderReport(ORG, EDIT, report())).resolves.toEqual({ ok: true, duplicate: false });
+    expect(h.repository.rows).toEqual([]);
+    expect(h.stages.rows).toHaveLength(1);
+    const again = new AiVideoEditsService(h.edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
+    await expect(again.renderReport(ORG, EDIT, report())).resolves.toEqual({ ok: true, duplicate: true });
+    expect(h.stages.rows).toHaveLength(1);
+
+    for (let i = 2; i <= 50; i++) {
+      await h.service.renderReport(ORG, EDIT, report({ attemptId: `attempt-${i}` }));
+    }
+    expect(h.stages.rows).toHaveLength(50);
+    await expect(h.service.renderReport(ORG, EDIT, report({ attemptId: 'attempt-51' }))).resolves.toEqual({ ok: true, duplicate: true });
+    expect(h.stages.rows).toHaveLength(50);
+  });
+
+  it('answers the phone and still traces the receipt when the stage row cannot be written (TSD-07)', async () => {
+    const h = build();
+    h.stages.failCreate = new Error('db down');
+
+    await expect(h.service.renderReport(ORG, EDIT, report())).resolves.toEqual({ ok: true, duplicate: false });
+    expect(h.repository.rows).toHaveLength(1);
+  });
+
   it('keeps the codes of the receipt in meta mode', async () => {
     process.env.AI_EDIT_TRACE = 'meta';
     const h = build();
@@ -308,8 +469,60 @@ describe('ai.video-editing: render report body', () => {
     expect(await check({ ...valid, warnings: [{ code, item_id: 'i3' }] })).toEqual([]);
   });
 
-  it('refuses a warning code the list does not name', async () => {
-    expect((await check({ ...valid, warnings: [{ code: 'layer_cropped', item_id: 'i3' }] })).length).toBeGreaterThan(0);
+  it.each(['layer_cropped', 'face_not_in_frame', 'no_geometry', 'not_drawn'])(
+    'accepts a warning code the list does not name when it is shaped as a code (TSD-07): %s',
+    async (code) => {
+      expect(await check({ ...valid, warnings: [{ code, item_id: 'i3' }] })).toEqual([]);
+    }
+  );
+
+  it('accepts 1000 warnings', async () => {
+    const warnings = Array.from({ length: 1000 }, (_, i) => ({ code: 'not_drawn', item_id: `i${i}` }));
+    expect(await check({ ...valid, warnings })).toEqual([]);
+  });
+
+  it('accepts the applied record and the failures as the app sends them (TSD-07)', async () => {
+    expect(await check({ ...valid, applied: APPLIED, failures: FAILURES })).toEqual([]);
+    expect(await check({ ...valid, applied: { ratios: {} } })).toEqual([]);
+    expect(await check({ ...valid, failures: [{ step: 'post_mix', code: 'ffmpeg_failed' }] })).toEqual([]);
+    expect(await check({ ...valid, failures: [] })).toEqual([]);
+  });
+
+  it('accepts a 3 MB applied record', async () => {
+    const applied = bigApplied();
+    expect(JSON.stringify(applied).length).toBeGreaterThan(3_000_000);
+    expect(await check({ ...valid, applied })).toEqual([]);
+  });
+
+  it('accepts 200 failures with every text at its cap', async () => {
+    const failures = Array.from({ length: 200 }, () => ({
+      ...FAILURES[0],
+      command: 'c'.repeat(4000),
+      log_tail: 'l'.repeat(16000),
+      exception: 'e'.repeat(2000),
+      message: 'm'.repeat(2000),
+    }));
+    expect(await check({ ...valid, failures })).toEqual([]);
+  });
+
+  const oneFailure = (over: Record<string, unknown>) => [{ ...FAILURES[0], ...over }];
+
+  it.each([
+    ['an applied record that is a list', { applied: [{ ratio: '9:16' }] }],
+    ['an applied record that is text', { applied: 'drawn' }],
+    ['201 failures', { failures: Array.from({ length: 201 }, () => ({ step: 'post_mix', code: 'ffmpeg_failed' })) }],
+    ['failures that are not a list', { failures: { step: 'post_mix', code: 'ffmpeg_failed' } }],
+    ['a command over 4000 characters', { failures: oneFailure({ command: 'c'.repeat(4001) }) }],
+    ['a log tail over 16000 characters', { failures: oneFailure({ log_tail: 'l'.repeat(16001) }) }],
+    ['a message over 2000 characters', { failures: oneFailure({ message: 'm'.repeat(2001) }) }],
+    ['an exception over 2000 characters', { failures: oneFailure({ exception: 'e'.repeat(2001) }) }],
+    ['a step that is text', { failures: oneFailure({ step: 'mixing the sound' }) }],
+    ['a failure without a code', { failures: oneFailure({ code: undefined }) }],
+    ['a return code that is not an integer', { failures: oneFailure({ rc: 1.5 }) }],
+    ['a negative time', { failures: oneFailure({ at_ms: -1 }) }],
+    ['an unknown field in a failure', { failures: oneFailure({ path: '/sdcard/DCIM/a.mp4' }) }],
+  ])('rejects %s', async (_name, over) => {
+    expect((await check({ ...valid, ...over })).length).toBeGreaterThan(0);
   });
 
   it.each([
@@ -321,7 +534,7 @@ describe('ai.video-editing: render report body', () => {
     ['an unknown ratio', { outputs: [{ ratio: '16:9', ok: true }] }],
     ['a hash that is not a sha256', { served_sha256: 'abc' }],
     ['too many outputs', { outputs: Array.from({ length: 4 }, () => ({ ratio: '9:16', ok: true })) }],
-    ['too many warnings', { warnings: Array.from({ length: 51 }, () => ({ code: 'text_shrunk' })) }],
+    ['too many warnings', { warnings: Array.from({ length: 1001 }, () => ({ code: 'text_shrunk' })) }],
     ['no attempt id', { attemptId: undefined }],
   ])('rejects %s', async (_name, over) => {
     expect((await check({ ...valid, ...over })).length).toBeGreaterThan(0);

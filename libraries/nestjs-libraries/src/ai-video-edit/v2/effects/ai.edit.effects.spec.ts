@@ -16,12 +16,14 @@ import {
   buildEffectsPrompts,
   checkEffects,
   clefPrompt,
+  dropPictures,
   mergeEffects,
   momentRows,
   parseEffects,
   parsePlainEffects,
   transcriptLine,
 } from './ai.edit.effects';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 
 const read = (path: string) => JSON.parse(readFileSync(join(__dirname, path), 'utf8'));
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -244,5 +246,142 @@ describe('effects call: the cases of the merge and the check', () => {
     ]);
     expect(checkEffects(null, ctx)).toEqual(['answer is not the JSON shape asked for']);
     expect(checkEffects([], ctx)).toEqual([]);
+  });
+});
+
+// TSD-04: the candidates log of the effects. It only writes down: the merge and the check give the same results with and without a log on both proof
+// runs, and every point gives its rows with the reason codes. No word of the transcript goes into a row.
+describe.each(['reference', 'newest'] as const)('effects call: the candidates log changes nothing on the %s proof run (TSD-04)', (run) => {
+  const f = read(`__fixtures__/effects-${run}.json`);
+  const trimmed = read(`../plan/__fixtures__/trimmed-${run}.json`);
+  const made = trimmedInputs(parseCuts(trimmed.cuts), trimmed.source);
+  if (f.chapters && !made.eventlog.chapters) {
+    made.eventlog.chapters = f.chapters;
+  }
+  const clef = mapToOutput(read(`../clef/__fixtures__/profile-${run}.json`).source_profile, made.tm);
+  const input = { registry: buildRegistry({ level: 'heavy' }), words: made.sub.words, eventlog: made.eventlog, cuts: f.cuts, tm: made.tm, clef, moodToText: true };
+  const built = buildEffectsPrompts(input);
+  const answers = loadReplayRun(run);
+  const plainItems = () => parsePlainEffects(answers.replayAnswer('effects-plain'));
+  const clefItems = () => parseEffects(answers.replayAnswer('effects-clef'))!;
+  const merge = (items: EffectItem[], pictures: boolean, log?: CandidatesLog) =>
+    mergeEffects(plainItems(), items, built.spans, built.context, pictures, transcript(made.sub.words), log);
+
+  it('merges and checks the saved answers the same with and without a log, one effect_merge row per Clef item', () => {
+    const log = new CandidatesLog();
+    const withLog = merge(clefItems(), built.mood, log);
+    const bare = merge(clefItems(), built.mood);
+
+    expect(plain(withLog)).toEqual(plain(bare));
+    expect(plain(withLog.merged)).toEqual(f.merged);
+    const rows = log.rows.filter((r) => r.point === 'effect_merge');
+    expect(rows).toHaveLength(1 + clefItems().length);
+    expect(rows[0]).toMatchObject({ subject: { source: 'plain' }, picked: null });
+    expect(rows.filter((r) => r.picked !== null)).toHaveLength(bare.info.added.length);
+    expect(rows.filter((r) => r.subject.source === 'clef' && r.picked === null).length).toBeGreaterThanOrEqual(bare.info.skipped.length);
+
+    const checkLog = new CandidatesLog();
+    expect(checkEffects(withLog.merged, built.context, checkLog)).toEqual(f.check_merged);
+    expect(checkLog.rows).toHaveLength(f.check_merged.length);
+    expect(checkLog.rows.map((r) => r.note)).toEqual(f.check_merged);
+  });
+
+  it('merges the made-up Clef answer the same with and without a log, with and without the picture rules', () => {
+    for (const pictures of [true, false]) {
+      const log = new CandidatesLog();
+      expect(plain(merge(f.synthetic_clef, pictures, log))).toEqual(plain(merge(f.synthetic_clef, pictures)));
+      expect(log.rows).toHaveLength(1 + f.synthetic_clef.length);
+    }
+  });
+
+  it('puts no word of the answers into a row', () => {
+    const log = new CandidatesLog();
+    checkEffects(merge(clefItems(), built.mood, log).merged, built.context, log);
+    const text = JSON.stringify(log.rows);
+
+    for (const e of [...plainItems(), ...clefItems()]) {
+      for (const field of ['script_reference', 'reason']) {
+        if (typeof e[field] === 'string' && (e[field] as string).length > 12) {
+          expect(text).not.toContain(e[field] as string);
+        }
+      }
+    }
+  });
+});
+
+describe('effects call: the candidates log at each point (TSD-04)', () => {
+  const registry = buildRegistry({ level: 'heavy' });
+  const ctx: EffectsContext = { registry, activity: [[10, 14, 'drawing']], noPicture: [[0, 3]] };
+  const item = (effect_id: string, start: number, end: number, extra: object = {}): EffectItem => ({ effect_id, start, end, ...extra });
+  const pic = (effect_id: string, start: number, end: number, extra: object = {}) => item(effect_id, start, end, { script_reference: 'a b c', anchor: 'b', visual: 'v', ...extra });
+  const reasons = (base: EffectItem[], clef: EffectItem[], pictures = false, spans: Array<[number, number]> = [[20, 30]]) => {
+    const log = new CandidatesLog();
+    const got = mergeEffects(base, clef, spans, ctx, pictures, 's1 [0-9]: a b c', log);
+    expect(plain(got)).toEqual(plain(mergeEffects(base, clef, spans, ctx, pictures, 's1 [0-9]: a b c')));
+    return log.rows.filter((r) => r.subject.source === 'clef').map((r) => (r.picked === null ? r.candidates[0].reason : 'added'));
+  };
+
+  it('effect_merge: each reason a Clef item is skipped, and added', () => {
+    expect(
+      reasons(
+        [item('tr_whip', 24, 24.2)],
+        [item('tr_flash_cut', 19.5, 19.8), item('tr_flash_cut', 19.4, 19.7), item('nope', 22, 23), item('tr_flash_cut', 22, 21), item('tr_whip', 24.5, 24.7)]
+      )
+    ).toEqual(['added', 'outside_speaker_moment', 'not_allowed', 'bad_times', 'plain_has_it']);
+    expect(reasons([item('tr_whip', 21, 21.2)], [item('tr_flash_cut', 21.5, 21.8)], false, [[0, 100]])).toEqual(['near_other_effect']);
+    expect(reasons([], [item('v_push_in', 11, 13), item('f_step_aside', 11, 13)], false, [[0, 100]])).toEqual(['on_activity', 'added']);
+    expect(reasons([item('tr_whip', 21, 21.2)], [item('tr_whip', 22.4, 22.6)], false, [[0, 100]])).toEqual(['cooldown']);
+    expect(reasons([item('v_push_in', 40, 42), item('v_push_in', 50, 52), item('v_push_in', 60, 62)], [item('v_push_in', 21, 23)], false, [[0, 100]])).toEqual(['at_cap']);
+  });
+
+  it('effect_merge: the picture reasons of the known mood, and a picture without it', () => {
+    expect(reasons([], [pic('icon', 21, 22.4)], false)).toEqual(['picture_only_from_plain']);
+    expect(
+      reasons([], [pic('icon', 21, 22.4, { script_reference: 'no such line' }), pic('icon', 21, 22.4, { anchor: 'zz' }), pic('icon', 21, 22.4, { visual: null }), pic('icon', 21, 21.1)], true)
+    ).toEqual(['picture_reference_not_in_transcript', 'picture_anchor_not_in_line', 'picture_no_visual', 'picture_length']);
+    expect(reasons([], [pic('icon', 1, 2.4)], true)).toEqual(['no_picture_time']);
+    expect(reasons([pic('animated_clip', 30, 32.5)], [pic('icon', 31.2, 32.6)], true)).toEqual(['picture_overlap']);
+    expect(reasons([pic('icon', 20, 21.4), pic('animated_clip', 30, 32.5), pic('icon', 40, 41.4)], [pic('animated_clip', 50, 52.5)], true)).toEqual(['pictures_per_window']);
+    expect(reasons([], [pic('icon', 21, 22.4)], true)).toEqual(['added']);
+  });
+
+  it('effect_check: one row per problem with its reason code, the problems as without a log', () => {
+    const effects = [
+      item('nope', 1, 2),
+      item('tr_whip', 8, 7),
+      item('tr_whip', 20, 25),
+      item('v_push_in', 30, 30.2),
+      item('v_push_in', 30.5, 33),
+      item('icon', 1, 2.4, { visual: null }),
+      item('icon', 11, 12.4, { visual: 'v' }),
+      item('animated_clip', 11.5, 14, { visual: 'v' }),
+      item('icon', 40, 41.4, { visual: 'v' }),
+    ];
+    const log = new CandidatesLog();
+    const problems = checkEffects(effects, ctx, log);
+
+    expect(problems).toEqual(checkEffects(effects, ctx));
+    expect(log.rows.map((r) => r.note)).toEqual(problems);
+    expect(new Set(log.rows.map((r) => r.candidates[0].reason))).toEqual(
+      new Set(['not_allowed', 'bad_times', 'length', 'picture_no_visual', 'no_picture_time', 'picture_on_activity', 'picture_overlap', 'pictures_per_window', 'cooldown', 'two_at_one_moment'])
+    );
+    expect(log.rows.every((r) => r.point === 'effect_check' && r.picked === null)).toBe(true);
+
+    const capLog = new CandidatesLog();
+    checkEffects([item('v_push_in', 30, 32), item('v_push_in', 41, 43), item('v_push_in', 52, 54), item('v_push_in', 63, 65)], ctx, capLog);
+    expect(capLog.rows.map((r) => r.candidates[0].reason)).toEqual(['over_cap']);
+
+    const shapeLog = new CandidatesLog();
+    expect(checkEffects(null, ctx, shapeLog)).toEqual(['answer is not the JSON shape asked for']);
+    expect(shapeLog.rows[0].candidates[0].reason).toBe('not_json_shape');
+  });
+
+  it('dropPictures: every picture left out at a level without pictures (no_pictures_at_level)', () => {
+    const log = new CandidatesLog();
+    const effects = [item('tr_whip', 5, 5.2), item('icon', 8, 9.4, { visual: 'v' })];
+
+    expect(dropPictures(effects, log)).toEqual(dropPictures(effects));
+    expect(log.rows).toEqual([expect.objectContaining({ point: 'effect_check', subject: expect.objectContaining({ effect_id: 'icon', index: 2 }) })]);
+    expect(log.rows[0].candidates[0].reason).toBe('no_pictures_at_level');
   });
 });

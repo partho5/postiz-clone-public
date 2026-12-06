@@ -126,7 +126,7 @@ export const AiCaptionDetailView: FC<{ id: string; onClose: () => void }> = ({
       !(await deleteDialog(
         t(
           'are_you_sure_delete_caption',
-          'Delete this caption? Its transcript and texts are removed. Posts that were already made are not changed.'
+          'Delete this caption? It is removed from this list. Posts that were already made are not changed.'
         )
       ))
     ) {

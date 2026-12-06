@@ -1,12 +1,14 @@
 // ai.video-editing (L1): the trace service. Modes, redaction, the size cap, a repository error that never reaches the
 // job, `time` rethrowing the error of its function, and the retention cutoff. Runs on a hand-made repository; needs no
 // database.
+import { Logger } from '@nestjs/common';
 import {
   TraceService,
   redact,
   traceDays,
   traceMaxBytes,
   traceMode,
+  traceSettings,
 } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service';
 
 jest.mock(
@@ -48,23 +50,44 @@ const ENV_KEYS = [
 ];
 
 describe('ai.video-editing: trace environment values', () => {
-  it('reads the mode: off and full are exact, anything else is meta', () => {
-    expect(traceMode(undefined)).toBe('meta');
-    expect(traceMode('')).toBe('meta');
+  it('reads the mode: empty is full, off, meta and full are exact, anything else is meta', () => {
+    expect(traceMode(undefined)).toBe('full');
+    expect(traceMode('')).toBe('full');
+    expect(traceMode(' ')).toBe('full');
+    expect(traceMode('meta')).toBe('meta');
     expect(traceMode(' FULL ')).toBe('full');
     expect(traceMode('off')).toBe('off');
     expect(traceMode('ful')).toBe('meta');
   });
 
   it('reads the size cap and the retention, with the defaults for a bad value', () => {
-    expect(traceMaxBytes(undefined)).toBe(524288);
+    expect(traceMaxBytes(undefined)).toBe(8388608);
+    expect(traceMaxBytes('')).toBe(8388608);
     expect(traceMaxBytes('1000')).toBe(1000);
-    expect(traceMaxBytes('0')).toBe(524288);
-    expect(traceMaxBytes('12kb')).toBe(524288);
+    expect(traceMaxBytes('0')).toBe(8388608);
+    expect(traceMaxBytes('12kb')).toBe(8388608);
     expect(traceDays(undefined)).toBe(365);
     expect(traceDays('30')).toBe(30);
     expect(traceDays('0')).toBe(365);
     expect(traceDays('40000')).toBe(365);
+  });
+
+  it('answers the settings in effect through the same parsers: full, 8 MiB and 365 days by default', () => {
+    const saved = ENV_KEYS.map((key) => [key, process.env[key]] as const);
+    try {
+      ENV_KEYS.forEach((key) => delete process.env[key]);
+      expect(traceSettings()).toEqual({ mode: 'full', max_bytes: 8388608, days: 365 });
+      process.env.AI_EDIT_TRACE = 'meta';
+      process.env.AI_EDIT_TRACE_MAX_BYTES = '1000';
+      process.env.AI_EDIT_TRACE_DAYS = '30';
+      expect(traceSettings()).toEqual({ mode: 'meta', max_bytes: 1000, days: 30 });
+      process.env.AI_EDIT_TRACE = 'ful';
+      process.env.AI_EDIT_TRACE_MAX_BYTES = '12kb';
+      process.env.AI_EDIT_TRACE_DAYS = '0';
+      expect(traceSettings()).toEqual({ mode: 'meta', max_bytes: 8388608, days: 365 });
+    } finally {
+      saved.forEach(([key, value]) => (value === undefined ? delete process.env[key] : (process.env[key] = value)));
+    }
   });
 });
 
@@ -185,7 +208,13 @@ describe('ai.video-editing: TraceService.record', () => {
     expect(repository.rows).toEqual([]);
   });
 
-  it('keeps counts, codes, bytes and the hash in mode meta (the default), never the text', async () => {
+  it('keeps the whole redacted payload when the mode is not set (full is the default)', async () => {
+    await service.record(EDIT, { step: 'transcribe', kind: 'output', payload: { language: 'en', note: 'hello there' } });
+    expect(repository.rows[0].payload).toEqual({ language: 'en', note: 'hello there' });
+  });
+
+  it('keeps counts, codes, bytes and the hash in mode meta, never the text', async () => {
+    process.env.AI_EDIT_TRACE = 'meta';
     await service.record(EDIT, { step: 'transcribe', kind: 'output', attempt: 2, durationMs: 120.4, ok: true, payload: WORDS });
     expect(repository.rows).toHaveLength(1);
     const row = repository.rows[0];
@@ -210,6 +239,7 @@ describe('ai.video-editing: TraceService.record', () => {
   });
 
   it('keeps the whole usage row in mode meta: the work label (ids and counts), the model, the tokens and the flags', async () => {
+    process.env.AI_EDIT_TRACE = 'meta';
     const usage = {
       step: 'write',
       work: 'writer texts for 5 slots',
@@ -245,6 +275,48 @@ describe('ai.video-editing: TraceService.record', () => {
     const row = repository.rows[0];
     expect(row.payload).toEqual({ truncated: true, bytes: row.payloadBytes, sha256: row.payloadSha256 });
     expect(row.payloadBytes).toBeGreaterThan(500);
+  });
+
+  it('keeps a 1 MiB payload whole under the default cap (8 MiB)', async () => {
+    process.env.AI_EDIT_TRACE = 'full';
+    const big = { text: 'x'.repeat(1024 * 1024) };
+    await service.record(EDIT, { step: 'structure', kind: 'output', payload: big });
+    const row = repository.rows[0];
+    expect(row.payload).toEqual(big);
+    expect(row.payload.truncated).toBeUndefined();
+    expect(row.payloadBytes).toBeGreaterThan(1024 * 1024);
+  });
+
+  it('keeps the trace settings of the create row whole in full and in meta mode', async () => {
+    const payload = { editId: EDIT, trace: { mode: 'meta', max_bytes: 8388608, days: 365 }, level: 'heavy', note: 'private text' };
+    process.env.AI_EDIT_TRACE = 'full';
+    await service.record(EDIT, { step: 'create', kind: 'input', payload: { ...payload, trace: { ...payload.trace, mode: 'full' } } });
+    process.env.AI_EDIT_TRACE = 'meta';
+    await service.record(EDIT, { step: 'create', kind: 'input', payload });
+    const [full, meta] = repository.rows;
+    expect(full.payload.trace).toEqual({ mode: 'full', max_bytes: 8388608, days: 365 });
+    expect(meta.payload).toEqual({ editId: EDIT, trace: { mode: 'meta', max_bytes: 8388608, days: 365 }, level: 'heavy', note_chars: 12 });
+  });
+
+  it('summarises anything under trace that is not the three settings in meta mode', async () => {
+    process.env.AI_EDIT_TRACE = 'meta';
+    await service.record(EDIT, { step: 'create', kind: 'input', payload: { trace: { mode: 'x'.repeat(65), max_bytes: 1, days: 1 } } });
+    await service.record(EDIT, { step: 'create', kind: 'input', payload: { trace: { note: 'private text' } } });
+    expect(repository.rows[0].payload.trace).toEqual({ mode_chars: 65, max_bytes: 1, days: 1 });
+    expect(repository.rows[1].payload.trace).toEqual({ note_chars: 12 });
+  });
+
+  it('says the settings in effect once when the service starts', () => {
+    process.env.AI_EDIT_TRACE = 'meta';
+    process.env.AI_EDIT_TRACE_DAYS = '30';
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    try {
+      new TraceService(new FakeRepository() as any);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith('AI edit trace: mode=meta max_bytes=8388608 days=30');
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('keeps a bare value and no payload as objects', async () => {
@@ -296,6 +368,7 @@ describe('ai.video-editing: TraceService.time', () => {
   });
 
   it('rethrows the error of its function after recording an error row with the class, not the message', async () => {
+    process.env.AI_EDIT_TRACE = 'meta';
     const failure = Object.assign(new TypeError('private words in here'), { code: 'E_BAD' });
     await expect(
       service.time(EDIT, 'perceive', async () => {

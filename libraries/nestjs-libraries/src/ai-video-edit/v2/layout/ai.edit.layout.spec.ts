@@ -14,11 +14,14 @@ import {
   faceMovePose,
   idleStretches,
   isZoom,
+  phonePlace,
+  picturesOverLimit,
   punchTimes,
   ratioFrames,
   resolveSlices,
   titleWords,
 } from './ai.edit.layout';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 
 const read = (path: string) => JSON.parse(readFileSync(join(__dirname, path), 'utf8'));
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -169,5 +172,98 @@ describe('layout: the cases of the inputs', () => {
 
     expect(punchTimes(cuts, tm)).toEqual([1000]);
     expect(cutPointsOf(cuts, tm)).toEqual([1000, 3500, 7100]);
+  });
+});
+
+// TSD-04: the candidates log of the layout. A text box pushed off the face (`layout_text_place`), a face move's pose that does not follow its params as
+// written (`layout_face_move`) and a window with too many pictures (`layout_pictures_over_limit`) are written down; every answer stays as without a log.
+describe('layout: the candidates log changes nothing (TSD-04)', () => {
+  it('faceMovePose: the same pose for every vector with a log', () => {
+    const log = new CandidatesLog();
+    for (const c of vectors.poses) {
+      expect(plain(faceMovePose(c.item, entries.get(c.item.effect), c.t, c.c, log))).toEqual(c.pose);
+    }
+    expect(log.rows.every((r) => r.point === 'layout_face_move')).toBe(true);
+  });
+
+  it('faceMovePose: a scale held inside the frame and a direction the contract does not allow, nothing when the params are followed', () => {
+    const at = (effect: string, params: object) => ({ id: '', layer: 'facecam', effect, target: 'facecam', start_ms: 1000, end_ms: 3000, params });
+    const c: [number, number, number, number] = [0.5, 0.5, 0.4, 0.2];
+    const log = new CandidatesLog();
+
+    expect(faceMovePose(at('f_hero', { scale_to: 1.6 }), entries.get('f_hero'), 2000, c, log)).toEqual(faceMovePose(at('f_hero', { scale_to: 1.6 }), entries.get('f_hero'), 2000, c));
+    expect(log.rows[0]).toMatchObject({ point: 'layout_face_move', subject: { effect: 'f_hero', t_ms: 2000 } });
+    expect(log.rows[0].candidates[0]).toMatchObject({ id: 'scale_to', reason: 'held_inside_frame', detail: { asked: 1.6, used: 1.25 } });
+
+    faceMovePose(at('f_step_aside', { direction: 'up' }), entries.get('f_step_aside'), 2000, c, log);
+    expect(log.rows[1].candidates[0]).toMatchObject({ id: 'direction', ok: false, reason: 'not_allowed', detail: { asked: 'up', used: 'down' } });
+
+    faceMovePose(at('f_step_aside', { direction: 'left' }), entries.get('f_step_aside'), 2000, [0.5, 0.5, 0.1, 0.05], log);
+    faceMovePose(at('f_hero', { scale_to: 1.2 }), entries.get('f_hero'), 2000, [0.5, 0.5, 0.1, 0.05], log);
+    expect(log.rows).toHaveLength(2);
+  });
+
+  it('phonePlace: a box on the face is pushed off it (written down), a clear one is not, one that fits nowhere says so', () => {
+    const safe = { x0: 0.05, x1: 0.95, y0: 0.1, y1: 0.9 };
+    const log = new CandidatesLog();
+
+    expect(phonePlace([540, 300], [400, 70], safe, 1080, 1920, [540, 960, 150], log)).toEqual(phonePlace([540, 300], [400, 70], safe, 1080, 1920, [540, 960, 150]));
+    expect(log.rows).toHaveLength(0);
+
+    const moved = phonePlace([540, 960], [400, 70], safe, 1080, 1920, [540, 960, 150], log, { zone: 'middle' });
+    expect(moved).toEqual(phonePlace([540, 960], [400, 70], safe, 1080, 1920, [540, 960, 150]));
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0]).toMatchObject({ point: 'layout_text_place', subject: { zone: 'middle' } });
+    expect(log.rows[0].picked).toMatch(/^(up|down|left|right) /);
+    expect(log.rows[0].candidates[0]).toMatchObject({ id: 'at_zone', ok: false, reason: 'on_face' });
+    expect(log.rows[0].candidates[1].detail).toMatchObject({ x: moved![0], y: moved![1] });
+
+    expect(phonePlace([540, 960], [400, 70], safe, 1080, 1920, [540, 960, 5000], log)).toBeNull();
+    expect(log.rows[1]).toMatchObject({ picked: null, note: 'fits nowhere off the face: the phone skips it' });
+    expect(log.rows[1].candidates[1]).toMatchObject({ ok: false, reason: 'no_clear_place' });
+  });
+
+  it('picturesOverLimit: a row with the starts of the window over the limit, none when no window is', () => {
+    const log = new CandidatesLog();
+
+    expect(picturesOverLimit([1000, 2000, 3000], log)).toBeNull();
+    expect(picturesOverLimit([1000, 2000, 3000, 4000, 90000], log, { on: 'test' })).toBe(1000);
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0]).toMatchObject({ point: 'layout_pictures_over_limit', subject: { on: 'test', window_from_ms: 1000 } });
+    expect(log.rows[0].candidates.map((c) => c.id)).toEqual(['1000 ms', '2000 ms', '3000 ms', '4000 ms']);
+  });
+});
+
+describe.each(['reference', 'newest'] as const)('layout: the %s proof run with a candidates log (TSD-04)', (run) => {
+  const f = read(`__fixtures__/layout-${run}.json`);
+  const words = read(`../plan/__fixtures__/trimmed-${run}.json`).expected.sub.words;
+
+  it('gives the same keep-outs with a log, and writes a face move at most once per ratio', () => {
+    const lay = new Layout({ eventlog: f.eventlog, words, planItems: f.items });
+    lay.cutPoints = [4000, 30000];
+    const log = new CandidatesLog();
+    lay.candidates = log;
+    for (const c of f.planned.obstacles) {
+      expect(plain(lay.obstacles(c.t, c.ratio))).toEqual(c.res);
+    }
+    const once = log.rows.length;
+    for (const c of f.planned.obstacles) {
+      lay.obstacles(c.t, c.ratio);
+    }
+
+    expect(log.rows).toHaveLength(once);
+    const keys = log.rows.map((r) => JSON.stringify([r.subject.effect, r.subject.start_ms, r.subject.end_ms]));
+    expect(keys.length).toBeLessThanOrEqual(f.items.length * Object.keys(lay.frames).length);
+  });
+
+  it('gives the same text boxes with a log', () => {
+    const lay = new Layout({ eventlog: f.eventlog, words, planItems: f.items });
+    const log = new CandidatesLog();
+    for (const zone of Object.keys(lay.zones)) {
+      for (const t of [0, 5000, 15000, 30000]) {
+        expect(lay.textBox(zone, t, '9:16', undefined, log)).toEqual(lay.textBox(zone, t));
+      }
+    }
+    expect(log.rows.every((r) => r.point === 'layout_text_place')).toBe(true);
   });
 });

@@ -21,7 +21,13 @@ import {
   slideTimes,
 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/cuts/ai.edit.pause.labels';
 import { AiVideoEditModelService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.model.service';
-import { AiVideoEditStageRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.stage.repository';
+import { TraceService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service';
+import { correlation } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.helpers';
+import { CandidatesLog } from '@gitroom/nestjs-libraries/ai-video-edit/v2/trace/ai.edit.candidates';
+import {
+  AiVideoEditStageRepository,
+  RENDER_REPORT_STAGE,
+} from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.stage.repository';
 import { AiVideoEditsRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edits.repository';
 import {
   AiVideoEditView,
@@ -73,20 +79,23 @@ export type AiVideoEditPollView = Omit<AiVideoEditView, 'plan'> & {
 export class AiVideoEditStagesService {
   private readonly _logger = new Logger(AiVideoEditStagesService.name);
 
-  // Receives the stage rows, the edit jobs, the service that serves the old poll fields, the workflow engine and the model call.
+  // Receives the stage rows, the edit jobs, the service that serves the old poll fields, the workflow engine, the model call and the trace (the
+  // diagnosis rows of the pause labels, TSD-05; none: nothing is traced).
   constructor(
     private _stages: AiVideoEditStageRepository,
     private _edits: AiVideoEditsRepository,
     private _aiVideoEditsService: AiVideoEditsService,
     private _temporalService: TemporalService,
-    private _model: AiVideoEditModelService
+    private _model: AiVideoEditModelService,
+    private _trace?: TraceService
   ) {}
 
   // An edit as the phone polls it: the old answer, and, for an edit of flow v2 (the one that has stage rows), `stage`,
-  // `phone_task` (null when none is open), `words`, `plan`, `sound` and `error` read from them.
+  // `phone_task` (null when none is open), `words`, `plan`, `sound` and `error` read from them. The kept render receipts
+  // (`render_report` rows, TSD-07, written for edits of both flows) are not part of the answer.
   async poll(orgId: string, id: string, appVersion?: string): Promise<AiVideoEditPollView> {
     const base: AiVideoEditPollView = await this._aiVideoEditsService.get(orgId, id, appVersion);
-    const rows = await this._stages.list(id);
+    const rows = (await this._stages.list(id)).filter((row) => row.stage !== RENDER_REPORT_STAGE);
     if (!rows.length) {
       return base;
     }
@@ -160,18 +169,32 @@ export class AiVideoEditStagesService {
       throw new AiVideoEditsException(409, 'WORDS_NOT_READY', 'The words of this edit are not ready');
     }
     const request = edit.request as unknown as EditRequest;
+    // diagnosis trace (TSD-05): each pause with its label and why, the warm-up count with its inputs; trace only, never in the answer
+    const candidatesLog = new CandidatesLog();
     try {
-      return await makePauseLabels(
+      const made = await makePauseLabels(
         {
           words: words.map((word) => ({ text: word.w, startMs: word.start_ms, endMs: word.end_ms, type: 'word' })),
           phantomIdx: body.phantom_word_idx,
           pauses: body.pauses,
           slides: slideTimes(request.activity_map, request.chapters),
         },
-        (step, prompt) => this.askModel(edit, step, prompt)
+        (step, prompt) => this.askModel(edit, step, prompt),
+        candidatesLog
       );
+      await this.traceCandidates(edit, candidatesLog);
+      return made;
     } catch (err) {
       throw err instanceof PauseLabelsInputError ? new AiVideoEditsException(400, 'PAUSES_INVALID', err.message) : err;
+    }
+  }
+
+  // The pause labels' candidates as one trace row; never fails the call.
+  private async traceCandidates(edit: PauseLabelsEdit, log: CandidatesLog) {
+    try {
+      await this._trace?.record(edit.id, { step: 'pause_labels', kind: 'decision', payload: { ...correlation(edit), decision: 'candidates', rows: log.rows } });
+    } catch {
+      // a trace row is never worth failing a step for
     }
   }
 

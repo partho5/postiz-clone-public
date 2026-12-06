@@ -34,6 +34,7 @@ import { AiVideoEditStageRepository } from '@gitroom/nestjs-libraries/database/p
 import { AiVideoEditsRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edits.repository';
 import { activityTrace, correlation } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.helpers';
 import { TraceEntry, TraceService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service';
+import { CandidatesLog } from '@gitroom/nestjs-libraries/ai-video-edit/v2/trace/ai.edit.candidates';
 
 // The step's answer to the workflow: the next task for the phone, or null.
 export interface PicturesAsk {
@@ -138,6 +139,9 @@ export class AiVideoEditPicturesService {
     const visible = visibleOf(checks);
     const idOf = new Map(state.jobs.map((j) => [j.key, j.picture_id]));
     const found: { [key: string]: PictureAsset | null } = {};
+    // diagnosis trace (TSD-05): every hit kept or not, every pick, every fallback and the cap of the pictures to measure; trace only, as `rows` of the
+    // `pictures_picked` decision row (a separate row would change the step's trace rows)
+    const candidatesLog = new CandidatesLog();
     await Promise.all(
       state.jobs
         .filter((j) => !(j.key in state.assets) && !(j.key in state.failed))
@@ -145,10 +149,13 @@ export class AiVideoEditPicturesService {
           const io: FindIo = {
             hits: async (query, lottie) =>
               lottie
-                ? keptHits(await this.tries(() => this._iconscout.searchItems(query, true)), null)
+                ? keptHits(await this.tries(() => this._iconscout.searchItems(query, true)), null, undefined, candidatesLog, { key: j.key, picture_id: j.picture_id, query, lottie })
                 : keptHits(
                     state.searches.find((s) => s.key === j.key && s.query === query)?.hits ?? [],
-                    visible.get(visibleKey(idOf.get(j.key) as string, query)) ?? new Set()
+                    visible.get(visibleKey(idOf.get(j.key) as string, query)) ?? new Set(),
+                    undefined,
+                    candidatesLog,
+                    { key: j.key, picture_id: j.picture_id, query, lottie }
                   ),
             pick: async (meaning, hits, lottie) => {
               const call = pickCall(meaning, hits, lottie);
@@ -160,7 +167,7 @@ export class AiVideoEditPicturesService {
             },
           };
           try {
-            found[j.key] = await assetFor(io, j.effect_id, j.visual, j.reason);
+            found[j.key] = await assetFor(io, j.effect_id, j.visual, j.reason, candidatesLog);
           } catch {
             state.failed[j.key] = 'call';
             state.log.push(`${j.key}: a call failed, left out`);
@@ -180,7 +187,7 @@ export class AiVideoEditPicturesService {
     const probe = new PlanBuild(buildInputOf(inputs, variation, request.switches, registry.ecOn));
     probe.start();
     probe.settlePictures(assetForOf(state));
-    state.measure_items = measureItemsOf(capPictures(probe.pictures, [], {}), state.assets);
+    state.measure_items = measureItemsOf(capPictures(probe.pictures, [], {}, candidatesLog), state.assets);
     state.phase = 'picked';
     await this.keep(edit.id, state);
     await this.trace(edit, {
@@ -192,6 +199,7 @@ export class AiVideoEditPicturesService {
         no_result: Object.values(found).filter((a) => a === null).length,
         failed: Object.keys(state.failed).length,
         measure: state.measure_items.length,
+        rows: candidatesLog.rows,
       },
     });
     return state;
@@ -207,13 +215,15 @@ export class AiVideoEditPicturesService {
   }
 
   private async settle(edit: { id: string; sessionId: string }, state: PicturesState, request: unknown): Promise<void> {
-    settleMeasures(state, request);
+    // diagnosis trace (TSD-05): every measure kept or why not, every art cached or not; trace only, as `rows` of the `pictures_measured` decision row
+    const candidatesLog = new CandidatesLog();
+    settleMeasures(state, request, candidatesLog);
     // the clip's length and the art go into the server-wide cache (sim: asset_for / place_pictures write them)
     for (const j of state.jobs) {
       const asset = state.assets[j.key];
       const m = asset ? state.measures[asset.id] : undefined;
       if (asset && m) {
-        const measured = measuredAsset(asset, m);
+        const measured = measuredAsset(asset, m, candidatesLog);
         if (JSON.stringify(measured) !== JSON.stringify(asset)) {
           await this._cache.setAsset(j.key, measured);
         }
@@ -224,7 +234,7 @@ export class AiVideoEditPicturesService {
     await this.trace(edit, {
       step: 'pictures',
       kind: 'decision',
-      payload: { decision: 'pictures_measured', asked: state.measure_items.length, measured: Object.keys(state.measures).length },
+      payload: { decision: 'pictures_measured', asked: state.measure_items.length, measured: Object.keys(state.measures).length, rows: candidatesLog.rows },
     });
   }
 

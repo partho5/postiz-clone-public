@@ -1,7 +1,6 @@
 // ai.video-captions (AC8): what the web page's reads and writes ask the database. Every question names the workspace
 // and leaves out deleted rows, so another workspace's caption, text or post is never read, changed or named. Needs no
 // database: the Prisma models are stand-ins that record what they are asked.
-import { Prisma } from '@prisma/client';
 import { AiCaptionsRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.repository';
 
 const ORG = 'org-1';
@@ -133,19 +132,14 @@ describe('ai.video-captions: AiCaptionsRepository (the web page)', () => {
   });
 
   describe('delete', () => {
-    it('hides a live caption of the workspace and drops the words of the recording', async () => {
+    it('hides a live caption of the workspace and keeps the words of the recording', async () => {
       const h = build({ updated: 1 });
 
       expect(await h.repository.softDeleteCaption(ORG, 'cap-1')).toBe(true);
 
       const [{ where, data }] = h.caption.updateMany.mock.calls[0];
       expect(where).toEqual({ id: 'cap-1', organizationId: ORG, deletedAt: null });
-      expect(data).toEqual({
-        deletedAt: expect.any(Date),
-        transcript: null,
-        segments: Prisma.DbNull,
-        userText: null,
-      });
+      expect(data).toEqual({ deletedAt: expect.any(Date) });
     });
 
     it('answers false when the workspace has no such live caption', async () => {

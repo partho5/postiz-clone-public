@@ -55,16 +55,20 @@ export interface TraceEntry {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_MAX_BYTES = 524288;
+const DEFAULT_MAX_BYTES = 8388608;
 const DEFAULT_DAYS = 365;
 const MAX_DAYS = 36500;
 const MAX_DEPTH = 24;
 const MAX_REMEMBERED = 200;
 const REDACTED = '[redacted]';
 
-// The mode from the environment value; anything but `off` or `full` is `meta`, so a typo never writes more than counts.
+// The mode from the environment value: unset or empty is `full`, so every video's steps can be read back later (owner,
+// 2026-12-05); anything but `off`, `meta` or `full` is `meta`, so a typo never writes more than counts.
 export const traceMode = (raw: string | undefined): TraceMode => {
   const text = (raw || '').trim().toLowerCase();
+  if (!text) {
+    return 'full';
+  }
   return text === 'off' || text === 'full' ? text : 'meta';
 };
 
@@ -82,6 +86,20 @@ export const traceDays = (raw: string | undefined) => {
   const value = /^\d+$/.test(text) ? Number(text) : 0;
   return Number.isSafeInteger(value) && value >= 1 && value <= MAX_DAYS ? value : DEFAULT_DAYS;
 };
+
+// The trace settings in effect in this process, read through the same parsers `record` and `deleteExpired` use. Every
+// edit's first trace row carries them (`trace`), so the mode, the row cap and the retention it was traced with show on
+// any edit.
+export interface TraceSettings {
+  mode: TraceMode;
+  max_bytes: number;
+  days: number;
+}
+export const traceSettings = (): TraceSettings => ({
+  mode: traceMode(process.env.AI_EDIT_TRACE),
+  max_bytes: traceMaxBytes(process.env.AI_EDIT_TRACE_MAX_BYTES),
+  days: traceDays(process.env.AI_EDIT_TRACE_DAYS),
+});
 
 // A key whose value is a credential: api keys, auth headers, cookies, secrets, passwords, tokens (`prompt_tokens` is a
 // count, not a token, and stays).
@@ -182,6 +200,21 @@ const summarise = (value: unknown, key = ''): unknown => {
   return value;
 };
 
+// The `meta` form keeps a top-level `trace` settings object whole (`{mode, max_bytes, days}`: a mode code and two
+// numbers, never content), so `meta` still says which mode, cap and retention an edit was traced with. Anything else
+// under `trace` is summarised as usual.
+const keepTraceSettings = (whole: Record<string, unknown>, kept: unknown) => {
+  const settings = whole.trace as Record<string, unknown> | null | undefined;
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings) || !kept || typeof kept !== 'object') {
+    return kept;
+  }
+  const { mode, max_bytes, days } = settings;
+  if (typeof mode !== 'string' || mode.length > KEEP_MAX_CHARS || typeof max_bytes !== 'number' || typeof days !== 'number') {
+    return kept;
+  }
+  return { ...(kept as Record<string, unknown>), trace: { mode, max_bytes, days } };
+};
+
 // The error class and code of a thrown value; never its message in `meta`.
 const errorPayload = (err: unknown) => {
   const error = err as { name?: string; code?: unknown; status?: unknown; message?: unknown };
@@ -202,7 +235,7 @@ export const traceRow = (payload: unknown, mode: Exclude<TraceMode, 'off'>, maxB
   const wholeJson = JSON.stringify(whole);
   const payloadBytes = Buffer.byteLength(wholeJson);
   const payloadSha256 = createHash('sha256').update(wholeJson).digest('hex');
-  const kept = mode === 'full' ? whole : summarise(whole);
+  const kept = mode === 'full' ? whole : keepTraceSettings(whole as Record<string, unknown>, summarise(whole));
   const keptBytes = mode === 'full' ? payloadBytes : Buffer.byteLength(JSON.stringify(kept));
   return {
     payload: keptBytes > maxBytes ? { truncated: true, bytes: payloadBytes, sha256: payloadSha256 } : kept,
@@ -218,8 +251,11 @@ export class TraceService {
   // The workspace of an edit, remembered (an edit never changes workspace); bounded, the oldest forgotten first.
   private readonly _organizations = new Map<string, string>();
 
-  // Receives the repository of the trace rows.
-  constructor(private _repository: AiVideoEditTraceRepository) {}
+  // Receives the repository of the trace rows; says once which trace settings this process runs with (no secrets).
+  constructor(private _repository: AiVideoEditTraceRepository) {
+    const settings = traceSettings();
+    this._logger.log(`AI edit trace: mode=${settings.mode} max_bytes=${settings.max_bytes} days=${settings.days}`);
+  }
 
   // Appends a row to the trace of an edit in the mode of AI_EDIT_TRACE. Never throws: a failed write is logged by its
   // error name only. Safe to await (one insert) or to leave running.

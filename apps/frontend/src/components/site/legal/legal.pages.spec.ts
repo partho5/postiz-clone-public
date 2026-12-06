@@ -142,12 +142,20 @@ describe('legal pages', () => {
       expect(deletion).toContain('PRODUCT_CONTACT_EMAIL');
     });
 
-    it('the privacy page says what AI captions send to Meta and OpenAI, that the stored audio is deleted and that transcripts are kept until deleted', () => {
+    it('the privacy page says what AI captions send to Meta and OpenAI, that the stored audio is deleted and that transcripts are kept to improve the AI', () => {
       const privacy = page('privacy').replace(/\s+/g, ' ');
       expect(privacy).toMatch(/Meta Muse Transcribe receives the voice audio of your recording/);
       expect(privacy).toMatch(/stored audio is deleted once it is transcribed/);
       expect(privacy).toMatch(/OpenAI receives the transcript/);
-      expect(privacy).toMatch(/transcript is kept until you delete it/);
+      expect(privacy).toMatch(/transcript is kept to analyse and improve the AI/);
+      expect(privacy).toMatch(/Deleting a caption in the app hides it; its transcript is kept/);
+    });
+
+    it('the privacy page says the details of how each AI edit was made are kept to find and fix problems, read only by the developer', () => {
+      const privacy = page('privacy').replace(/\s+/g, ' ');
+      expect(privacy).toMatch(
+        /When you use AI editing, the details of how each video was edited and rendered \(the choices made, what was applied to the video and any errors\) are kept to find and fix problems; only the developer reads them\./
+      );
     });
 
     it('the privacy page says the content plan sends business details to Meta, which may use them to improve its models', () => {

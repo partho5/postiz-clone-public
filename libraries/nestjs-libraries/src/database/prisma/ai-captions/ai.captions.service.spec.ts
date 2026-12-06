@@ -236,7 +236,7 @@ class FakeRepository {
       (c) => c.id === id && c.organizationId === organizationId && !c.deletedAt
     );
     if (caption) {
-      Object.assign(caption, { deletedAt: new Date(), transcript: null });
+      Object.assign(caption, { deletedAt: new Date() });
     }
     return !!caption;
   };
@@ -1751,8 +1751,8 @@ describe('ai.video-captions: AiCaptionsService', () => {
       expect((await h.service.list(ORG, 1)).items).toEqual([]);
       expect((await failure(h.service.detail(ORG, 'cap-1'))).getStatus()).toBe(404);
       expect((await failure(h.service.get(ORG, 'cap-1'))).getStatus()).toBe(404);
-      // the words of the recording are dropped, not just hidden
-      expect(h.repo.captions[0].transcript).toBeNull();
+      // hidden from the workspace, but the words of the recording stay for the video timeline
+      expect(h.repo.captions[0].transcript).not.toBeNull();
     });
   });
 

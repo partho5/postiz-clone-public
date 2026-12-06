@@ -404,6 +404,7 @@ model AiCaption {
   outputs        AiCaptionOutput[]
 
   @@index([organizationId, createdAt])
+  @@index([userId, createdAt])
   @@index([deletedAt])
 }
 
@@ -472,6 +473,7 @@ model AiVideoEdit {
 
   @@unique([organizationId, sessionId, level])
   @@index([organizationId, createdAt])
+  @@index([userId, createdAt])
 }
 
 // One step or decision of an AI edit job, append only (ai.video-editing, tracing). `seq` counts the rows of one edit
@@ -762,11 +764,14 @@ model PlanInstantIdea {
   closingLine    String       @db.Text
   status         String       @default("DRAFT")
   recordedAt     DateTime?
+  // the user whose phone (or web page) reported the recording; null for one reported before this was kept
+  recordedById   String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
   @@index([organizationId, date])
   @@index([sessionId])
+  @@index([recordedById, recordedAt])
 }
 
 // One day of a week: the video to record that day. dayIndex is 0-6 within the week; beats are { hook, say } pairs.
@@ -787,12 +792,15 @@ model PlanDay {
   status         String       @default("PLANNED")
   busy           Boolean      @default(false)
   recordedAt     DateTime?
+  // the user whose phone (or web page) reported the recording; null for one reported before this was kept
+  recordedById   String?
   version        Int          @default(0)
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
   @@unique([weekId, dayIndex])
   @@index([organizationId, date])
+  @@index([recordedById, recordedAt])
 }
 
 model Subscription {

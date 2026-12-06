@@ -19,6 +19,7 @@ import {
   wordEnds,
 } from './ai.edit.pause.labels';
 import { reprStr } from '../py/format';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 
 const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '__fixtures__', name), 'utf8'));
 const vectors = fixture('pause-labels-vectors.json');
@@ -198,5 +199,92 @@ describe('pause labels: the pure rules equal the sim (golden vectors)', () => {
     );
     expect(prompt).toContain('1 (0.1 s)');
     expect(prompt).toContain('2 (0.2 s)');
+  });
+});
+
+// TSD-05: the candidates log of the pause labels and the warm-up. It only writes down: the same prompts and answer with or without it; no words.
+describe('pause labels: the candidates log (diagnosis trace, TSD-05)', () => {
+  it.each(['reference', 'newest'] as const)('the %s run gives the same answer with a log; a row per pause and one warm-up row', async (name) => {
+    const f = fixture(`pause-labels-${name}.json`);
+    const run = loadReplayRun(name);
+    const ask: PauseAsk = async (_step, prompt) => ({ answer: run.replayAnswer('pause-labels', promptHash(prompt)), why: null });
+    const input = { words: f.words, phantomIdx: f.phantom_word_idx, pauses: f.pauses, slides: slideTimes(f.request.activity_map, f.request.chapters) };
+    const log = new CandidatesLog();
+
+    expect(await makePauseLabels(input, ask, log)).toEqual(await makePauseLabels(input, ask));
+    expect(log.rows.filter((r) => r.point === 'pause_label').map((r) => r.subject.n)).toEqual(f.pauses.map((p: any) => p.n));
+    for (const row of log.rows.filter((r) => r.point === 'pause_label' && r.subject.kind === 'pause')) {
+      expect(row.picked).toBe(f.labels ? f.labels[String(row.subject.n)] : null);
+    }
+    expect(log.rows.filter((r) => r.point === 'pause_warmup')).toHaveLength(1);
+  });
+
+  const c = vectors.cases.synthetic;
+  const request = { words: c.words, phantomIdx: c.phantom_word_idx, pauses: c.pauses, slides: c.slides };
+  const labelled = '{"pauses": [{"n": 2, "label": "emphasis"}, {"n": 3, "label": "drama"}, {"n": 4, "label": "question"}]}';
+
+  it('each pause: the label used, what the model gave, model_missing and not_a_label; start and end are not labelled', async () => {
+    const answers = { 'pause-labels': labelled, 'warm-up': '{"warmup": "yes"}' };
+    const log = new CandidatesLog();
+
+    expect(await makePauseLabels(request, asker(answers).ask, log)).toEqual(await makePauseLabels(request, asker(answers).ask));
+
+    const labels = log.rows.filter((r) => r.point === 'pause_label');
+    expect(labels.map((r) => [r.subject.n, r.picked, r.candidates[0]?.id ?? null, r.candidates[0]?.reason ?? null, r.note ?? null])).toEqual([
+      [1, null, null, null, 'not_inner: start'],
+      [2, 'emphasis', 'emphasis', null, null],
+      [3, DEFAULT_LABEL, DEFAULT_LABEL, 'not_a_label', null],
+      [4, 'question', 'question', null, null],
+      [5, DEFAULT_LABEL, DEFAULT_LABEL, 'model_missing', null],
+      [6, DEFAULT_LABEL, DEFAULT_LABEL, 'model_missing', null],
+      [7, null, null, null, 'not_inner: end'],
+    ]);
+    expect(labels[2].candidates[0].detail).toEqual({ given: 'drama' });
+    expect(labels[1].subject).toMatchObject({ kind: 'pause', before: 1, after: 2, edge0_ms: 600, edge1_ms: 1100, length_ms: 500 });
+
+    const warm = log.rows.find((r) => r.point === 'pause_warmup')!;
+    expect(warm).toMatchObject({ subject: { max_words: WARMUP_MAX_WORDS, pause_s: WARMUP_PAUSE_S, k: c.warmup_k }, picked: String(c.warmup_k), note: 'model_said_yes' });
+    expect(warm.candidates.map((g) => [g.id, g.ok, g.reason])).toEqual([
+      ['after_1', false, 'gap_too_short'],
+      ['after_2', true, undefined],
+    ]);
+    // numbers and codes only: no transcript word
+    expect(JSON.stringify(log.rows)).not.toContain('hello');
+    expect(JSON.stringify(log.rows)).not.toContain(c.warmup_first);
+  });
+
+  it('no answer, or no JSON: the punctuation rules with the reason; a warm-up without an answer or in the wrong format says so', async () => {
+    const none = new CandidatesLog();
+    await makePauseLabels(request, asker({}).ask, none);
+    expect(none.rows.find((r) => r.subject.n === 2)).toMatchObject({ picked: null, candidates: [], note: 'punctuation_rules: no model answer (Test)' });
+    expect(none.rows.find((r) => r.point === 'pause_warmup')).toMatchObject({ picked: null, note: 'no_answer: no model answer (Test)' });
+
+    const bad = new CandidatesLog();
+    await makePauseLabels(request, asker({ 'pause-labels': 'I think they are all emphasis', 'warm-up': 'maybe' }).ask, bad);
+    expect(bad.rows.find((r) => r.subject.n === 2)).toMatchObject({ note: 'punctuation_rules: invalid answer (AttributeError)' });
+    expect(bad.rows.find((r) => r.point === 'pause_warmup')).toMatchObject({ note: 'not_a_valid_answer' });
+
+    const no = new CandidatesLog();
+    await makePauseLabels(request, asker({ 'pause-labels': '{"pauses": []}', 'warm-up': '{"warmup": "no"}' }).ask, no);
+    expect(no.rows.find((r) => r.point === 'pause_warmup')).toMatchObject({ picked: null, note: 'model_said_no' });
+  });
+
+  it('no gap after the first words: no warm-up call, the row says so', async () => {
+    const log = new CandidatesLog();
+    await makePauseLabels({ words: [{ text: 'hello', startMs: 0, endMs: 300 }], phantomIdx: [], pauses: [c.pauses[0]], slides: [] }, asker({}).ask, log);
+    expect(log.rows.find((r) => r.point === 'pause_warmup')).toMatchObject({ picked: null, candidates: [], note: 'no_gap: no call', subject: { k: 0 } });
+  });
+
+  it('parse_labels gives the same labels and notes when it also reports what the model gave', () => {
+    for (const v of vectors.parse) {
+      const given = new Map<number, string>();
+      expect(parseLabels(v.answer, v.ns, given)).toEqual(parseLabels(v.answer, v.ns));
+    }
+    const given = new Map<number, string>();
+    parseLabels('{"pauses": [{"n": 2, "label": " drama "}, {"n": 3}]}', [2, 3, 4], given);
+    expect([...given]).toEqual([
+      [2, 'drama'],
+      [3, ''],
+    ]);
   });
 });

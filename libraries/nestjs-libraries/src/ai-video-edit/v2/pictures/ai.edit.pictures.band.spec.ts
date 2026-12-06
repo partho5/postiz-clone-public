@@ -10,6 +10,7 @@ import { PlanBuild, buildOptionsOf } from '../plan/build/ai.edit.build';
 import { Decision, FateTable } from '../plan/build/ai.edit.build.types';
 import { capPictures, bandSize, bandTimes, pictureGeometry, placePictures, sectionOf, wordGaps } from './ai.edit.pictures.band';
 import { PicturesState, assetForOf, measuredPictureOf } from './ai.edit.pictures.rounds';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 
 const read = (path: string) => JSON.parse(readFileSync(join(__dirname, path), 'utf8'));
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -142,5 +143,79 @@ describe.each(['reference', 'newest'] as const)('the %s proof run: its picture o
     expect(floats(plain(b.placement))).toEqual(floats(want.placement));
     expect(floats(b.log)).toEqual(floats(want.log));
     expect(plain(b.fate)).toEqual(want.fate);
+  });
+});
+
+// TSD-04: the candidates log of the band. The anchors a picture tried (`text_anchor`) and every window over the limit (`layout_pictures_over_limit`) are
+// written down; the bands, moves, fates and log stay as without a log.
+describe('the top band: the candidates log changes nothing (TSD-04)', () => {
+  it.each(v.place_pictures as any[])('place_pictures "$name": one text_anchor row per picture that had no band at its word', (sc) => {
+    const go = (log?: CandidatesLog) => {
+      const items = plain(sc.items);
+      const lay = layoutOf(items);
+      const decisions: Decision[] = plain(sc.decisions);
+      const fate: FateTable = {};
+      const lines: string[] = [];
+      const measureOf = (d: Decision) => {
+        const asset = sc.assets[d.visual as string];
+        const t = sc.trims[asset.id];
+        return { asset, assetId: t ? `${asset.id}-trim` : asset.id, art: t ? { ...asset.art, aspect: t.aspect, bbox: t.bbox, trimmed: true } : asset.art };
+      };
+      const placed = placePictures(decisions, lay, items, v.words, measureOf, lines, fate, sc.overlay_starts, undefined, log);
+      return plain({ placed: placed.map((p) => [p.d.id, p.g]), decisions, lines, fate });
+    };
+    const log = new CandidatesLog();
+    const bare = go();
+
+    expect(go(log)).toEqual(bare);
+    const anchors = log.rows.filter((r) => r.point === 'text_anchor');
+    expect(anchors).toHaveLength(bare.lines.filter((x: string) => x.includes(': no band at its word')).length);
+    for (const r of anchors) {
+      expect(r.candidates[0]).toMatchObject({ ok: false, reason: 'no_band' });
+      expect(r.candidates.filter((x) => x.ok)).toHaveLength(r.picked === null ? 0 : 1);
+    }
+    // a picture moved to another word of its sentence names it; one left out tried them all
+    expect(anchors.filter((r) => r.picked !== null)).toHaveLength(bare.lines.filter((x: string) => x.includes('; moved ')).length);
+    expect(anchors.filter((r) => r.picked === null)).toHaveLength(bare.lines.filter((x: string) => x.includes('no band at its word or at any other word')).length);
+    for (const r of anchors.filter((x) => x.picked === null)) {
+      expect(r.candidates.every((x) => x.reason === 'no_band')).toBe(true);
+    }
+    const over = log.rows.filter((r) => r.point === 'layout_pictures_over_limit');
+    expect(over).toHaveLength(bare.lines.filter((x: string) => x.includes('pictures within')).length);
+  });
+
+  it('the vectors have a picture that moved to another word and one left out after trying every word', () => {
+    const rows = (v.place_pictures as any[]).flatMap((sc) => {
+      const items = plain(sc.items);
+      const log = new CandidatesLog();
+      const measureOf = (d: Decision) => {
+        const asset = sc.assets[d.visual as string];
+        const t = sc.trims[asset.id];
+        return { asset, assetId: t ? `${asset.id}-trim` : asset.id, art: t ? { ...asset.art, aspect: t.aspect, bbox: t.bbox, trimmed: true } : asset.art };
+      };
+      placePictures(plain(sc.decisions), layoutOf(items), items, v.words, measureOf, [], {}, sc.overlay_starts, undefined, log);
+      return log.rows.filter((r) => r.point === 'text_anchor');
+    });
+
+    expect(rows.some((r) => r.picked !== null)).toBe(true);
+    expect(rows.some((r) => r.picked === null && r.candidates.length > 1)).toBe(true);
+  });
+
+  it.each(v.cap_pictures as any[])('cap_pictures "$name": a layout_pictures_over_limit row per picture left out', (c) => {
+    const log = new CandidatesLog();
+    const lines: string[] = [];
+    const kept = capPictures(plain(c.in), lines, {}, log);
+
+    expect(kept.map((d) => d.id)).toEqual(c.kept);
+    expect(log.rows.filter((r) => r.point === 'layout_pictures_over_limit')).toHaveLength(c.in.length - c.kept.length);
+    expect(log.rows.every((r) => r.candidates.length > 3 && r.candidates.every((x) => x.reason === 'over_limit'))).toBe(true);
+  });
+
+  it('pictures_over_limit gives the same window with a log, and a row only when one is over', () => {
+    for (const c of v.pictures_over_limit) {
+      const log = new CandidatesLog();
+      expect(picturesOverLimit(c.starts, log)).toEqual(c.over);
+      expect(log.rows).toHaveLength(c.over === null ? 0 : 1);
+    }
   });
 });

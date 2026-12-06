@@ -32205,9 +32205,9 @@
    "fade_in_ms": 0,
    "fade_out_ms": 250,
    "review": {
-    "status": "keep",
+    "status": "drop",
     "heard": true,
-    "date": "2026-12-01"
+    "date": "2026-12-05"
    },
    "bytes": 242710,
    "sha256": "3c9015309c105be946b8438e715f56962914f0efa35fcd994946f8fbf8eeb51b",

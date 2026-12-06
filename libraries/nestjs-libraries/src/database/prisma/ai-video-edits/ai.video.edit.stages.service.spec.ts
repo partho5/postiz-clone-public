@@ -82,7 +82,7 @@ const build = (
   };
   const trace = { record: jest.fn(async () => undefined) };
   const model = new AiVideoEditModelService(stages as any, anthropic as any, trace as any);
-  const service = new AiVideoEditStagesService(stages as any, edits as any, svc as any, temporal as any, model);
+  const service = new AiVideoEditStagesService(stages as any, edits as any, svc as any, temporal as any, model, trace as any);
   return { service, stages, rows, signal, getHandle, svc, anthropic, trace, edit };
 };
 
@@ -210,6 +210,17 @@ describe('ai.video-editing flow v2: poll answer', () => {
     await expect(h.service.poll(ORG, EDIT)).resolves.toEqual({ id: EDIT, status: 'PLANNING', cost: 10 });
   });
 
+  it('leaves a kept render receipt (TSD-07) out of the answer: an edit with only that row answers the old answer', async () => {
+    const h = build({ status: 'READY' });
+    h.rows.push(row('render_report', 'attempt-1', { attemptId: 'attempt-1', applied: { ratios: {} } }, { ok: true }));
+    await expect(h.service.poll(ORG, EDIT)).resolves.toEqual({ id: EDIT, status: 'READY', cost: 10 });
+
+    const working = build();
+    working.rows.push(row('progress', '', {}, { stage: 'render' }));
+    working.rows.push(row('render_report', 'attempt-1', {}, { ok: true }, 2));
+    await expect(working.service.poll(ORG, EDIT)).resolves.toEqual({ id: EDIT, status: 'PLANNING', cost: 10, stage: 'render', phone_task: null });
+  });
+
   it('adds stage and an empty phone_task while the server works', async () => {
     const h = build();
     h.rows.push(row('progress', '', {}, { stage: 'plan_text' }));
@@ -334,6 +345,34 @@ describe('ai.video-editing flow v2: pause labels (TS2-06)', () => {
     expect(made.label_notes).toEqual(['pause labels: no model answer (APIConnectionError); the punctuation rules are used']);
     expect(made.warmup_note).toBe('opening "okay so": no valid answer (no model answer (APIConnectionError)), kept');
     expect(JSON.stringify(made)).not.toContain('secret');
+  });
+
+  it('traces the candidates of each pause and of the warm-up (TSD-05): numbers and codes, no words; the answer carries none', async () => {
+    const h = build({ words, answers: { labels: '{"pauses": [{"n": 2, "label": "drama"}]}', warmup: '{"warmup": "yes"}' } });
+    const made = await h.service.labelPauses(ORG, EDIT, body);
+
+    expect(made).toEqual({
+      labels: { '2': 'sentence_end' },
+      label_notes: ["pause 2: label 'drama' is not in the list, sentence_end used"],
+      warmup_words: 2,
+      warmup_note: 'opening "okay so": a warm-up, cut with its pause',
+    });
+    const candidates = h.trace.record.mock.calls
+      .map(([, entry]: any[]) => entry)
+      .filter((entry: any) => entry.step === 'pause_labels' && entry.kind === 'decision' && entry.payload?.decision === 'candidates');
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0].payload).toMatchObject({ editId: EDIT });
+    const rows = candidates[0].payload.rows;
+    expect(rows.map((r: any) => [r.point, r.subject.n ?? null, r.picked])).toEqual([
+      ['pause_label', 1, null],
+      ['pause_label', 2, 'sentence_end'],
+      ['pause_warmup', null, '2'],
+    ]);
+    expect(rows[1].candidates).toEqual([{ id: 'sentence_end', ok: true, reason: 'not_a_label', detail: { given: 'drama' } }]);
+    expect(rows[1].subject.end_punct).toBe('.');
+    expect(JSON.stringify(rows)).not.toContain('okay');
+    expect(JSON.stringify(rows)).not.toContain('hello');
+    expect(JSON.stringify(h.rows.find((r) => r.stage === 'pause-labels')!.answer)).not.toContain('"point":');
   });
 
   it('answers 400 for a pause that points outside the words, and keeps nothing', async () => {

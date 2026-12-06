@@ -6,7 +6,9 @@ import { join } from 'path';
 import { AnswerError } from '../py/answer';
 import { PyRandom } from '../py/random';
 import { loadReplayRun } from '../replay/ai.edit.replay';
-import { MusicItem, SoundLibrary, clefTags, noClefTags, soundLibrary } from './ai.edit.sound.library';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
+import { MusicItem, SoundLibrary, clefTags, noClefTags } from './ai.edit.sound.library';
+import { libraryAsOf20261202 } from './__fixtures__/sound-library-as-of';
 import {
   MusicShortlist,
   chooseOpening,
@@ -19,7 +21,8 @@ import {
 } from './ai.edit.sound.music';
 
 const read = (path: string) => JSON.parse(readFileSync(join(__dirname, path), 'utf8'));
-const lib = soundLibrary();
+// the vectors replay the reference run of 2026-12-02: the library of that day
+const lib = libraryAsOf20261202();
 const answer = parseMusic(loadReplayRun('reference').replayAnswer('sound-music'));
 const DURATION = read('__fixtures__/sound-reference.json').duration_s;
 
@@ -214,5 +217,95 @@ describe('music: a library without a track', () => {
 
     expect(shortlist.candidates).toEqual([]);
     expect(chooseOpening(shortlist, empty, [])).toBeNull();
+  });
+});
+
+describe('music: the candidates log (TSD-03, diagnosis trace only)', () => {
+  const opening = (id: string, start_s: number, deficit_db: number) => ({ file_id: id, start_s, deficit_db });
+
+  it.each([
+    ['on', clefTags()],
+    ['off', noClefTags()],
+  ])('gives the same shortlist, notes and random state with a log as without (Clef tags %s)', (_name, tags) => {
+    const go = (log?: CandidatesLog) => {
+      const rng = new PyRandom(11);
+      const notes: string[] = [];
+      const shortlist = musicShortlist(answer, lib, tags, DURATION, rng, notes, log);
+      return { out: JSON.parse(JSON.stringify({ shortlist, notes, rng })), next: rng.random() };
+    };
+    const log = new CandidatesLog();
+
+    expect(go(log)).toEqual(go());
+    expect(log.rows).toHaveLength(1);
+  });
+
+  it('lists every track of the pool once: why it is out, its score parts, or its place in the order the phone checks', () => {
+    const log = new CandidatesLog();
+    const shortlist = musicShortlist(answer, lib, clefTags(), DURATION, new PyRandom(4), [], log);
+    const [row] = log.rows;
+
+    expect(row).toMatchObject({ point: 'music_shortlist', picked: null, subject: { mood: shortlist.mood, emax: shortlist.emax, steady: shortlist.steady, best: shortlist.best } });
+    expect(row.candidates.map((c) => c.id)).toEqual(lib.music.map((f) => f.id));
+    const five = row.candidates.filter((c) => c.ok).sort((a, b) => (a.detail!.order as number) - (b.detail!.order as number));
+    expect(five.map((c) => c.id)).toEqual(shortlist.candidates.map((c) => c.id));
+    five.forEach((c, k) => {
+      expect(c.detail).toMatchObject({ start_s: shortlist.candidates[k].start_s, range_db: shortlist.candidates[k].steady[0], jump_db: shortlist.candidates[k].steady[1] });
+      expect(c.score).toBeCloseTo((c.detail!.fit as number) - 0.15 * (c.detail!.range_db as number) - 0.2 * (c.detail!.jump_db as number) + (c.detail!.clef_bonus as number), 9);
+    });
+    const codes = new Set(row.candidates.filter((c) => !c.ok).map((c) => c.reason));
+    expect([...codes].every((code) => ['vocals', 'clef_vocals', 'clef_not_bed', 'energy', 'not_steady', 'lower_score'].includes(code!))).toBe(true);
+    // the steady tracks are the five and the ones with a lower score
+    expect(row.candidates.filter((c) => c.reason === 'lower_score' || c.ok)).toHaveLength(shortlist.steady);
+    // a lower score is never above the lowest of the five
+    const lowest = Math.min(...five.map((c) => c.score!));
+    expect(row.candidates.filter((c) => c.reason === 'lower_score').every((c) => c.score! <= lowest)).toBe(true);
+    // the Clef exclusions are the ones the shortlist logs
+    expect(row.candidates.filter((c) => c.reason === 'clef_vocals' || c.reason === 'clef_not_bed').map((c) => c.id).sort()).toEqual(shortlist.clef_music.map((c) => c.id));
+  });
+
+  it('writes the opening rule: the first within 3 dB picked, the ones before it too quiet, the ones after not checked, every number kept', () => {
+    const shortlist = musicShortlist(answer, lib, noClefTags(), DURATION, new PyRandom(3), []);
+    const [a, b, c, d] = shortlist.candidates;
+    const log = new CandidatesLog();
+
+    const choice = chooseOpening(shortlist, lib, [opening(a.id, a.start_s, 3.4), opening(b.id, b.start_s, 1.0), opening(c.id, c.start_s, 0.1)], log)!;
+    const without = chooseOpening(shortlist, lib, [opening(a.id, a.start_s, 3.4), opening(b.id, b.start_s, 1.0), opening(c.id, c.start_s, 0.1)])!;
+
+    expect(choice).toEqual(without);
+    const [row] = log.rows;
+    expect(row).toMatchObject({ point: 'music_opening', picked: b.id });
+    expect(row.note).toBeUndefined();
+    expect(row.candidates.map((x) => [x.id, x.ok, x.reason ?? null])).toEqual([
+      [a.id, false, 'opening_too_quiet'],
+      [b.id, true, null],
+      [c.id, false, 'not_checked'],
+      [d.id, false, 'not_checked'],
+      [shortlist.candidates[4].id, false, 'not_checked'],
+    ]);
+    expect(row.candidates[0].detail).toMatchObject({ order: 0, reported: true, deficit_db: 3.4, start_s: a.start_s });
+    expect(row.candidates[2].detail).toMatchObject({ reported: true, deficit_db: 0.1 });
+    expect(row.candidates[3].detail).toMatchObject({ reported: false, deficit_db: 0, start_s: d.start_s });
+  });
+
+  it('writes the closest when none opens within the limit, with the note, and the others too quiet', () => {
+    const shortlist = musicShortlist(answer, lib, noClefTags(), DURATION, new PyRandom(3), []);
+    const log = new CandidatesLog();
+    const reports = shortlist.candidates.map((x, k) => opening(x.id, x.start_s, k === 2 ? 4.0 : 6.0));
+
+    const choice = chooseOpening(shortlist, lib, reports, log)!;
+
+    const [row] = log.rows;
+    expect(row.picked).toBe(choice.f.id);
+    expect(row.picked).toBe(shortlist.candidates[2].id);
+    expect(row.note).toBe(choice.note);
+    expect(row.candidates.filter((x) => !x.ok).every((x) => x.reason === 'opening_too_quiet')).toBe(true);
+  });
+
+  it('writes a row with no pick when there is no candidate', () => {
+    const shortlist = musicShortlist(answer, lib, noClefTags(), DURATION, new PyRandom(3), []);
+    const log = new CandidatesLog();
+
+    expect(chooseOpening({ ...shortlist, candidates: [] } as MusicShortlist, lib, [], log)).toBeNull();
+    expect(log.rows[0]).toMatchObject({ point: 'music_opening', picked: null, candidates: [] });
   });
 });

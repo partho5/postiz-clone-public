@@ -4,6 +4,7 @@
 // sim: sound_library.py (load, talk_fit, fits_moment, counts, closed_lists), sound.py:_load_clef_tags, _clef_pro_min.
 import { CLEF_TAGS_JSON, MUSIC_MANIFEST_JSON, SFX_MANIFEST_JSON } from '@gitroom/nestjs-libraries/ai-video-edit/v2/data/sound-library/sound.library.data';
 import { MusicLists, SOUND_HINTS, SfxLists } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.prompts';
+import { Candidate, CandidatesLog } from '@gitroom/nestjs-libraries/ai-video-edit/v2/trace/ai.edit.candidates';
 
 // Left out of automatic picks: the owner discarded 22 of the 24 glitch sounds they heard (2026-11-30).
 const NO_AUTO_PICK = 'glitch';
@@ -75,10 +76,16 @@ export interface MusicItem extends SoundItem {
   loop_crossfade_ms?: number | null;
 }
 
-interface Manifest<T> {
+export interface Manifest<T> {
   items: T[];
   axes: { [axis: string]: string[] };
   playback: unknown;
+}
+
+// Both manifests as parsed JSON (a fresh copy on every call: `loadSoundLibrary` sets `human_voice` on the sfx items it keeps).
+export interface SoundManifests {
+  sfx: Manifest<SfxItem>;
+  music: Manifest<MusicItem>;
 }
 
 export interface SoundLibrary {
@@ -122,34 +129,112 @@ export const talkFit = (item: SfxItem): string | null => {
   return null;
 };
 
-const autoOk = (item: SfxItem): boolean =>
-  !(item.slots ?? [item.slot]).includes(NO_AUTO_PICK) && !item.title.toLowerCase().includes(NO_AUTO_PICK) && talkFit(item) === null;
+// A glitch sound (its slots or its title): left out of automatic picks.
+const glitch = (item: SfxItem): boolean => (item.slots ?? [item.slot]).includes(NO_AUTO_PICK) || item.title.toLowerCase().includes(NO_AUTO_PICK);
+
+const autoOk = (item: SfxItem): boolean => !glitch(item) && talkFit(item) === null;
+
+// A voice, a laugh, a crowd...: allowed only in a pause. Descriptions carry the slot label ("win / applause sound"), so the title decides.
+export const humanVoice = (item: SfxItem): boolean => item.slot === 'reaction' || HUMAN_VOICE.test(item.title);
+
+// Both manifests, parsed from the generated data.
+export const soundManifests = (): SoundManifests => ({
+  sfx: JSON.parse(SFX_MANIFEST_JSON) as Manifest<SfxItem>,
+  music: JSON.parse(MUSIC_MANIFEST_JSON) as Manifest<MusicItem>,
+});
+
+// sim: sound_library.py:load, on the given manifests. sfx: kept short effects that code may pick automatically; music / ambience: kept background items.
+export const loadSoundLibrary = (manifests: SoundManifests): SoundLibrary => {
+  const sfxManifest = manifests.sfx;
+  const musicManifest = manifests.music;
+  const sfx = kept(sfxManifest.items);
+  const music = kept(musicManifest.items);
+  const dropped = new Set<string>(
+    [...sfxManifest.items, ...musicManifest.items].filter((item) => item.review?.status === 'drop').map((item) => item.id)
+  );
+  for (const item of sfx) {
+    item.human_voice = humanVoice(item);
+  }
+  return {
+    sfx: sfx.filter(autoOk),
+    music: music.filter((item) => item.type === 'track'),
+    ambience: music.filter((item) => item.type === 'ambience'),
+    dropped,
+    axes: { sfx: sfxManifest.axes, music: musicManifest.axes },
+  };
+};
 
 let library: SoundLibrary | null = null;
 
-// sim: sound_library.py:load. sfx: kept short effects that code may pick automatically; music / ambience: kept background items. Read once.
+// The library of the generated data. Read once.
 export const soundLibrary = (): SoundLibrary => {
   if (!library) {
-    const sfxManifest = JSON.parse(SFX_MANIFEST_JSON) as Manifest<SfxItem>;
-    const musicManifest = JSON.parse(MUSIC_MANIFEST_JSON) as Manifest<MusicItem>;
-    const sfx = kept(sfxManifest.items);
-    const music = kept(musicManifest.items);
-    const dropped = new Set<string>(
-      [...sfxManifest.items, ...musicManifest.items].filter((item) => item.review?.status === 'drop').map((item) => item.id)
-    );
-    for (const item of sfx) {
-      // descriptions carry the slot label ("win / applause sound"), so the title decides
-      item.human_voice = item.slot === 'reaction' || HUMAN_VOICE.test(item.title);
-    }
-    library = {
-      sfx: sfx.filter(autoOk),
-      music: music.filter((item) => item.type === 'track'),
-      ambience: music.filter((item) => item.type === 'ambience'),
-      dropped,
-      axes: { sfx: sfxManifest.axes, music: musicManifest.axes },
-    };
+    library = loadSoundLibrary(soundManifests());
   }
   return library;
+};
+
+// Diagnosis trace (TSD-03): why a manifest item is not in the pools `loadSoundLibrary` makes (null: it is in one). The same filters, in their order:
+// the owner's drop (`kept`), then for an effect `autoOk` (a glitch, then `talkFit`), for a music item the type split (`ambience` has its own pool,
+// so it is listed too: it is never a music bed).
+const leftOutOf = (item: SfxItem | MusicItem, kind: 'sfx' | 'music'): string | null => {
+  if (kept([item]).length === 0) {
+    return 'owner_dropped';
+  }
+  if (kind === 'sfx') {
+    const f = item as SfxItem;
+    if (glitch(f)) {
+      return 'no_auto_pick_glitch';
+    }
+    const why = talkFit(f);
+    if (why !== null) {
+      // talkFit answers `character: <word>`, or `character: cinematic` (CHARACTER_OUT has no "cinematic")
+      return why === 'character: cinematic' ? 'cinematic' : `character:${why.slice('character: '.length)}`;
+    }
+    return null;
+  }
+  return (item as MusicItem).type === 'track' ? null : 'not_track';
+};
+
+// Diagnosis trace (TSD-03): ONE `sound_library` row: every sfx / music id left out of the pools with its reason (`owner_dropped`,
+// `no_auto_pick_glitch`, `character:<word>`, `cinematic`, `not_track`), and every kept sfx with `ok: true` and its `human_voice` (the title rule) and
+// the fields the picks read. Kept music is not listed (the `music_shortlist` row lists it). `source`: the manifests (default: the generated data, parsed
+// afresh). Never throws (the log catches).
+export const libraryPoolLog = (log: CandidatesLog, source?: SoundManifests): void => {
+  log.add(() => {
+    const manifests = source ?? soundManifests();
+    const candidates: Candidate[] = [];
+    let sfxKept = 0;
+    let musicKept = 0;
+    for (const f of manifests.sfx.items) {
+      const reason = leftOutOf(f, 'sfx');
+      if (reason !== null) {
+        candidates.push({ id: f.id, ok: false, reason, detail: { kind: 'sfx', title: f.title, slot: f.slot, slots: f.slots ?? [f.slot] } });
+        continue;
+      }
+      sfxKept += 1;
+      candidates.push({
+        id: f.id,
+        ok: true,
+        detail: { kind: 'sfx', title: f.title, human_voice: humanVoice(f), slot: f.slot, slots: f.slots ?? [f.slot], moments: f.moments, moods: f.moods, intensity: f.intensity },
+      });
+    }
+    for (const f of manifests.music.items) {
+      const reason = leftOutOf(f, 'music');
+      if (reason !== null) {
+        candidates.push({ id: f.id, ok: false, reason, detail: { kind: 'music', title: f.title, type: f.type } });
+        continue;
+      }
+      musicKept += 1;
+    }
+    return {
+      point: 'sound_library',
+      subject: { sfx_items: manifests.sfx.items.length, music_items: manifests.music.items.length, sfx_kept: sfxKept, music_kept: musicKept },
+      picked: null,
+      candidates,
+      note: 'kept music is not listed here; the music_shortlist row lists it',
+    };
+  });
 };
 
 // sim: sound_library.py:fits_moment. The file may carry this moment: tagged with it, and not an object sound unless the moment is sound_word.

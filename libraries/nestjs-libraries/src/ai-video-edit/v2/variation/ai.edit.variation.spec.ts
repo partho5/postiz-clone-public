@@ -32,6 +32,7 @@ import {
   validateChoice,
   variationOf,
 } from './ai.edit.variation';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 
 const read = (path: string) => JSON.parse(readFileSync(join(__dirname, path), 'utf8'));
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -255,5 +256,138 @@ describe('variation call: the answer and the stored result', () => {
     expect(variationOf(kept)).toBe(kept);
     expect(variationOf(null)).toBeNull();
     expect(variationOf({ items: [] })).toBeNull();
+  });
+});
+
+// TSD-04: the candidates log of the variation. It only writes down: every output equals the run without a log, on both proof runs; each point gives
+// its rows with the reason codes.
+describe.each(['reference', 'newest'] as const)('variation call: the candidates log changes nothing on the %s proof run (TSD-04)', (run) => {
+  const f = read(`__fixtures__/variation-${run}.json`);
+  const trimmed = read(`../plan/__fixtures__/trimmed-${run}.json`);
+  const made = trimmedInputs(parseCuts(trimmed.cuts), trimmed.source);
+  if (f.chapters && !made.eventlog.chapters) {
+    made.eventlog.chapters = f.chapters;
+  }
+  const answers = loadReplayRun(run);
+  const input = () => ({
+    overlays: parseOverlays(answers.replayAnswer('text')),
+    effects: answerJson(answers.replayAnswer('effects'), 'effects') as Array<{ [key: string]: unknown }>,
+    words: made.sub.words,
+    layout: layoutOf(made.eventlog, made.sub.words),
+    punchMs: punchTimes(f.cuts, made.tm),
+    limitS: f.idle_gap_max_s,
+  });
+  const text = phoneTextOptions(f.capabilities);
+  const whole = (log?: CandidatesLog) => {
+    const timing: string[] = [];
+    const core = coreItems(input(), timing, log);
+    const { items, options, prompt } = prepareVariation(core, text, log);
+    const notes: string[] = [];
+    applyChoices(items, options, parseChoices(answers.replayAnswer('variation')), notes, log);
+    return plain({ items, options: [...options], prompt, timing, notes });
+  };
+
+  it('gives the same items, options, prompt and notes with and without a log', () => {
+    const log = new CandidatesLog();
+
+    expect(whole(log)).toEqual(whole());
+    expect(floats(whole(log).items)).toEqual(floats(f.items));
+    expect(log.rows.length).toBeGreaterThan(0);
+  });
+
+  it('writes one variation_choice row per item, the options offered and what each became', () => {
+    const log = new CandidatesLog();
+    const out = whole(log);
+    const choices = log.rows.filter((r) => r.point === 'variation_choice');
+
+    expect(choices.map((r) => r.subject.id)).toEqual(out.items.map((i: VariationItem) => i.id));
+    for (const r of choices) {
+      const item = out.items.find((i: VariationItem) => i.id === r.subject.id);
+      for (const c of r.candidates.filter((x) => x.ok)) {
+        expect(item.variation[c.id]).toEqual((c.detail as { used: unknown }).used);
+      }
+    }
+    // every effect item says which of its registry params were offered and which code owns
+    expect(log.rows.filter((r) => r.point === 'variation_options').length).toBe(out.items.filter((i: VariationItem) => i.kind === 'effect').length);
+  });
+
+  it('writes a variation_motion_gap row for every moved motion effect of the keep cases, with the still time of both', () => {
+    const { layout, punchMs, limitS } = input();
+    for (const c of f.keep_cases) {
+      const log = new CandidatesLog();
+      const out = keepMotionGaps(plain(c.in) as VariationItem[], [], layout, punchMs, limitS, log);
+
+      expect(plain(out)).toEqual(c.out);
+      const moved = (c.in as VariationItem[]).filter((i) => i.kind === 'effect' && 'model_start' in i);
+      expect(log.rows.filter((r) => r.point === 'variation_motion_gap')).toHaveLength(moved.length);
+      for (const r of log.rows) {
+        const kept = c.notes.some((n: string) => n.startsWith(`${r.subject.id}:`));
+        expect(r.picked).toBe(kept ? 'model_time' : 'word_time');
+        expect(r.candidates.map((x) => x.id)).toEqual(['word_time', 'model_time']);
+      }
+    }
+  });
+});
+
+describe('variation call: the candidates log at each point (TSD-04)', () => {
+  const opts: Options = { look: ['a', 'b'], n: { range: [0.5, 2] }, m: { range: [0.3, 0.7] }, z: ['x'] };
+
+  it('validateChoice: not_allowed, clamped, not_a_number, not_given and not_offered, the output as without a log', () => {
+    const choice = { look: 'c', n: 5, m: 'many', z: 'x', size: 'huge', why: 'because' };
+    const log = new CandidatesLog();
+    const notes: string[] = [];
+    const got = validateChoice({ id: 'e1' }, opts, choice, notes, log);
+    const bare: string[] = [];
+
+    expect(got).toEqual(validateChoice({ id: 'e1' }, opts, choice, bare));
+    expect(notes).toEqual(bare);
+    expect(log.rows).toHaveLength(1);
+    const row = log.rows[0];
+    expect(row).toMatchObject({ point: 'variation_choice', subject: { id: 'e1', why: 'because' }, picked: 'e1' });
+    expect(row.candidates.map((c) => [c.id, c.ok, c.reason])).toEqual([
+      ['look', false, 'not_allowed'],
+      ['n', true, 'clamped'],
+      ['m', false, 'not_a_number'],
+      ['z', true, undefined],
+      ['size', false, 'not_offered'],
+    ]);
+    expect(row.candidates[1].detail).toEqual({ offered: { range: [0.5, 2] }, asked: 5, used: 2 });
+  });
+
+  it('validateChoice: an item with no choice says so, every option not_given', () => {
+    const log = new CandidatesLog();
+    applyChoices([{ id: 'e1', kind: 'effect', effect_id: 'v_push_in', start: 1, end: 2 }], new Map([['e1', opts]]), new Map(), [], log);
+
+    expect(log.rows[0]).toMatchObject({ point: 'variation_choice', picked: null, note: 'no choice given, defaults kept' });
+    expect(log.rows[0].candidates.every((c) => c.reason === 'not_given')).toBe(true);
+  });
+
+  it('optionsFor: the code-owned params of an effect are written down as code_owned, the options as without a log', () => {
+    const log = new CandidatesLog();
+    const got = optionsFor({ kind: 'effect', effect_id: 'tr_zoom_blur' }, phoneTextOptions(null), log);
+
+    expect(got).toEqual(optionsFor({ kind: 'effect', effect_id: 'tr_zoom_blur' }, phoneTextOptions(null)));
+    expect(log.rows[0].point).toBe('variation_options');
+    const owned = log.rows[0].candidates.filter((c) => c.reason === 'code_owned').map((c) => c.id);
+    // arrive_from left the zoom blur's params with the owner's punch (FZ1, 2026-12-04)
+    for (const name of ['scale_to', 'in_ms', 'blur']) {
+      expect(owned).toContain(name);
+    }
+    expect(log.rows[0].candidates.filter((c) => c.ok).map((c) => c.id)).toEqual(Object.keys(got));
+  });
+
+  it('knownItems and coreItems: an item left out is written down (not_in_contract, no_effect_id_or_times)', () => {
+    const log = new CandidatesLog();
+    const items: VariationItem[] = [
+      { id: 'e1', kind: 'effect', effect_id: 'not_an_effect', start: 1, end: 2 },
+      { id: 'e2', kind: 'effect', effect_id: 'v_push_in', start: 3, end: 4 },
+    ];
+    expect(knownItems(items, log)).toEqual(knownItems(items));
+    coreItems({ overlays: [], effects: [{ start: 1, end: 2 }], words: [], layout: null, punchMs: [], limitS: 4 }, [], log);
+
+    expect(log.rows.map((r) => [r.point, r.subject.id, r.candidates[0].reason])).toEqual([
+      ['variation_core', 'e1', 'not_in_contract'],
+      ['variation_core', 'e1', 'no_effect_id_or_times'],
+    ]);
   });
 });

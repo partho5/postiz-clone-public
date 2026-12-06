@@ -719,7 +719,7 @@ export class AiCaptionsService {
     };
   }
 
-  // Deletes a caption of the workspace (hidden, and the transcript dropped); 404 for another workspace's.
+  // Deletes a caption of the workspace (hidden; its transcript is kept for the video timeline); 404 for another workspace's.
   async softDelete(orgId: string, id: string) {
     if (!(await this._aiCaptionsRepository.softDeleteCaption(orgId, id))) {
       throw this.notFound();

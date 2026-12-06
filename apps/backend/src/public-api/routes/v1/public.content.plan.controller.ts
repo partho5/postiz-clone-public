@@ -2,7 +2,9 @@
 import { Controller, Get, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import * as Sentry from '@sentry/nestjs';
+import { User } from '@prisma/client';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
+import { GetUserFromRequest } from '@gitroom/nestjs-libraries/user/user.from.request';
 import {
   ContentPlanService,
   PlanOrganization,
@@ -37,16 +39,18 @@ export class PublicContentPlanController {
     return this._contentPlanService.weekStamp(org);
   }
 
-  // The owner recorded this video; answers the same 200 when it was recorded already, 404 for another workspace's.
+  // The owner recorded this video; answers the same 200 when it was recorded already, 404 for another workspace's. The
+  // signed-in user of the device (none for an API key) is kept as the one who recorded it.
   @Post('/content-plan/days/:id/recorded')
   @HttpCode(200)
   @RequireScope('posts:write')
   async recorded(
     @GetOrgFromRequest() org: PlanOrganization,
+    @GetUserFromRequest() user: User | undefined,
     @Param('id') id: string
   ) {
     Sentry.metrics.count('public_api-request', 1);
-    const day = await this._contentPlanService.recorded(org, id);
+    const day = await this._contentPlanService.recorded(org, id, user?.id);
     return { id: day.id, status: day.status };
   }
 }

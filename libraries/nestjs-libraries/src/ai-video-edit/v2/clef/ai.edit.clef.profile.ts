@@ -10,6 +10,7 @@ import { CLEF_BANK, ClefBankQuestion } from '../data/clef.bank';
 import { CLEF_CONTROLS, ClefControls } from '../data/clef.controls';
 import { formatFixed, formatG, pyInt, pyRound, pySum } from '../py/format';
 import { ClefWindow } from './ai.edit.clef.windows';
+import { CandidatesLog } from '../trace/ai.edit.candidates';
 
 // sim: clef_profile.py constants.
 const MOOD_PRESENT = 0.15;
@@ -114,20 +115,37 @@ const mergeSpans = (spans: number[][]): number[][] => {
 };
 
 // sim: clef_profile.py:analyze: the profile body (source seconds): per question its values, median, MAD, z per window, peaks and per-second
-// arrays; the video's mood and voice energy. `onMoods` limits which moods may name the video's mood (those whose control passed).
-const analyze = (ws: ClefWindow[], answers: (ClefClipAnswers | null)[], dur: number, onMoods: Set<string> | null) => {
+// arrays; the video's mood and voice energy. `onMoods` limits which moods may name the video's mood (those whose control passed). `candidates`
+// (diagnosis trace, TSD-05): a `clef_peak` row per question with every window, a peak or why not, from the same numbers (`familiesOn` says
+// whether the question may feed a hint); it changes nothing.
+const analyze = (
+  ws: ClefWindow[],
+  answers: (ClefClipAnswers | null)[],
+  dur: number,
+  onMoods: Set<string> | null,
+  candidates?: CandidatesLog,
+  familiesOn: readonly string[] = []
+) => {
   const nSec = Math.ceil(dur - 1e-9);
   const signals: { [question: string]: ClefSignal } = {};
   for (const q of WINDOW_QUESTIONS) {
     const v = answers.map((a) => valueOf(a, q));
     const valid = v.filter((x): x is number => x !== null);
     if (!valid.length) {
+      candidates?.add(() => ({
+        point: 'clef_peak',
+        subject: { qid: q.id, family: q.family, usable: false },
+        picked: null,
+        candidates: [],
+        note: 'no_window_answered',
+      }));
       continue;
     }
     const med = median(valid);
     const mad = median(valid.map((x) => Math.abs(x - med)));
     const z = v.map((x) => (x === null ? null : (x - med) / Math.max(mad, MAD_FLOOR)));
     const peaks = mergeSpans(ws.filter((_, k) => v[k] !== null && (z[k] as number) >= PEAK_Z && (v[k] as number) >= floorOf(q)));
+    candidates?.add(() => clefPeakRow(q, ws, v, z, med, mad, peaks, familiesOn));
     const psZ: (number | null)[] = [];
     const psV: (number | null)[] = [];
     for (let s = 0; s < nSec; s++) {
@@ -190,18 +208,65 @@ const analyze = (ws: ClefWindow[], answers: (ClefClipAnswers | null)[], dur: num
   };
 };
 
+// The `clef_peak` row of one question (TSD-05): every window with its value and z; a peak when z >= PEAK_Z and the value >= the question's floor
+// (the peaks rule above), else `no_answer` or `under_threshold` (`failed` names the number that missed). A mood's window also says whether it meets
+// the KNOWN MOOD minimum (K7: KNOWN_MOOD_MIN, calm KNOWN_CALM_MIN; calm is further left out where a listed mood overlaps, on the output timeline).
+// Numbers only.
+const clefPeakRow = (
+  q: ClefBankQuestion,
+  ws: ClefWindow[],
+  v: (number | null)[],
+  z: (number | null)[],
+  med: number,
+  mad: number,
+  peaks: number[][],
+  familiesOn: readonly string[]
+) => {
+  const floor = floorOf(q);
+  const mood = q.family.startsWith('mood:');
+  const knownMin = mood ? (q.id === 'calm' ? KNOWN_CALM_MIN : KNOWN_MOOD_MIN) : null;
+  const rows = ws.map(([a, b], k) => {
+    const value = v[k];
+    const zk = z[k];
+    const id = `w${k}`;
+    const at = { src_s: [pyRound(a, 3), pyRound(b, 3)] };
+    if (value === null || zk === null) {
+      return { id, ok: false, reason: 'no_answer', detail: at };
+    }
+    const failed = [...(zk >= PEAK_Z ? [] : ['z']), ...(value >= floor ? [] : ['value'])];
+    const detail = {
+      ...at,
+      value: pyRound(value, 4),
+      z: pyRound(zk, 4),
+      z_threshold: PEAK_Z,
+      value_threshold: floor,
+      ...(knownMin !== null ? { known_threshold: knownMin, known_met: !failed.length && value >= knownMin } : {}),
+    };
+    return failed.length ? { id, ok: false, reason: 'under_threshold', detail: { ...detail, failed } } : { id, ok: true, detail };
+  });
+  const won = rows.filter((r) => r.ok).map((r) => r.id);
+  return {
+    point: 'clef_peak',
+    subject: { qid: q.id, family: q.family, usable: familiesOn.includes(q.family), median: pyRound(med, 4), mad: pyRound(mad, 4), mad_floor: MAD_FLOOR, peaks_src_s: peaks },
+    picked: won.length ? won.join(',') : null,
+    candidates: rows,
+  };
+};
+
 // sim: clef_profile.py:on_moods_of: the moods that may name the video's mood or feed a hint: each mood whose own control passed.
 const onMoodsOf = (on: string[]) => new Set(MOODS.filter((m) => on.includes(`mood:${m}`)));
 
 // sim: clef_profile.py:build_profile: the profile of the windows and their answers (null = a window Clef did not answer). `dur` is the
-// SOURCE's duration in seconds. The controls are the stored ones (Q4 a): a family is used only after its control passed.
+// SOURCE's duration in seconds. The controls are the stored ones (Q4 a): a family is used only after its control passed. `candidates` (diagnosis
+// trace, TSD-05): the `clef_peak` rows; the profile is the same with or without it.
 export const buildClefProfile = (
   ws: ClefWindow[],
   answers: (ClefClipAnswers | null)[],
   dur: number,
-  controls: ClefControls = CLEF_CONTROLS
+  controls: ClefControls = CLEF_CONTROLS,
+  candidates?: CandidatesLog
 ): ClefProfile => {
-  const body = analyze(ws, answers, dur, onMoodsOf(controls.on));
+  const body = analyze(ws, answers, dur, onMoodsOf(controls.on), candidates, controls.on);
   return {
     version: 1,
     bank_version: CLEF_BANK.version,

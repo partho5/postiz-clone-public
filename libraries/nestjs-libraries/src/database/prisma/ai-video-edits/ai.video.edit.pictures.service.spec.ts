@@ -210,6 +210,42 @@ describe('ai.video-editing flow v2: the rounds of the pictures', () => {
       expect(h.stateOf()?.phase).toBe('measured');
     });
 
+    it('writes the candidates on the picked and measured decision rows (TSD-05): every hit, the pick, the measure, the art; the state row carries none', async () => {
+      const h = build({ visual: 'zzz rocket', search, picks: ['1'] });
+      await h.service.round(EDIT, 0);
+      h.rows.push({
+        editId: EDIT,
+        stage: 'icon-checks',
+        taskId: 'task-1',
+        request: { task_id: 'task-1', checks: [{ picture_id: 'e17', query: 'zzz rocket', hits: [{ uuid: 'a', visible: false }, { uuid: 'b', visible: true }, { uuid: 'c', visible: true }] }] },
+      });
+      await h.service.round(EDIT, 1, 'task-1');
+      h.rows.push({ editId: EDIT, stage: 'picture-measures', taskId: 'task-2', request: measures('c') });
+      await h.service.round(EDIT, 2, 'task-2');
+
+      // the decisions of the step are as before; the rows ride on two of them
+      expect(h.traced().map((t: any) => t.payload.decision)).toEqual(['pictures_search', 'pictures_picked', 'pictures_measured']);
+      const picked = h.traced()[1].payload.rows;
+      const hits = picked.find((r: any) => r.point === 'picture_hits' && r.subject.query === 'zzz rocket');
+      expect(hits.candidates.map((c: any) => [c.id, c.reason ?? 'kept'])).toEqual([
+        ['a', 'not_visible'],
+        ['b', 'kept'],
+        ['c', 'kept'],
+      ]);
+      const pick = picked.find((r: any) => r.point === 'picture_pick');
+      expect(pick).toMatchObject({ subject: { visual: 'zzz rocket', query: 'zzz rocket', lottie: false, model_index: 1 }, picked: 'c' });
+      expect(pick.candidates.map((c: any) => [c.id, c.ok, c.reason])).toEqual([
+        ['b', false, 'not_picked'],
+        ['c', true, undefined],
+      ]);
+      const measured = h.traced()[2].payload.rows;
+      expect(measured.map((r: any) => r.point)).toEqual(['picture_measure', 'picture_art_kept']);
+      expect(measured[0].candidates).toEqual([expect.objectContaining({ id: 'c', ok: true })]);
+      expect(measured[1]).toMatchObject({ picked: 'c' });
+      expect(JSON.stringify(h.rows.find((r) => r.stage === 'plan_pictures')!.answer)).not.toContain('"point":');
+      expect(JSON.stringify(h.traced())).not.toContain('Above are icon search results');
+    });
+
     it('a repeat of the picking round gives the same measure task and asks no model again', async () => {
       const h = build({ visual: 'zzz rocket', search, picks: ['0'] });
       await h.service.round(EDIT, 0);

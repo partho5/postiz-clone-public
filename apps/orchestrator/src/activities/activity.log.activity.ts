@@ -8,7 +8,7 @@ import { ActivityLogService } from '@gitroom/nestjs-libraries/database/prisma/ac
 export class ActivityLogActivity {
   constructor(private _activityLogService: ActivityLogService) {}
 
-  // Deletes every activity batch received more than 90 days ago; answers how many went.
+  // Deletes every activity batch received more than ACTIVITY_RETENTION_DAYS (365) days ago; answers how many went.
   @ActivityMethod()
   async deleteExpired(): Promise<{ deleted: number }> {
     return this._activityLogService.deleteExpired();
