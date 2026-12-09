@@ -32,7 +32,7 @@ describe('autopost runs only while the plan has the AI assistant', () => {
   let integrations: any;
 
   beforeEach(() => {
-    plan = 'POST_2';
+    plan = 'PLAN_2';
     repository = {
       getAutopost: jest.fn(async () => ({
         id: 'ap1',
@@ -74,7 +74,7 @@ describe('autopost runs only while the plan has the AI assistant', () => {
     expect(service.loadXML).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['FREE', 'POST_1'])('does nothing on %s, which lost the AI assistant, and reads nothing', async (key) => {
+  it.each(['PLAN_0', 'PLAN_1'])('does nothing on %s, which lost the AI assistant, and reads nothing', async (key) => {
     plan = key;
 
     await service.startAutopost('ap1');
@@ -84,11 +84,11 @@ describe('autopost runs only while the plan has the AI assistant', () => {
   });
 
   it('runs again after an upgrade, the autopost never having been changed', async () => {
-    plan = 'POST_1';
+    plan = 'PLAN_1';
     await service.startAutopost('ap1');
     expect(service.loadXML).not.toHaveBeenCalled();
 
-    plan = 'POST_2';
+    plan = 'PLAN_2';
     await service.startAutopost('ap1');
     expect(service.loadXML).toHaveBeenCalledTimes(1);
   });

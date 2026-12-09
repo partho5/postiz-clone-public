@@ -474,8 +474,8 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
     return user.id;
   };
 
-  const tier = PRICING.plans.find((plan) => plan.key === 'EDIT_1W')!;
-  const otherTier = PRICING.plans.find((plan) => plan.key === 'EDIT_2W')!;
+  const tier = PRICING.plans.find((plan) => plan.key === 'PLAN_4')!;
+  const otherTier = PRICING.plans.find((plan) => plan.key === 'PLAN_5')!;
   const buckets = (accountId: string) =>
     worker.creditBucket.findMany({ where: { accountId } });
   const planKeyOf = async (accountId: string) =>
@@ -707,7 +707,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
           lockedPriceCents: tier.priceCents,
           lockedVideos: tier.videos,
         });
-        expect(await planKeyOf(ws.accountId)).toBe('FREE');
+        expect(await planKeyOf(ws.accountId)).toBe('PLAN_0');
       });
 
       it('refuses a user who is not the owner of the workspace account with NOT_ACCOUNT_OWNER (403), before PayPal is called', async () => {
@@ -722,7 +722,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         expect(await worker.billingSubscription.count({ where: { accountId: ws.accountId } })).toBe(0);
       });
 
-      it.each(['GOLD', 'FREE', ''])('refuses the tier "%s" with UNKNOWN_TIER (400)', async (key) => {
+      it.each(['GOLD', 'PLAN_0', ''])('refuses the tier "%s" with UNKNOWN_TIER (400)', async (key) => {
         const ws = await workspace();
 
         const err = await failure(w().service.subscribe(ws.organizationId, ws.ownerId, key));
@@ -811,7 +811,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         const view = await w().service.confirm(ws.organizationId, ws.ownerId, subscriptionId);
 
         expect(view.status).toBe('APPROVAL_PENDING');
-        expect(await planKeyOf(ws.accountId)).toBe('FREE');
+        expect(await planKeyOf(ws.accountId)).toBe('PLAN_0');
       });
 
       it('answers NO_SUBSCRIPTION (404) for an account with none, an unknown id and another account\'s subscription', async () => {
@@ -829,7 +829,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
           expect(err.getStatus()).toBe(404);
           expect(bodyOf(err).code).toBe('NO_SUBSCRIPTION');
         }
-        expect(await planKeyOf(ws.accountId)).toBe('FREE');
+        expect(await planKeyOf(ws.accountId)).toBe('PLAN_0');
         expect((await w().service.getForAccount(foreign.accountId))!.status).toBe('ACTIVE');
       });
 
@@ -994,7 +994,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
 
         const unknown = await failure(w().service.change(ws.organizationId, ws.ownerId, 'GOLD'));
         expect([unknown.getStatus(), bodyOf(unknown).code]).toEqual([400, 'UNKNOWN_TIER']);
-        const free = await failure(w().service.change(ws.organizationId, ws.ownerId, 'FREE'));
+        const free = await failure(w().service.change(ws.organizationId, ws.ownerId, 'PLAN_0'));
         expect([free.getStatus(), bodyOf(free).code]).toEqual([400, 'FREE_PLAN']);
         const same = await failure(w().service.change(ws.organizationId, ws.ownerId, tier.key));
         expect([same.getStatus(), bodyOf(same).code]).toEqual([409, 'SAME_PLAN']);
@@ -1080,16 +1080,16 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
     });
 
     describe('setPlanKey', () => {
-      it('puts an account on FREE or a tier of the pricing file, and refuses any other key', async () => {
+      it('puts an account on PLAN_0 or a tier of the pricing file, and refuses any other key', async () => {
         const ws = await workspace();
 
         await w().service.setPlanKey(ws.accountId, otherTier.key);
         expect(await planKeyOf(ws.accountId)).toBe(otherTier.key);
-        await w().service.setPlanKey(ws.accountId, 'FREE');
-        expect(await planKeyOf(ws.accountId)).toBe('FREE');
+        await w().service.setPlanKey(ws.accountId, 'PLAN_0');
+        expect(await planKeyOf(ws.accountId)).toBe('PLAN_0');
 
         await expect(w().service.setPlanKey(ws.accountId, 'GOLD')).rejects.toThrow();
-        expect(await planKeyOf(ws.accountId)).toBe('FREE');
+        expect(await planKeyOf(ws.accountId)).toBe('PLAN_0');
       });
     });
 
@@ -1474,7 +1474,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         if (next) {
           stored.billing_info.next_billing_time = next.toISOString();
         }
-        expect(await planKeyOf(ws.accountId)).toBe('FREE');
+        expect(await planKeyOf(ws.accountId)).toBe('PLAN_0');
         return { ws, subscriptionId };
       };
 
@@ -1501,7 +1501,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         expect(await planKeyOf(ws.accountId)).toBe(tier.key);
       });
 
-      it('leaves an account on FREE for a CANCELLED subscription whose period has ended', async () => {
+      it('leaves an account on PLAN_0 for a CANCELLED subscription whose period has ended', async () => {
         const { ws, subscriptionId } = await cancelledNeverActive(inDays(-1));
 
         await w().intake.process(
@@ -1509,10 +1509,10 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         );
 
         expect((await w().service.getForAccount(ws.accountId))!.status).toBe('CANCELLED');
-        expect(await planKeyOf(ws.accountId)).toBe('FREE');
+        expect(await planKeyOf(ws.accountId)).toBe('PLAN_0');
       });
 
-      it('leaves an account on FREE for a CANCELLED subscription with no period end at all', async () => {
+      it('leaves an account on PLAN_0 for a CANCELLED subscription with no period end at all', async () => {
         const { ws, subscriptionId } = await cancelledNeverActive(null);
 
         await w().intake.process(
@@ -1523,7 +1523,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
           status: 'CANCELLED',
           currentPeriodEnd: null,
         });
-        expect(await planKeyOf(ws.accountId)).toBe('FREE');
+        expect(await planKeyOf(ws.accountId)).toBe('PLAN_0');
       });
 
       it('does not let a CANCELLED subscription whose period has ended confirm to a paid tier', async () => {
@@ -1531,7 +1531,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
 
         await w().service.confirm(ws.organizationId, ws.ownerId, subscriptionId);
 
-        expect(await planKeyOf(ws.accountId)).toBe('FREE');
+        expect(await planKeyOf(ws.accountId)).toBe('PLAN_0');
       });
 
       it('does not let a notice about another, not active subscription replace the active one', async () => {
@@ -1678,7 +1678,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
     const invalid = async (dto: object) => (await validate(dto)).length > 0;
 
     it('needs a non-empty planKey on subscribe, change and its preview', async () => {
-      expect(await invalid(Object.assign(new PlanKeyDto(), { planKey: 'POST_1' }))).toBe(false);
+      expect(await invalid(Object.assign(new PlanKeyDto(), { planKey: 'PLAN_1' }))).toBe(false);
       expect(await invalid(Object.assign(new PlanKeyDto(), { planKey: '' }))).toBe(true);
       expect(await invalid(Object.assign(new PlanKeyDto(), { planKey: 7 }))).toBe(true);
       expect(await invalid(new PlanKeyDto())).toBe(true);
@@ -1701,7 +1701,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
   function savedTierCredits() {
     return (
       (JSON.parse(savedPlans) as { key: string; videos: number }[]).find(
-        (plan) => plan.key === 'EDIT_1W'
+        (plan) => plan.key === 'PLAN_4'
       )!.videos * PRICING.levels.heavy
     );
   }

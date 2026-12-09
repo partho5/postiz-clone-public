@@ -53,7 +53,7 @@ const entry = (
 });
 
 const subscription = (s: Record<string, unknown> = {}) => ({
-  planKey: 'EDIT_2W',
+  planKey: 'PLAN_5',
   pricePaidCents: null as number | null,
   status: 'ACTIVE',
   currentPeriodEnd: at(20),
@@ -96,7 +96,7 @@ const build = (data: {
     getAccountIdForOrganization: jest.fn(async () => 'account-1'),
     getAccountById: jest.fn(async () => ({
       id: 'account-1',
-      planKey: data.planKey ?? 'FREE',
+      planKey: data.planKey ?? 'PLAN_0',
     })),
   };
   const service = new CreditBalanceService(
@@ -110,7 +110,7 @@ const build = (data: {
 describe('CreditBalanceService.view (C3)', () => {
   it('shows an account with 11,300 credits as 11 whole videos and 11.3 exact', async () => {
     const { service } = build({
-      planKey: 'EDIT_2W',
+      planKey: 'PLAN_5',
       buckets: [bucket({ type: 'EXTRA', remaining: 11300, expiresAt: at(40) })],
     });
 
@@ -147,10 +147,10 @@ describe('CreditBalanceService.view (C3)', () => {
   });
 
   it('names the plan from the pricing file', async () => {
-    const { service } = build({ planKey: 'EDIT_2W' });
+    const { service } = build({ planKey: 'PLAN_5' });
 
     expect(await service.view('org-1')).toMatchObject({
-      plan: 'EDIT_2W',
+      plan: 'PLAN_5',
       planName: 'Twice a week',
       postTier: 3,
     });
@@ -160,7 +160,7 @@ describe('CreditBalanceService.view (C3)', () => {
     const start = at(-10);
     const sub = subscription({ periodStart: start });
     const { service } = build({
-      planKey: 'EDIT_2W',
+      planKey: 'PLAN_5',
       subscription: sub,
       buckets: [
         bucket({
@@ -254,7 +254,7 @@ describe('CreditBalanceService.view (C3)', () => {
 
   it('gives a subscriber the price they signed up at for an extra video, floored (69 / 8 = 8.62)', async () => {
     const { service } = build({
-      planKey: 'EDIT_2W',
+      planKey: 'PLAN_5',
       subscription: subscription(),
     });
 
@@ -263,7 +263,7 @@ describe('CreditBalanceService.view (C3)', () => {
 
   it('prices an extra video at what this month cost: a discounted month 5900 over 8 videos is 737', async () => {
     const { service } = build({
-      planKey: 'EDIT_2W',
+      planKey: 'PLAN_5',
       subscription: subscription({ pricePaidCents: 5900 }),
     });
 
@@ -272,7 +272,7 @@ describe('CreditBalanceService.view (C3)', () => {
 
   it('never prices an extra video above the plan\'s price today, so a lower price reaches the same month', async () => {
     const { service } = build({
-      planKey: 'EDIT_2W',
+      planKey: 'PLAN_5',
       subscription: subscription({ pricePaidCents: 6900, lockedPriceCents: 4000 }),
     });
 
@@ -282,7 +282,7 @@ describe('CreditBalanceService.view (C3)', () => {
 
   it('prices an extra video by the new plan after an upgrade: sale and upgrade paid 3900 + 3000 over 8 videos', async () => {
     const { service } = build({
-      planKey: 'EDIT_2W',
+      planKey: 'PLAN_5',
       subscription: subscription({
         lockedPriceCents: 6900,
         lockedVideos: 8,
@@ -295,11 +295,11 @@ describe('CreditBalanceService.view (C3)', () => {
 
   it('prices an extra video at the single price for a post plan, and for a plan whose period is over', async () => {
     const post = await build({
-      planKey: 'POST_2',
-      subscription: subscription({ planKey: 'POST_2', lockedVideos: 0 }),
+      planKey: 'PLAN_2',
+      subscription: subscription({ planKey: 'PLAN_2', lockedVideos: 0 }),
     }).service.view('org-1');
     const over = await build({
-      planKey: 'FREE',
+      planKey: 'PLAN_0',
       subscription: subscription({ status: 'CANCELLED', currentPeriodEnd: at(-1) }),
     }).service.view('org-1');
 
@@ -308,8 +308,8 @@ describe('CreditBalanceService.view (C3)', () => {
   });
 
   it('prices an extra video for an account without a subscription by its plan, or at the single price', async () => {
-    const free = await build({ planKey: 'FREE' }).service.view('org-1');
-    const post = await build({ planKey: 'POST_2' }).service.view('org-1');
+    const free = await build({ planKey: 'PLAN_0' }).service.view('org-1');
+    const post = await build({ planKey: 'PLAN_2' }).service.view('org-1');
 
     expect(free.extraUnitPriceCents).toBe(PRICING.video.singlePriceCents);
     expect(post.extraUnitPriceCents).toBe(PRICING.video.singlePriceCents);
@@ -317,11 +317,11 @@ describe('CreditBalanceService.view (C3)', () => {
 
   it('states the next charge and its day, and none once the plan is ending or there is no plan', async () => {
     const renewing = await build({
-      planKey: 'EDIT_2W',
+      planKey: 'PLAN_5',
       subscription: subscription(),
     }).service.view('org-1');
     const ending = await build({
-      planKey: 'EDIT_2W',
+      planKey: 'PLAN_5',
       subscription: subscription({ cancelAtPeriodEnd: true }),
     }).service.view('org-1');
     const none = await build({}).service.view('org-1');
@@ -339,14 +339,14 @@ describe('CreditBalanceService.view (C3)', () => {
 
   it('charges the price of the plan a scheduled downgrade moves to, and the locked price after an upgrade', async () => {
     const down = await build({
-      planKey: 'EDIT_2W',
-      subscription: subscription({ planKey: 'EDIT_2W', pendingPlanKey: 'EDIT_1W' }),
+      planKey: 'PLAN_5',
+      subscription: subscription({ planKey: 'PLAN_5', pendingPlanKey: 'PLAN_4' }),
     }).service.view('org-1');
     const up = await build({
-      planKey: 'EDIT_DAILY',
+      planKey: 'PLAN_7',
       subscription: subscription({
-        planKey: 'EDIT_DAILY',
-        pendingPlanKey: 'EDIT_DAILY',
+        planKey: 'PLAN_7',
+        pendingPlanKey: 'PLAN_7',
         lockedPriceCents: 21000,
         lockedVideos: 30,
       }),
@@ -358,7 +358,7 @@ describe('CreditBalanceService.view (C3)', () => {
 
   it('carries no field the contract does not list, and no credits', async () => {
     const view = await build({
-      planKey: 'EDIT_2W',
+      planKey: 'PLAN_5',
       subscription: subscription(),
     }).service.view('org-1');
 

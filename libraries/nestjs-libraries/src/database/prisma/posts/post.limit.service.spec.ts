@@ -146,7 +146,7 @@ describe('api.post-limit: PostLimitService', () => {
 
   describe('the daily limit (R26)', () => {
     it('refuses the second post of the same day on a once-a-day plan with the next free day', async () => {
-      const { post, failure, service } = build('POST_1');
+      const { post, failure, service } = build('PLAN_1');
       await post(['yt'], '2026-12-08T10:00:00Z');
 
       const err = await failure(
@@ -168,7 +168,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('skips full days when it names the next free day, and words another day without "today"', async () => {
-      const { post, failure, service } = build('POST_1');
+      const { post, failure, service } = build('PLAN_1');
       await post(['yt'], '2026-12-10T10:00:00Z');
       await post(['yt'], '2026-12-11T10:00:00Z');
 
@@ -188,14 +188,14 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('allows as many posts a day as the plan says: 2 and 5', async () => {
-      const two = build('POST_2');
+      const two = build('PLAN_2');
       await two.post(['a'], '2026-12-08T10:00:00Z');
       await two.post(['a'], '2026-12-08T11:00:00Z');
       expect(
         body(await two.failure(two.post(['a'], '2026-12-08T12:00:00Z'))).limit
       ).toBe(2);
 
-      const five = build('EDIT_2W');
+      const five = build('PLAN_5');
       for (let n = 0; n < 5; n++) {
         await five.post(['a'], `2026-12-08T1${n}:00:00Z`);
       }
@@ -205,7 +205,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('counts a post sent to three channels once', async () => {
-      const { post, failure, rows, service } = build('POST_1');
+      const { post, failure, rows, service } = build('PLAN_1');
 
       const stamp = await post(['yt', 'tt', 'ig'], '2026-12-08T10:00:00Z');
 
@@ -222,7 +222,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('counts the posts of every workspace of the account together', async () => {
-      const { post, failure, rows, service } = build('POST_1');
+      const { post, failure, rows, service } = build('PLAN_1');
       await post(['yt'], '2026-12-08T10:00:00Z');
       rows[0].org = OTHER_ORG;
 
@@ -238,7 +238,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('does not count an edit of a saved post again, and keeps its batch', async () => {
-      const { post, service, rows } = build('POST_1');
+      const { post, service, rows } = build('PLAN_1');
       const first = await post(['yt'], '2026-12-08T10:00:00Z');
 
       const stamp = await service.check(ORG, {
@@ -251,7 +251,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('edits one channel of a post sent to three without counting a second post', async () => {
-      const { post, service, rows } = build('POST_1');
+      const { post, service, rows } = build('PLAN_1');
       const first = await post(['yt', 'tt', 'ig'], '2026-12-08T10:00:00Z');
 
       const stamp = await service.check(ORG, {
@@ -264,7 +264,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('moves a saved post only to a day with room', async () => {
-      const { post, service, failure, rows } = build('POST_1');
+      const { post, service, failure, rows } = build('PLAN_1');
       await post(['yt'], '2026-12-08T10:00:00Z');
       await post(['yt'], '2026-12-09T10:00:00Z');
 
@@ -286,9 +286,9 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('never refuses a draft, even on a full day or on Free', async () => {
-      const full = build('POST_1');
+      const full = build('PLAN_1');
       await full.post(['yt'], '2026-12-08T10:00:00Z');
-      const free = build('FREE');
+      const free = build('PLAN_0');
 
       const onFullDay = await full.service.check(ORG, {
         type: 'draft',
@@ -307,7 +307,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('counts a draft only once it is scheduled', async () => {
-      const { write, service, failure, post } = build('POST_1');
+      const { write, service, failure, post } = build('PLAN_1');
       write(
         { aiEditId: null, batchIds: ['b-draft'] },
         [{ group: 'd', integrationId: 'yt' }],
@@ -328,7 +328,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('does not count a deleted post', async () => {
-      const { post, service, rows } = build('POST_1');
+      const { post, service, rows } = build('PLAN_1');
       await post(['yt'], '2026-12-08T10:00:00Z');
       rows[0].deleted = true;
 
@@ -342,7 +342,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('saves an update of saved posts even when nothing else could be posted', async () => {
-      const { write, service } = build('FREE');
+      const { write, service } = build('PLAN_0');
       write(
         { aiEditId: null, batchIds: ['old'] },
         [{ group: 'old-g', integrationId: 'yt' }],
@@ -361,7 +361,7 @@ describe('api.post-limit: PostLimitService', () => {
 
   describe('missed-slot posts (R26)', () => {
     it('is never refused and never counted', async () => {
-      const { post, service, rows } = build('POST_1');
+      const { post, service, rows } = build('PLAN_1');
       await post(['yt'], '2026-12-08T10:00:00Z');
 
       const stamp = await service.check(ORG, {
@@ -385,7 +385,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('is also left alone when it is edited', async () => {
-      const { service, rows, write } = build('POST_1');
+      const { service, rows, write } = build('PLAN_1');
       write(
         { aiEditId: null, batchIds: ['m-batch'] },
         [{ group: 'm', integrationId: 'yt' }],
@@ -406,7 +406,7 @@ describe('api.post-limit: PostLimitService', () => {
 
   describe('Free (R29)', () => {
     it('refuses a post without a paid edit with NO_POSTING and the cheapest plan from the file', async () => {
-      const { service, failure } = build('FREE');
+      const { service, failure } = build('PLAN_0');
 
       const err = await failure(
         service.check(ORG, {
@@ -425,7 +425,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('never says credit in a refusal', async () => {
-      const { service, failure } = build('FREE');
+      const { service, failure } = build('PLAN_0');
 
       const err = await failure(
         service.check(ORG, {
@@ -450,7 +450,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('posts on Free to five channels, stamps the edit and does not count', async () => {
-      const { service, edits, write, post } = build('FREE');
+      const { service, edits, write, post } = build('PLAN_0');
       edits.push({ id: 'edit-1', organizationId: ORG, creditKey: null, ready: true, committed: true });
 
       const stamp = await service.check(ORG, request(['a', 'b', 'c', 'd', 'e']));
@@ -463,7 +463,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('refuses the sixth channel on Free with PLATFORM_LIMIT', async () => {
-      const { service, edits, failure } = build('FREE');
+      const { service, edits, failure } = build('PLAN_0');
       edits.push({ id: 'edit-1', organizationId: ORG, creditKey: null, ready: true, committed: true });
 
       const err = await failure(service.check(ORG, request(['a', 'b', 'c', 'd', 'e', 'f'])));
@@ -478,7 +478,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('refuses the same channel twice on Free', async () => {
-      const { service, edits, write, failure } = build('FREE');
+      const { service, edits, write, failure } = build('PLAN_0');
       edits.push({ id: 'edit-1', organizationId: ORG, creditKey: null, ready: true, committed: true });
       const first = await service.check(ORG, request(['a', 'b']));
       write(first, entries(['a', 'b']), '2026-12-08T12:00:00Z');
@@ -500,7 +500,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('allows a channel again after its post was deleted or failed', async () => {
-      const { service, edits, write, rows } = build('FREE');
+      const { service, edits, write, rows } = build('PLAN_0');
       edits.push({ id: 'edit-1', organizationId: ORG, creditKey: null, ready: true, committed: true });
       const first = await service.check(ORG, request(['a']));
       write(first, entries(['a']), '2026-12-08T12:00:00Z');
@@ -510,7 +510,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('saves the same post again without counting it as a second post to the channel', async () => {
-      const { service, edits, write } = build('FREE');
+      const { service, edits, write } = build('PLAN_0');
       edits.push({ id: 'edit-1', organizationId: ORG, creditKey: null, ready: true, committed: true });
       const first = await service.check(ORG, request(['a']));
       write(first, entries(['a']), '2026-12-08T12:00:00Z');
@@ -529,7 +529,7 @@ describe('api.post-limit: PostLimitService', () => {
       ['an edit that is not finished', { ready: false, committed: true }],
       ['an edit whose charge is not committed', { ready: true, committed: false }],
     ])('refuses %s on Free with NO_POSTING', async (_, state) => {
-      const { service, edits, failure } = build('FREE');
+      const { service, edits, failure } = build('PLAN_0');
       edits.push({ id: 'edit-1', organizationId: ORG, creditKey: null, ...state });
 
       const err = await failure(service.check(ORG, request(['a'])));
@@ -538,7 +538,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('refuses an edit that is not the account\'s (not found) on Free', async () => {
-      const { service, failure } = build('FREE');
+      const { service, failure } = build('PLAN_0');
 
       const err = await failure(service.check(ORG, request(['a'], 'someone-elses')));
 
@@ -546,7 +546,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('reads a re-run edit through the committed charge it points at', async () => {
-      const { service, edits } = build('FREE');
+      const { service, edits } = build('PLAN_0');
       edits.push(
         { id: 'first', organizationId: ORG, creditKey: null, ready: true, committed: true },
         { id: 'rerun', organizationId: ORG, creditKey: 'ai:edit:first', ready: true, committed: false }
@@ -558,7 +558,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('does not use a daily post on a plan that has them', async () => {
-      const { service, edits, post, write } = build('POST_1');
+      const { service, edits, post, write } = build('PLAN_1');
       edits.push({ id: 'edit-1', organizationId: ORG, creditKey: null, ready: true, committed: true });
       await post(['yt'], '2026-12-08T10:00:00Z');
 
@@ -570,7 +570,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('treats an edit that does not qualify as a post like any other on a plan that posts', async () => {
-      const { service, post, failure } = build('POST_1');
+      const { service, post, failure } = build('PLAN_1');
       await post(['yt'], '2026-12-08T10:00:00Z');
 
       const err = await failure(service.check(ORG, request(['a'], 'unknown')));
@@ -579,7 +579,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('lets a plan that posts send an edit to a sixth channel as an ordinary post', async () => {
-      const { service, edits } = build('POST_5');
+      const { service, edits } = build('PLAN_3');
       edits.push({ id: 'edit-1', organizationId: ORG, creditKey: null, ready: true, committed: true });
 
       const stamp = await service.check(ORG, request(['a', 'b', 'c', 'd', 'e', 'f']));
@@ -588,7 +588,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('keeps the edit of a saved post when it is saved again without naming it', async () => {
-      const { service, edits, write } = build('FREE');
+      const { service, edits, write } = build('PLAN_0');
       edits.push({ id: 'edit-1', organizationId: ORG, creditKey: null, ready: true, committed: true });
       write({ aiEditId: 'edit-1', batchIds: ['b1'] }, entries(['a']), '2026-12-08T12:00:00Z');
 
@@ -602,7 +602,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('keeps the edit on a draft only while it qualifies', async () => {
-      const { service, edits } = build('FREE');
+      const { service, edits } = build('PLAN_0');
       edits.push({ id: 'edit-1', organizationId: ORG, creditKey: null, ready: true, committed: true });
 
       const named = await service.check(ORG, { ...request(['a']), type: 'draft' });
@@ -615,19 +615,19 @@ describe('api.post-limit: PostLimitService', () => {
 
   describe('the day is the workspace\'s local day', () => {
     it('counts 23:30 and 00:30 local on two days, where UTC would count one', async () => {
-      const dhaka = build('POST_1', 'Asia/Dhaka');
+      const dhaka = build('PLAN_1', 'Asia/Dhaka');
       // 23:30 on 8 Dec and 00:30 on 9 Dec in Dhaka (UTC+6)
       await dhaka.post(['yt'], '2026-12-08T17:30:00Z');
       await expect(dhaka.post(['yt'], '2026-12-08T18:30:00Z')).resolves.toBeDefined();
 
-      const utc = build('POST_1', null);
+      const utc = build('PLAN_1', null);
       await utc.post(['yt'], '2026-12-08T17:30:00Z');
       const err = await utc.failure(utc.post(['yt'], '2026-12-08T18:30:00Z'));
       expect(body(err).code).toBe('DAILY_POST_LIMIT');
     });
 
     it('refuses two posts inside one local day that UTC would split', async () => {
-      const { post, failure } = build('POST_1', 'Asia/Dhaka');
+      const { post, failure } = build('PLAN_1', 'Asia/Dhaka');
       // 01:00 and 23:00 on 9 Dec in Dhaka, which are two UTC days
       await post(['yt'], '2026-12-08T19:00:00Z');
 
@@ -637,7 +637,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('reads an unknown time zone as UTC', async () => {
-      const { post, failure } = build('POST_1', 'Not/AZone');
+      const { post, failure } = build('PLAN_1', 'Not/AZone');
       await post(['yt'], '2026-12-08T10:00:00Z');
 
       expect(body(await failure(post(['yt'], '2026-12-08T20:00:00Z'))).day).toBe('2026-12-08');
@@ -646,7 +646,7 @@ describe('api.post-limit: PostLimitService', () => {
 
   describe('GET /posts/today (C9)', () => {
     it('answers used, limit and when the day ends, with the zone offset', async () => {
-      const { post, service } = build('POST_2', 'Asia/Dhaka');
+      const { post, service } = build('PLAN_2', 'Asia/Dhaka');
       await post(['yt'], '2026-12-08T10:00:00Z');
 
       expect(await service.today(ORG, NOW)).toEqual({
@@ -657,7 +657,7 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('ends the day at UTC midnight with no time zone, and shows limit 0 on Free', async () => {
-      const { service } = build('FREE');
+      const { service } = build('PLAN_0');
 
       expect(await service.today(ORG, NOW)).toEqual({
         used: 0,
@@ -667,14 +667,14 @@ describe('api.post-limit: PostLimitService', () => {
     });
 
     it('follows a time zone that is behind UTC', async () => {
-      const { service } = build('POST_1', 'America/New_York');
+      const { service } = build('PLAN_1', 'America/New_York');
 
       // 09:00 UTC on 8 Dec is 04:00 on 8 Dec in New York (UTC-5)
       expect((await service.today(ORG, NOW)).resetsAt).toBe('2026-12-09T00:00:00-05:00');
     });
 
     it('counts only the posts of the local day', async () => {
-      const { post, service } = build('POST_5', 'Asia/Dhaka');
+      const { post, service } = build('PLAN_3', 'Asia/Dhaka');
       await post(['yt'], '2026-12-08T17:30:00Z');
       await post(['yt'], '2026-12-08T18:30:00Z');
 

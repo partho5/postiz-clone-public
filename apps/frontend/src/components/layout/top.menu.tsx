@@ -168,7 +168,7 @@ export const useMenuItem = () => {
         </svg>
       ),
       path: '/ai-captions',
-      hide: user?.tier?.current === 'FREE',
+      hide: user?.tier?.free,
     },
     {
       // The content plan is free for every plan
@@ -377,7 +377,6 @@ export const TopMenu: FC = () => {
           // @ts-ignore
           user?.orgId &&
             // @ts-ignore
-            (user.tier !== 'FREE' || !isGeneral || !billingEnabled) &&
             firstMenu
               .filter((f) => {
                 if (f.hide) {

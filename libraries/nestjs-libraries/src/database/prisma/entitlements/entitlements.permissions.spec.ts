@@ -81,8 +81,8 @@ describe('permissions by plan (R29) and hidden features (R30)', () => {
   });
 
   describe('team members', () => {
-    it('refuses POST_2 adding a team member, with the sentence naming the plan', async () => {
-      workspacePlan('POST_2');
+    it('refuses PLAN_2 adding a team member, with the sentence naming the plan', async () => {
+      workspacePlan('PLAN_2');
       const ability = await permissions.check(ORG, new Date(), 'ADMIN', [
         [Create, Sections.TEAM_MEMBERS],
         [Create, Sections.ADMIN],
@@ -93,7 +93,7 @@ describe('permissions by plan (R29) and hidden features (R30)', () => {
       expect(refusalOf(Sections.TEAM_MEMBERS)).toEqual({
         code: 'FEATURE_NOT_IN_PLAN',
         feature: 'team_members',
-        requiredPlan: 'POST_5',
+        requiredPlan: 'PLAN_3',
         message:
           'Team members come with the 5 times a day plan and every video plan.',
       });
@@ -122,26 +122,26 @@ describe('permissions by plan (R29) and hidden features (R30)', () => {
         statusCode: 402,
         code: 'FEATURE_NOT_IN_PLAN',
         feature: 'team_members',
-        requiredPlan: 'POST_5',
+        requiredPlan: 'PLAN_3',
         message:
           'Team members come with the 5 times a day plan and every video plan.',
         url: 'https://app.test/billing',
       });
     });
 
-    it.each(['POST_5', 'EDIT_1W', 'EDIT_2W', 'EDIT_4W', 'EDIT_DAILY', 'EDIT_TEAMS'])(
+    it.each(['PLAN_3', 'PLAN_4', 'PLAN_5', 'PLAN_6', 'PLAN_7', 'PLAN_8'])(
       'lets %s add one',
       async (plan) => {
         expect(await can(plan, Sections.TEAM_MEMBERS)).toBe(true);
       }
     );
 
-    it.each(['FREE', 'POST_1', 'POST_2'])('refuses %s', async (plan) => {
+    it.each(['PLAN_0', 'PLAN_1', 'PLAN_2'])('refuses %s', async (plan) => {
       expect(await can(plan, Sections.TEAM_MEMBERS)).toBe(false);
     });
 
     it('reads the plan once for a route that asks twice', async () => {
-      workspacePlan('POST_5');
+      workspacePlan('PLAN_3');
 
       await permissions.check(ORG, new Date(), 'ADMIN', [
         [Create, Sections.TEAM_MEMBERS],
@@ -155,58 +155,58 @@ describe('permissions by plan (R29) and hidden features (R30)', () => {
   });
 
   describe('AI post text', () => {
-    it('lets POST_1 write post text', async () => {
-      expect(await can('POST_1', Sections.AI_POST_TEXT)).toBe(true);
+    it('lets PLAN_1 write post text', async () => {
+      expect(await can('PLAN_1', Sections.AI_POST_TEXT)).toBe(true);
     });
 
-    it('refuses FREE post text and names the plan that has it', async () => {
-      expect(await can('FREE', Sections.AI_POST_TEXT)).toBe(false);
+    it('refuses PLAN_0 post text and names the plan that has it', async () => {
+      expect(await can('PLAN_0', Sections.AI_POST_TEXT)).toBe(false);
       expect(refusalOf(Sections.AI_POST_TEXT)).toEqual({
         code: 'FEATURE_NOT_IN_PLAN',
         feature: 'ai_post_text',
-        requiredPlan: 'POST_1',
+        requiredPlan: 'PLAN_1',
         message:
           'Post text written for you comes with the Once a day plan and every plan above it.',
       });
     });
 
-    it('treats a workspace with no account yet as FREE', async () => {
+    it('treats a workspace with no account yet as PLAN_0', async () => {
       expect(await can(null, Sections.AI_POST_TEXT)).toBe(false);
     });
   });
 
   describe('the AI assistant (copilot, agent, autopost)', () => {
-    it('refuses POST_1 and names Twice a day', async () => {
-      expect(await can('POST_1', Sections.AI)).toBe(false);
+    it('refuses PLAN_1 and names Twice a day', async () => {
+      expect(await can('PLAN_1', Sections.AI)).toBe(false);
       expect(refusalOf(Sections.AI)).toMatchObject({
         feature: 'ai_agent',
-        requiredPlan: 'POST_2',
+        requiredPlan: 'PLAN_2',
         message:
           'The AI assistant comes with the Twice a day plan and every plan above it.',
       });
     });
 
-    it.each(['POST_2', 'POST_5', 'EDIT_1W'])('lets %s use it', async (plan) => {
+    it.each(['PLAN_2', 'PLAN_3', 'PLAN_4'])('lets %s use it', async (plan) => {
       expect(await can(plan, Sections.AI)).toBe(true);
     });
   });
 
   describe('webhooks and plugs', () => {
     it.each([Sections.WEBHOOKS, Sections.PLUGS])(
-      'refuses POST_2 and lets POST_5 and a video plan through: %s',
+      'refuses PLAN_2 and lets PLAN_3 and a video plan through: %s',
       async (section) => {
-        expect(await can('POST_2', section)).toBe(false);
-        expect(await can('POST_5', section)).toBe(true);
-        expect(await can('EDIT_2W', section)).toBe(true);
+        expect(await can('PLAN_2', section)).toBe(false);
+        expect(await can('PLAN_3', section)).toBe(true);
+        expect(await can('PLAN_5', section)).toBe(true);
       }
     );
   });
 
   describe('sections that are no feature of a plan', () => {
     it.each([Sections.CHANNEL, Sections.ADMIN])(
-      'stay open to FREE: %s',
+      'stay open to PLAN_0: %s',
       async (section) => {
-        expect(await can('FREE', section)).toBe(true);
+        expect(await can('PLAN_0', section)).toBe(true);
         expect(repo.workspacePlan).not.toHaveBeenCalled();
       }
     );
@@ -214,7 +214,7 @@ describe('permissions by plan (R29) and hidden features (R30)', () => {
 
   describe('assertFeature, for a route that decides inside its handler', () => {
     it('throws the 402 refusal when the plan lacks the feature, and passes when it has it', async () => {
-      workspacePlan('POST_1');
+      workspacePlan('PLAN_1');
 
       const refused = await permissions
         .assertFeature(ORG, 'ai_agent')
@@ -223,7 +223,7 @@ describe('permissions by plan (R29) and hidden features (R30)', () => {
       expect(refused.getStatus()).toBe(402);
       expect(refused.getResponse()).toMatchObject({
         feature: 'ai_agent',
-        requiredPlan: 'POST_2',
+        requiredPlan: 'PLAN_2',
       });
 
       await expect(
@@ -248,11 +248,11 @@ describe('permissions by plan (R29) and hidden features (R30)', () => {
     });
 
     it('follows an edit of the file: a renamed plan and a moved feature', () => {
-      PRICING.plans.find((plan) => plan.key === 'POST_5')!.name = 'Five a day';
+      PRICING.plans.find((plan) => plan.key === 'PLAN_3')!.name = 'Five a day';
       PRICING.features.team_members = 2;
 
       expect(pricing.featureRefusal('team_members')).toMatchObject({
-        requiredPlan: 'POST_2',
+        requiredPlan: 'PLAN_2',
         message: 'Team members come with the Twice a day plan and every video plan.',
       });
       expect(pricing.featureRefusal('api').message).toBe(

@@ -106,7 +106,7 @@ describeDb('AiChargingService (Postgres)', () => {
     roles.worker = servicesOn(workerService);
     await new PricingService(new PricingRepository(repo)).sync();
     const price = async (actionKey: string) =>
-      (await roles.api.credits.quote(actionKey, 1, 'FREE')).unitCost;
+      (await roles.api.credits.quote(actionKey, 1, 'PLAN_0')).unitCost;
     editBasic = await price('ai.edit.basic');
     editStandard = await price('ai.edit.standard');
     editHeavy = await price('ai.edit.heavy');
@@ -125,7 +125,7 @@ describeDb('AiChargingService (Postgres)', () => {
   });
 
   // A workspace billed to its owner's account, holding credits, on the given plan.
-  const workspace = async (credits: number, planKey = 'FREE') => {
+  const workspace = async (credits: number, planKey = 'PLAN_0') => {
     const org = await worker.organization.create({
       data: {
         name: 'ws-' + randomUUID(),
@@ -293,7 +293,7 @@ describeDb('AiChargingService (Postgres)', () => {
     });
 
     it('reserve holds the credits; finish commits them at the units used, or releases them, and repeating it changes nothing', async () => {
-      const ws = await workspace(10 * editHeavy, 'EDIT_2W');
+      const ws = await workspace(10 * editHeavy, 'PLAN_5');
       const kept = request(ws, { quantity: 600 });
       const dropped = request(ws, { quantity: 360 });
       await s().ai.reserve(kept);
@@ -328,7 +328,7 @@ describeDb('AiChargingService (Postgres)', () => {
     });
 
     it('finish without units commits the whole reservation; releasing a key never reserved is a no-op', async () => {
-      const ws = await workspace(5 * editHeavy, 'EDIT_2W');
+      const ws = await workspace(5 * editHeavy, 'PLAN_5');
       const req = request(ws, { quantity: 360 });
       await s().ai.reserve(req);
 
@@ -343,7 +343,7 @@ describeDb('AiChargingService (Postgres)', () => {
     });
 
     it('finish rejects units that are not a number with 400 and changes nothing', async () => {
-      const ws = await workspace(5 * editHeavy, 'EDIT_2W');
+      const ws = await workspace(5 * editHeavy, 'PLAN_5');
       const req = request(ws);
       await s().ai.reserve(req);
 
@@ -360,7 +360,7 @@ describeDb('AiChargingService (Postgres)', () => {
     });
 
     it('one key charges once: a repeated charge reserves and commits nothing more', async () => {
-      const ws = await workspace(5 * editHeavy, 'EDIT_2W');
+      const ws = await workspace(5 * editHeavy, 'PLAN_5');
       const req = request(ws);
 
       await s().ai.charge(req, async () => 'a');
@@ -376,7 +376,7 @@ describeDb('AiChargingService (Postgres)', () => {
     });
 
     it('a retry of a request whose first attempt was released holds the credits again under the same key', async () => {
-      const ws = await workspace(5 * editHeavy, 'EDIT_2W');
+      const ws = await workspace(5 * editHeavy, 'PLAN_5');
       const req = request(ws);
       await s()
         .ai.charge(req, async () => {
@@ -397,7 +397,7 @@ describeDb('AiChargingService (Postgres)', () => {
     });
 
     it("another account's key is a 409 whatever this account can afford", async () => {
-      const owner = await workspace(5 * editHeavy, 'EDIT_2W');
+      const owner = await workspace(5 * editHeavy, 'PLAN_5');
       const other = await workspace(0);
       const req = request(owner);
       await s().ai.reserve(req);
@@ -429,7 +429,7 @@ describeDb('AiChargingService (Postgres)', () => {
 
     describe('estimate', () => {
       it('prices an edit by its level per started 3 minutes, at least one block, without holding anything', async () => {
-        const ws = await workspace(100 * editHeavy, 'EDIT_2W');
+        const ws = await workspace(100 * editHeavy, 'PLAN_5');
         const cases: [string, number, number, number][] = [
           ['basic', 1, 1, editBasic],
           ['basic', 180, 1, editBasic],
@@ -462,7 +462,7 @@ describeDb('AiChargingService (Postgres)', () => {
       });
 
       it('an edit with no level, an unknown level or a length that is not whole seconds is a 400', async () => {
-        const ws = await workspace(100, 'EDIT_2W');
+        const ws = await workspace(100, 'PLAN_5');
         for (const extra of [
           { quantity: 60 },
           { editLevel: 'extreme' as any, quantity: 60 },
@@ -478,7 +478,7 @@ describeDb('AiChargingService (Postgres)', () => {
       });
 
       it('an edit estimate equals what its reservation takes, under the level and blocks', async () => {
-        const ws = await workspace(100 * editHeavy, 'EDIT_2W');
+        const ws = await workspace(100 * editHeavy, 'PLAN_5');
         const req = request(ws, { quantity: 540 });
         const estimate = await s().ai.estimate(ws.organizationId, {
           kind: 'edit',
@@ -498,7 +498,7 @@ describeDb('AiChargingService (Postgres)', () => {
 
   describe('one charge per edit', () => {
     it('a Basic edit of one block reserves the Basic price and records the edit it belongs to', async () => {
-      const ws = await workspace(5 * editHeavy, 'EDIT_2W');
+      const ws = await workspace(5 * editHeavy, 'PLAN_5');
       const ledger = await roles.api.ai.reserve(
         request(ws, {
           editLevel: 'basic',
@@ -515,7 +515,7 @@ describeDb('AiChargingService (Postgres)', () => {
     });
 
     it('takes the free AI edits first, then the bucket that expires first (R21, R13)', async () => {
-      const ws = await workspace(0, 'EDIT_2W');
+      const ws = await workspace(0, 'PLAN_5');
       await roles.worker.credits.grant(ws.accountId, {
         type: 'PLAN',
         amount: 5 * editHeavy,
@@ -544,7 +544,7 @@ describeDb('AiChargingService (Postgres)', () => {
     });
 
     it('quotes every level for the started blocks with the balance and the free edits left (C2)', async () => {
-      const ws = await workspace(10 * editHeavy, 'EDIT_2W');
+      const ws = await workspace(10 * editHeavy, 'PLAN_5');
       await roles.worker.credits.grant(ws.accountId, {
         type: 'TRIAL',
         amount: 2 * editHeavy + 1,
@@ -573,7 +573,7 @@ describeDb('AiChargingService (Postgres)', () => {
     });
 
     it('says a level is not enough when the spendable credits are fewer than its price', async () => {
-      const ws = await workspace(editStandard, 'EDIT_2W');
+      const ws = await workspace(editStandard, 'PLAN_5');
       const quote = await roles.api.ai.editQuote(ws.organizationId, 60);
       expect(quote.balance).toEqual({ whole: 0, trialLeft: 0 });
       expect(quote.levels.heavy.enough).toBe(false);
@@ -582,7 +582,7 @@ describeDb('AiChargingService (Postgres)', () => {
     });
 
     it('knows a committed charge from a held, a released and a missing one', async () => {
-      const ws = await workspace(5 * editHeavy, 'EDIT_2W');
+      const ws = await workspace(5 * editHeavy, 'PLAN_5');
       const held = request(ws);
       const gone = request(ws);
       await roles.api.ai.reserve(held);

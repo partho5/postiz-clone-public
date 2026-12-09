@@ -162,6 +162,11 @@ export const customFetch = (
     ) {
       const refreshed = await refreshSession(params);
       if (!refreshed.ok) {
+        // The server could not answer (restarting, busy): the session is still good, so stay signed in
+        const { status } = refreshed.response;
+        if (status >= 500 || status === 429) {
+          return refreshed.response.clone();
+        }
         if (params.onSessionLost) {
           await params.onSessionLost();
           // @ts-ignore

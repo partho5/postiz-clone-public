@@ -186,11 +186,11 @@ describe('api.entitlements: GET /entitlements', () => {
       const response = await call();
 
       const { header, payload } = decode(response.token);
-      expect(response.plan).toBe('FREE');
+      expect(response.plan).toBe('PLAN_0');
       expect(header).toEqual({ alg: 'ES256', typ: 'JWT', kid: 'k1' });
       expect(payload.v).toBe(1);
-      expect(payload.plan).toBe('FREE');
-      expect(payload.features).toEqual(grantedBy('FREE'));
+      expect(payload.plan).toBe('PLAN_0');
+      expect(payload.features).toEqual(grantedBy('PLAN_0'));
       expect(payload.sid).toBeUndefined();
       expect(payload.sub).toBeUndefined();
       expect(payload.ws).toBeUndefined();
@@ -202,7 +202,7 @@ describe('api.entitlements: GET /entitlements', () => {
     it('treats an empty Authorization as missing and does not look at x-workspace-id', async () => {
       const response = await call('   ', 'org-not-mine');
 
-      expect(response.plan).toBe('FREE');
+      expect(response.plan).toBe('PLAN_0');
       expect(decode(response.token).payload.sub).toBeUndefined();
       expect(organizations.getOrgsByUserId).not.toHaveBeenCalled();
     });
@@ -214,24 +214,24 @@ describe('api.entitlements: GET /entitlements', () => {
         ['catalogue', 'features', 'plan', 'planName', 'postTier', 'refreshAfter', 'token'].sort()
       );
       expect(response.refreshAfter).toBe(6 * 60 * 60);
-      expect(response.plan).toBe('FREE');
+      expect(response.plan).toBe('PLAN_0');
       expect(response.planName).toBe('Free');
       expect(response.postTier).toBe(0);
       expect(response.features).toEqual([]);
-      expect(response.catalogue).toEqual(pricing().catalogue('FREE'));
+      expect(response.catalogue).toEqual(pricing().catalogue('PLAN_0'));
       expect(Object.keys(response.catalogue).sort()).toEqual(
         ['currentKey', 'editPlans', 'postPlans', 'singleVideoText'].sort()
       );
       expect(response.catalogue.editPlans.map((p) => p.key)).toEqual([
-        'EDIT_1W',
-        'EDIT_2W',
-        'EDIT_4W',
-        'EDIT_DAILY',
-        'EDIT_TEAMS',
+        'PLAN_4',
+        'PLAN_5',
+        'PLAN_6',
+        'PLAN_7',
+        'PLAN_8',
       ]);
-      expect(response.catalogue.postPlans.map((p) => p.key)).toEqual(['POST_1', 'POST_2', 'POST_5']);
+      expect(response.catalogue.postPlans.map((p) => p.key)).toEqual(['PLAN_1', 'PLAN_2', 'PLAN_3']);
       expect(response.catalogue.editPlans[0]).toEqual({
-        key: 'EDIT_1W',
+        key: 'PLAN_4',
         name: 'Once a week',
         big: '4',
         unit: 'videos a month',
@@ -239,11 +239,12 @@ describe('api.entitlements: GET /entitlements', () => {
         priceText: '$39 a month',
         perVideoText: '$9.75 a video',
         recommended: false,
-        benefits: PRICING.plans.find((p) => p.key === 'EDIT_1W')!.benefits,
+        benefits: PRICING.plans.find((p) => p.key === 'PLAN_4')!.benefits,
       });
       expect(response.catalogue.singleVideoText).toBe('Just one video? $10.');
-      expect(response.catalogue.currentKey).toBe('FREE');
+      expect(response.catalogue.currentKey).toBe('PLAN_0');
     });
+  });
 
   describe('signed in', () => {
     it('carries the device session id as sid, the user as sub and the default workspace as ws', async () => {
@@ -266,34 +267,34 @@ describe('api.entitlements: GET /entitlements', () => {
     });
 
     it('takes the better of the own plan and the workspace plan, in the response and the token', async () => {
-      plans('FREE', 'POST_5');
+      plans('PLAN_0', 'PLAN_3');
 
       const response = await call(`Bearer ${accessToken()}`);
 
-      expect(response.plan).toBe('POST_5');
-      expect(decode(response.token).payload.plan).toBe('POST_5');
+      expect(response.plan).toBe('PLAN_3');
+      expect(decode(response.token).payload.plan).toBe('PLAN_3');
     });
 
     it('names the plan, its post tier, its features and its own card in the Plans sheet', async () => {
-      plans('EDIT_2W', 'FREE');
+      plans('PLAN_5', 'PLAN_0');
 
       const response = await call(`Bearer ${accessToken()}`);
 
       expect(response.planName).toBe('Twice a week');
       expect(response.postTier).toBe(3);
       expect(response.features).toEqual([...FEATURE_KEYS]);
-      expect(response.catalogue.currentKey).toBe('EDIT_2W');
+      expect(response.catalogue.currentKey).toBe('PLAN_5');
       expect(decode(response.token).payload.features).toEqual(response.features);
     });
 
     it('adds the five tools and the custom background to a FREE token while a single video is valid', async () => {
-      plans('FREE', 'FREE');
+      plans('PLAN_0', 'PLAN_0');
       repo.hasValidSingle.mockResolvedValue(true);
 
       const response = await call(`Bearer ${accessToken()}`);
 
       const tools = ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace', 'bg_custom'];
-      expect(response.plan).toBe('FREE');
+      expect(response.plan).toBe('PLAN_0');
       expect(response.features).toEqual(tools);
       expect(decode(response.token).payload.features).toEqual(tools);
       expect(repo.hasValidSingle).toHaveBeenCalledWith(USER, ORG);
@@ -312,20 +313,20 @@ describe('api.entitlements: GET /entitlements', () => {
 
     it('gives a user with no workspace a token without ws and the plan of their own account', async () => {
       organizations.getOrgsByUserId.mockResolvedValue([]);
-      plans('POST_1', null);
+      plans('PLAN_1', null);
 
       const response = await call(`Bearer ${accessToken()}`);
 
       const { payload } = decode(response.token);
-      expect(response.plan).toBe('POST_1');
+      expect(response.plan).toBe('PLAN_1');
       expect(payload.ws).toBeUndefined();
       expect(payload.sid).toBe(SESSION);
       expect(payload.sub).toBe(USER);
     });
 
-    it('grants in the token every feature whose post tier is at or below the plan's, on every plan', async () => {
+    it('grants in the token every feature whose post tier is at or below the plan\'s, on every plan', async () => {
       for (const { key } of pricing().plans()) {
-        plans(key, 'FREE');
+        plans(key, 'PLAN_0');
 
         const response = await call(`Bearer ${accessToken()}`);
 
@@ -333,28 +334,28 @@ describe('api.entitlements: GET /entitlements', () => {
         expect(payload.plan).toBe(key);
         expect(payload.features).toEqual(grantedBy(key));
         // the free ones are in every token
-        for (const feature of grantedBy('FREE')) {
+        for (const feature of grantedBy('PLAN_0')) {
           expect(payload.features).toContain(feature);
         }
       }
     });
 
-    it('gives FREE again once a lapsed or refunded account is back on FREE, with no paid feature', async () => {
-      plans('POST_2', 'FREE');
-      expect((await call(`Bearer ${accessToken()}`)).plan).toBe('POST_2');
+    it('gives FREE again once a lapsed or refunded account is back on PLAN_0, with no paid feature', async () => {
+      plans('PLAN_2', 'PLAN_0');
+      expect((await call(`Bearer ${accessToken()}`)).plan).toBe('PLAN_2');
 
-      plans('FREE', 'FREE');
+      plans('PLAN_0', 'PLAN_0');
       const response = await call(`Bearer ${accessToken()}`);
 
       const { payload } = decode(response.token);
-      expect(response.plan).toBe('FREE');
-      expect(payload.plan).toBe('FREE');
-      expect(payload.features).toEqual(grantedBy('FREE'));
+      expect(response.plan).toBe('PLAN_0');
+      expect(payload.plan).toBe('PLAN_0');
+      expect(payload.features).toEqual(grantedBy('PLAN_0'));
       expect(payload.features).not.toContain('calendar');
     });
 
     it('signs with the key, so the public key verifies the token as raw r||s (ieee-p1363)', async () => {
-      plans('POST_2', 'FREE');
+      plans('PLAN_2', 'PLAN_0');
 
       const { token } = await call(`Bearer ${accessToken()}`);
 
@@ -502,7 +503,7 @@ describe('api.entitlements: GET /entitlements', () => {
   describe('failures that are not the caller\'s', () => {
     it('passes a 500 from an unknown stored plan through, with no token', async () => {
       const signing = jest.spyOn(EntitlementTokenSigner.prototype, 'sign');
-      plans('ENTERPRISE', 'FREE');
+      plans('ENTERPRISE', 'PLAN_0');
 
       await refused(call(`Bearer ${accessToken()}`), 500);
       expect(signing).not.toHaveBeenCalled();

@@ -88,9 +88,9 @@ const serve = (plan: string, whole: number, used: number, limit: number) => {
     }
     return reply(200, {
       plans: [
-        { key: 'FREE', kind: 'free' },
-        { key: 'POST_2', kind: 'post' },
-        { key: 'EDIT_2W', kind: 'edit' },
+        { key: 'PLAN_0', kind: 'free' },
+        { key: 'PLAN_2', kind: 'post' },
+        { key: 'PLAN_5', kind: 'edit' },
       ],
     });
   };
@@ -108,7 +108,7 @@ const mount = () =>
 
 describe('BalanceHeader', () => {
   it('shows the videos left, linking to billing', async () => {
-    serve('EDIT_2W', 11, 1, 5);
+    serve('PLAN_5', 11, 1, 5);
     mount();
 
     const left = await screen.findByTestId('header-videos-left');
@@ -117,15 +117,15 @@ describe('BalanceHeader', () => {
   });
 
   it('adds today posts on a posting plan', async () => {
-    serve('POST_2', 0, 1, 2);
+    serve('PLAN_2', 0, 1, 2);
     mount();
 
     const posts = await screen.findByTestId('header-posts-today');
     expect(posts.textContent).toBe('1 of 2 posts today');
   });
 
-  it.each(['FREE', 'EDIT_2W'])('shows no posts line on %s', async (plan) => {
-    serve(plan, 1, 0, plan === 'FREE' ? 0 : 5);
+  it.each(['PLAN_0', 'PLAN_5'])('shows no posts line on %s', async (plan) => {
+    serve(plan, 1, 0, plan === 'PLAN_0' ? 0 : 5);
     mount();
 
     await screen.findByTestId('header-videos-left');

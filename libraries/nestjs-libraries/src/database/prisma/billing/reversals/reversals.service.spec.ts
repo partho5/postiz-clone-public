@@ -1,6 +1,6 @@
 // PayPal reversals and lapse: a refund or reversal takes back the credits it paid for, in
 // proportion and even into a negative balance; a sale refund waits for its renewal; a plan that is no
-// longer paid for falls back to FREE; the daily poll catches what webhooks missed.
+// longer paid for falls back to PLAN_0; the daily poll catches what webhooks missed.
 //
 // Runs against a real Postgres (migrated and given the API role by the jest global setup), on both
 // database roles, with the real PayPal client, webhook intake, subscriptions, pricing and
@@ -382,9 +382,9 @@ describeDb('ReversalsService (Postgres)', () => {
     await db.paypalPlan.deleteMany();
     await db.paypalPlan.create({
       data: {
-        planKey: 'POST_1',
+        planKey: 'PLAN_1',
         productId: 'PROD-1',
-        planId: 'P-POST_1',
+        planId: 'P-PLAN_1',
         priceCents: 900,
         chargedCents: 900,
         currency: 'USD',
@@ -450,13 +450,13 @@ describeDb('ReversalsService (Postgres)', () => {
 
   type Wired = Awaited<ReturnType<typeof wire>>;
 
-  // An account on POST_1 whose renewal of `sale` was processed: 300 credits granted, PayPal says $9.00 was paid.
+  // An account on PLAN_1 whose renewal of `sale` was processed: 300 credits granted, PayPal says $9.00 was paid.
   const subscribed = async (wired: Wired, nextBilling = inDays(30)) => {
     const ws = await workspace(wired.accounts);
     const subscriptionId = 'I-' + randomUUID();
     fake.subscriptions.set(subscriptionId, {
       id: subscriptionId,
-      plan_id: 'P-POST_1',
+      plan_id: 'P-PLAN_1',
       custom_id: ws.accountId,
       status: 'ACTIVE',
       billing_info: { next_billing_time: nextBilling.toISOString() },
@@ -529,7 +529,7 @@ describeDb('ReversalsService (Postgres)', () => {
         const subscriptionId = 'I-' + randomUUID();
         fake.subscriptions.set(subscriptionId, {
           id: subscriptionId,
-          plan_id: 'P-POST_1',
+          plan_id: 'P-PLAN_1',
           custom_id: ws.accountId,
           status: 'ACTIVE',
           billing_info: { next_billing_time: inDays(30).toISOString() },
@@ -775,27 +775,27 @@ describeDb('ReversalsService (Postgres)', () => {
       };
 
       it.each(['SUSPENDED', 'EXPIRED'])(
-        'puts the account on FREE at once when the subscription is %s',
+        'puts the account on PLAN_0 at once when the subscription is %s',
         async (status) => {
           const w = await svc();
           const s = await subscribed(w);
-          expect(await planKey(s.accountId)).toBe('POST_1');
+          expect(await planKey(s.accountId)).toBe('PLAN_1');
 
           expect(await ends(w, s, status)).toBe('processed');
 
-          expect(await planKey(s.accountId)).toBe('FREE');
+          expect(await planKey(s.accountId)).toBe('PLAN_0');
         }
       );
 
-      it('keeps the tier of a cancelled subscription until its paid period ends, then puts the account on FREE', async () => {
+      it('keeps the tier of a cancelled subscription until its paid period ends, then puts the account on PLAN_0', async () => {
         const w = await svc();
         const s = await subscribed(w);
 
         await ends(w, s, 'CANCELLED');
-        expect(await planKey(s.accountId)).toBe('POST_1');
+        expect(await planKey(s.accountId)).toBe('PLAN_1');
         await ends(w, s, 'CANCELLED', inDays(-1));
 
-        expect(await planKey(s.accountId)).toBe('FREE');
+        expect(await planKey(s.accountId)).toBe('PLAN_0');
       });
 
       it('leaves credits and reserved posts as they are', async () => {
@@ -813,7 +813,7 @@ describeDb('ReversalsService (Postgres)', () => {
 
         await ends(w, s, 'SUSPENDED');
 
-        expect(await planKey(s.accountId)).toBe('FREE');
+        expect(await planKey(s.accountId)).toBe('PLAN_0');
         expect(await available(w.credits, s.organizationId)).toBe(300);
         expect(
           (
@@ -834,22 +834,22 @@ describeDb('ReversalsService (Postgres)', () => {
           )
         ).toBe('processed');
 
-        expect(await planKey(s.accountId)).toBe('POST_1');
+        expect(await planKey(s.accountId)).toBe('PLAN_1');
       });
     });
 
     describe('enforceLapse', () => {
-      // An account on POST_1 holding a stored subscription with this status and period end.
+      // An account on PLAN_1 holding a stored subscription with this status and period end.
       const holding = async (w: Wired, status: string, end: Date | null) => {
         const ws = await workspace(w.accounts);
         await db.account.update({
           where: { id: ws.accountId },
-          data: { planKey: 'POST_1' },
+          data: { planKey: 'PLAN_1' },
         });
         await w.subscriptionsRepository.save({
           accountId: ws.accountId,
           externalId: 'I-' + randomUUID(),
-          planKey: 'POST_1',
+          planKey: 'PLAN_1',
           status,
           currentPeriodEnd: end,
           cancelAtPeriodEnd: status === 'CANCELLED',
@@ -882,31 +882,31 @@ describeDb('ReversalsService (Postgres)', () => {
           const result = await w.reversals.enforceLapse(ws.accountId);
 
           expect(result).toEqual({
-            planKey: lapsed ? 'FREE' : 'POST_1',
+            planKey: lapsed ? 'PLAN_0' : 'PLAN_1',
             changed: lapsed,
           });
-          expect(await planKey(ws.accountId)).toBe(lapsed ? 'FREE' : 'POST_1');
+          expect(await planKey(ws.accountId)).toBe(lapsed ? 'PLAN_0' : 'PLAN_1');
         }
       );
 
-      it('changes nothing the second time, for an account already on FREE, and for one with no subscription', async () => {
+      it('changes nothing the second time, for an account already on PLAN_0, and for one with no subscription', async () => {
         const w = await svc();
         const ws = await holding(w, 'SUSPENDED', null);
         const bare = await workspace(w.accounts);
         await db.account.update({
           where: { id: bare.accountId },
-          data: { planKey: 'POST_1' },
+          data: { planKey: 'PLAN_1' },
         });
 
         expect((await w.reversals.enforceLapse(ws.accountId)).changed).toBe(
           true
         );
         expect(await w.reversals.enforceLapse(ws.accountId)).toEqual({
-          planKey: 'FREE',
+          planKey: 'PLAN_0',
           changed: false,
         });
         expect(await w.reversals.enforceLapse(bare.accountId)).toEqual({
-          planKey: 'POST_1',
+          planKey: 'PLAN_1',
           changed: false,
         });
       });
@@ -919,7 +919,7 @@ describeDb('ReversalsService (Postgres)', () => {
           (await w.reversals.enforceLapse(ws.accountId, inDays(4))).changed
         ).toBe(false);
         expect(await w.reversals.enforceLapse(ws.accountId, inDays(6))).toEqual(
-          { planKey: 'FREE', changed: true }
+          { planKey: 'PLAN_0', changed: true }
         );
       });
 
@@ -955,7 +955,7 @@ describeDb('ReversalsService (Postgres)', () => {
         expect(await available(w.credits, t.organizationId)).toBe(200);
       });
 
-      it('puts an account on FREE within one poll even though every webhook was lost', async () => {
+      it('puts an account on PLAN_0 within one poll even though every webhook was lost', async () => {
         const w = await svc();
         const lost = await subscribed(w);
         const kept = await subscribed(w);
@@ -964,8 +964,8 @@ describeDb('ReversalsService (Postgres)', () => {
         const result = await w.reversals.dailyPoll();
 
         expect(result).toEqual({ replayed: 0, checked: 2, lapsed: 1 });
-        expect(await planKey(lost.accountId)).toBe('FREE');
-        expect(await planKey(kept.accountId)).toBe('POST_1');
+        expect(await planKey(lost.accountId)).toBe('PLAN_0');
+        expect(await planKey(kept.accountId)).toBe('PLAN_1');
       });
 
       it('syncs every PayPal subscription, a page at a time', async () => {
@@ -990,7 +990,7 @@ describeDb('ReversalsService (Postgres)', () => {
           const externalId = 'I-' + account.id;
           fake.subscriptions.set(externalId, {
             id: externalId,
-            plan_id: 'P-POST_1',
+            plan_id: 'P-PLAN_1',
             custom_id: account.id,
             status: 'ACTIVE',
             billing_info: { next_billing_time: inDays(30).toISOString() },
@@ -1001,7 +1001,7 @@ describeDb('ReversalsService (Postgres)', () => {
             accountId: account.id,
             provider: 'paypal',
             externalId: 'I-' + account.id,
-            planKey: 'POST_1',
+            planKey: 'PLAN_1',
             status: 'APPROVAL_PENDING',
             lockedPriceCents: 900,
             lockedVideos: 300,
@@ -1013,7 +1013,7 @@ describeDb('ReversalsService (Postgres)', () => {
         expect(result).toEqual({ replayed: 0, checked: count, lapsed: 0 });
         expect(
           await db.account.count({
-            where: { ownerId: { in: ids }, planKey: 'POST_1' },
+            where: { ownerId: { in: ids }, planKey: 'PLAN_1' },
           })
         ).toBe(count);
       });
@@ -1030,7 +1030,7 @@ describeDb('ReversalsService (Postgres)', () => {
         const result = await w.reversals.dailyPoll();
 
         expect(result).toEqual({ replayed: 0, checked: 1, lapsed: 1 });
-        expect(await planKey(lapsing.accountId)).toBe('FREE');
+        expect(await planKey(lapsing.accountId)).toBe('PLAN_0');
         expect(Sentry.captureException).toHaveBeenCalledWith(
           expect.anything(),
           expect.objectContaining({

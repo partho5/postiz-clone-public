@@ -7,6 +7,8 @@ import { User } from '@prisma/client';
 // unlocks (the features the server sends), and the generators the server keeps switched off.
 export interface UserTier {
   current: string;
+  // The plan is a free one (price 0), whatever its name or key
+  free: boolean;
   ai: boolean;
   image_generator: boolean;
   ai_video: boolean;
@@ -17,11 +19,13 @@ export interface UserTier {
 }
 export interface UserPlan {
   plan: string;
+  planFree: boolean;
   features: string[];
   switches: { aiImage: boolean; aiVideo: boolean; clipping: boolean };
 }
-const tierOf = ({ plan, features, switches }: UserPlan): UserTier => ({
+const tierOf = ({ plan, planFree, features, switches }: UserPlan): UserTier => ({
   current: plan,
+  free: planFree,
   ai: features.includes('ai_post_text'),
   image_generator: switches.aiImage,
   ai_video: switches.aiVideo,

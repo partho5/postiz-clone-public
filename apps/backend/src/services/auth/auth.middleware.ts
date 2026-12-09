@@ -174,6 +174,10 @@ export class AuthMiddleware implements NestMiddleware {
       ) {
         throw err;
       }
+      // A failure of ours (the database restarting, say) is an error, not a reason to sign the person out
+      if (!(err instanceof HttpException)) {
+        throw err;
+      }
       throw new HttpForbiddenException();
     }
     next();

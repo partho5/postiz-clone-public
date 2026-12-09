@@ -99,7 +99,7 @@ describeRun('freeGrantWorkflow (Temporal + Postgres)', () => {
   });
 
   // A workspace on the given plan, with a channel when asked.
-  const workspace = async (planKey: 'FREE' | 'POST_2', withChannel: boolean) => {
+  const workspace = async (planKey: 'PLAN_0' | 'PLAN_2', withChannel: boolean) => {
     const org = await worker.organization.create({
       data: {
         name: 'ws-' + randomUUID(),
@@ -159,9 +159,9 @@ describeRun('freeGrantWorkflow (Temporal + Postgres)', () => {
   };
 
   it('grants nobody anything, runs the activity once at start, and waits 24 hours', async () => {
-    const eligible = await workspace('FREE', true);
-    const signedUp = await workspace('FREE', false);
-    const paid = await workspace('POST_2', true);
+    const eligible = await workspace('PLAN_0', true);
+    const signedUp = await workspace('PLAN_0', false);
+    const paid = await workspace('PLAN_2', true);
 
     const workflowId = 'free-grant-' + randomUUID();
     const handle = await client.workflow.start('freeGrantWorkflow', {

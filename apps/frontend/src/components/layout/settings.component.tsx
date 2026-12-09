@@ -59,7 +59,7 @@ export const SettingsPopup: FC<{
     return modal.closeAll();
   }, []);
   const url = useSearchParams();
-  const showLogout = !url.get('onboarding') || user?.tier?.current === 'FREE';
+  const showLogout = !url.get('onboarding') || user?.tier?.free;
   const loadProfile = useCallback(async () => {
     const personal = await (await fetch('/user/personal')).json();
     form.setValue('fullname', personal.name || '');
@@ -115,13 +115,13 @@ export const SettingsPopup: FC<{
     if (user?.tier?.autoPost) {
       arr.push({ tab: 'autopost', label: t('auto_post', 'Auto Post') });
     }
-    if (user?.tier.current !== 'FREE') {
+    if (!user?.tier.free) {
       arr.push({ tab: 'sets', label: t('sets', 'Sets') });
     }
-    if (user?.tier.current !== 'FREE') {
+    if (!user?.tier.free) {
       arr.push({ tab: 'signatures', label: t('signatures', 'Signatures') });
     }
-    if (user?.tier.current !== 'FREE') {
+    if (!user?.tier.free) {
       arr.push({ tab: 'ai_prompts', label: t('ai_prompts', 'AI prompts') });
     }
     if (user?.tier?.public_api && isGeneral && showLogout) {
@@ -237,19 +237,19 @@ export const SettingsPopup: FC<{
                 </div>
               )}
 
-              {tab === 'sets' && user?.tier.current !== 'FREE' && (
+              {tab === 'sets' && !user?.tier.free && (
                 <div>
                   <Sets />
                 </div>
               )}
 
-              {tab === 'signatures' && user?.tier.current !== 'FREE' && (
+              {tab === 'signatures' && !user?.tier.free && (
                 <div>
                   <SignaturesComponent />
                 </div>
               )}
 
-              {tab === 'ai_prompts' && user?.tier.current !== 'FREE' && (
+              {tab === 'ai_prompts' && !user?.tier.free && (
                 <div>
                   <AiPromptsComponent />
                 </div>
@@ -288,7 +288,7 @@ export const SettingsComponent = () => {
   const settings = useModals();
   const user = useUser();
   const openModal = useCallback(() => {
-    if (user?.tier.current !== 'FREE') {
+    if (!user?.tier.free) {
       return;
     }
     settings.openModal({

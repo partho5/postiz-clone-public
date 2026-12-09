@@ -83,7 +83,7 @@ const VIEW: PricingView & { levels: Record<string, number> } = {
   currency: 'USD',
   levels: { basic: 777, standard: 888, heavy: 999 },
   plans: [
-    plan('FREE', 'free', 'Plan zero', 'Lots', 'recording', 'zero a month', ['Recording', 'Free edits']),
+    plan('PLAN_0', 'free', 'Plan zero', 'Lots', 'recording', 'zero a month', ['Recording', 'Free edits']),
     plan('POST_A', 'post', 'Plan one post', '11', 'platforms', 'ten a month', ['One post', 'Recording', 'Calendar and results']),
     plan('POST_B', 'post', 'Plan two posts', 'Everything', 'platforms', 'twenty a month', ['Two posts', 'Recording', 'Calendar and results', 'Team']),
     plan('EDIT_A', 'edit', 'Edit small', '7', 'videos a month', 'thirty a month', EDIT_LINES),
@@ -199,7 +199,7 @@ describe('the pricing page', () => {
       expect(within(card).getByTestId(`pricing-plan-${p.key}-price`).textContent).toBe(p.priceText);
       expect(card.textContent).toContain(p.unit);
     }
-    expect(screen.queryByTestId('pricing-plan-FREE')).toBeNull();
+    expect(screen.queryByTestId('pricing-plan-PLAN_0')).toBeNull();
     expect(screen.getByTestId('pricing-tab-edit').getAttribute('aria-selected')).toBe('true');
   });
 
@@ -245,10 +245,10 @@ describe('the pricing page', () => {
     const keys = within(grid)
       .getAllByTestId(/^pricing-plan-[A-Z_]+$/)
       .map((el) => el.getAttribute('data-testid'));
-    expect(keys).toEqual(['pricing-plan-FREE', 'pricing-plan-POST_A', 'pricing-plan-POST_B']);
+    expect(keys).toEqual(['pricing-plan-PLAN_0', 'pricing-plan-POST_A', 'pricing-plan-POST_B']);
     expect(screen.queryByTestId('pricing-plan-EDIT_A')).toBeNull();
     expect(screen.queryByTestId('pricing-teams-note')).toBeNull();
-    expect(screen.getByTestId('pricing-plan-FREE-start').getAttribute('href')).toBe('/auth');
+    expect(screen.getByTestId('pricing-plan-PLAN_0-start').getAttribute('href')).toBe('/auth');
     expect(screen.getByTestId('pricing-plan-POST_A-start').getAttribute('href')).toBe('/billing?tier=POST_A');
   });
 
@@ -256,7 +256,7 @@ describe('the pricing page', () => {
     open(PricingPage);
     await screen.findByTestId('pricing-plan-EDIT_A');
     fireEvent.click(screen.getByTestId('pricing-tab-post'));
-    const free = await screen.findByTestId('pricing-plan-FREE');
+    const free = await screen.findByTestId('pricing-plan-PLAN_0');
     const rows = Array.from(free.querySelectorAll('li'));
     const blank = rows.filter((row) => row.getAttribute('data-has') === 'false');
     expect(rows.length).toBe(alignRows(VIEW.plans.filter((p) => p.kind !== 'edit')).length);

@@ -171,8 +171,8 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
       PRICING.features.auto_publish = 0;
     });
 
-    it('passes for a FREE user, a user and workspace with no account, and a FREE key', async () => {
-      plans('FREE', 'FREE');
+    it('passes for a free user, a user and workspace with no account, and a free key', async () => {
+      plans('PLAN_0', 'PLAN_0');
       await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
 
       plans(null, null);
@@ -181,7 +181,7 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
     });
 
     it('passes on every plan', async () => {
-      for (const plan of ['FREE', 'POST_1', 'POST_2', 'POST_5', 'EDIT_2W']) {
+      for (const plan of ['PLAN_0', 'PLAN_1', 'PLAN_2', 'PLAN_3', 'PLAN_5']) {
         plans(plan, plan);
 
         await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
@@ -199,56 +199,56 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
   });
 
   describe('a tier 1 feature (auto_publish in the checked-in file)', () => {
-    it('refuses a FREE user with 403 FEATURE_NOT_IN_PLAN, the feature and its cheapest plan', async () => {
-      plans('FREE', 'FREE');
+    it('refuses a free user with 403 FEATURE_NOT_IN_PLAN, the feature and its cheapest plan', async () => {
+      plans('PLAN_0', 'PLAN_0');
 
-      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'POST_1');
+      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'PLAN_1');
       expect(repo.ownPlan).toHaveBeenCalledWith(USER);
       expect(repo.workspacePlan).toHaveBeenCalledWith(ORG);
     });
 
-    it('refuses a user and workspace with no account (FREE)', async () => {
+    it('refuses a user and workspace with no account (PLAN_0)', async () => {
       plans(null, null);
 
-      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'POST_1');
+      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'PLAN_1');
     });
 
-    it('lets a POST_1 user through, and a richer one', async () => {
-      plans('POST_1', 'FREE');
+    it('lets a PLAN_1 user through, and a richer one', async () => {
+      plans('PLAN_1', 'PLAN_0');
       await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
 
-      plans('EDIT_2W', 'FREE');
+      plans('PLAN_5', 'PLAN_0');
       await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
     });
 
-    it('lets a FREE member of a POST_1 workspace through (the better plan counts)', async () => {
-      plans('FREE', 'POST_1');
+    it('lets a free member of a PLAN_1 workspace through (the better plan counts)', async () => {
+      plans('PLAN_0', 'PLAN_1');
 
       await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
     });
 
     it('names the cheapest plan of the file, so moving the feature again changes the answer', async () => {
       PRICING.features.auto_publish = 3;
-      plans('POST_2', 'FREE');
+      plans('PLAN_2', 'PLAN_0');
 
-      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'POST_5');
+      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'PLAN_3');
     });
 
     it('reads the plan on every call, so a plan just confirmed lets the next call through', async () => {
-      plans('FREE', 'FREE');
-      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'POST_1');
+      plans('PLAN_0', 'PLAN_0');
+      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'PLAN_1');
 
-      plans('POST_1', 'FREE');
+      plans('PLAN_1', 'PLAN_0');
       await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
 
-      plans('FREE', 'FREE');
-      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'POST_1');
+      plans('PLAN_0', 'PLAN_0');
+      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'PLAN_1');
     });
   });
 
   describe('an API key (no user)', () => {
-    it('uses the plan of the key\'s workspace: POST_2 passes a tier 2 feature', async () => {
-      plans('EDIT_2W', 'POST_2');
+    it('uses the plan of the key\'s workspace: PLAN_2 passes a tier 2 feature', async () => {
+      plans('PLAN_5', 'PLAN_2');
 
       await expect(run(Probe.prototype.aiAgent, keyRequest)).resolves.toBe(true);
       expect(repo.ownPlan).not.toHaveBeenCalled();
@@ -256,16 +256,16 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
     });
 
     it('uses the plan of the key\'s workspace: FREE is refused, whatever its members pay', async () => {
-      plans('EDIT_2W', 'FREE');
+      plans('PLAN_5', 'PLAN_0');
 
-      expectRefused(await run(Probe.prototype.aiAgent, keyRequest), 'ai_agent', 'POST_2');
+      expectRefused(await run(Probe.prototype.aiAgent, keyRequest), 'ai_agent', 'PLAN_2');
       expect(repo.ownPlan).not.toHaveBeenCalled();
     });
 
-    it('treats a workspace with no account yet as FREE', async () => {
+    it('treats a workspace with no account yet as PLAN_0', async () => {
       plans(null, null);
 
-      expectRefused(await run(Probe.prototype.aiAgent, keyRequest), 'ai_agent', 'POST_2');
+      expectRefused(await run(Probe.prototype.aiAgent, keyRequest), 'ai_agent', 'PLAN_2');
     });
   });
 
@@ -274,15 +274,15 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
     const scopedKeyRequest = { org: { id: ORG }, apiKeyScopes: ['posts:write'] };
 
     it('refuses a key of a workspace on a plan below the $15 plans, even on a route that names no feature', async () => {
-      for (const plan of ['FREE', 'POST_1', 'POST_2']) {
+      for (const plan of ['PLAN_0', 'PLAN_1', 'PLAN_2']) {
         plans(null, plan);
 
-        expectRefused(await run(Probe.prototype.open, scopedKeyRequest), 'api', 'POST_5');
+        expectRefused(await run(Probe.prototype.open, scopedKeyRequest), 'api', 'PLAN_3');
       }
     });
 
     it('lets a key of a $15 or video plan through', async () => {
-      for (const plan of ['POST_5', 'EDIT_1W', 'EDIT_TEAMS']) {
+      for (const plan of ['PLAN_3', 'PLAN_4', 'PLAN_8']) {
         plans(null, plan);
 
         await expect(run(Probe.prototype.open, scopedKeyRequest)).resolves.toBe(true);
@@ -290,21 +290,21 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
     });
 
     it('does not touch a device token of the same free workspace', async () => {
-      plans('FREE', 'FREE');
+      plans('PLAN_0', 'PLAN_0');
 
       await expect(run(Probe.prototype.open, deviceRequest)).resolves.toBe(true);
     });
 
-    it('checks the route feature after `api`: POST_5 passes a tier 2 route, a lower plan is told about `api` first', async () => {
-      plans(null, 'POST_5');
+    it('checks the route feature after `api`: PLAN_3 passes a tier 2 route, a lower plan is told about `api` first', async () => {
+      plans(null, 'PLAN_3');
       await expect(run(Probe.prototype.aiAgent, scopedKeyRequest)).resolves.toBe(true);
 
-      plans(null, 'POST_2');
-      expectRefused(await run(Probe.prototype.aiAgent, scopedKeyRequest), 'api', 'POST_5');
+      plans(null, 'PLAN_2');
+      expectRefused(await run(Probe.prototype.aiAgent, scopedKeyRequest), 'api', 'PLAN_3');
     });
 
     it('says in one sentence which plan has the API', async () => {
-      plans(null, 'FREE');
+      plans(null, 'PLAN_0');
 
       const refusal = (await run(Probe.prototype.open, scopedKeyRequest)) as FeatureNotInPlanException;
 
@@ -315,14 +315,14 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
   });
 
   describe('the other paid features of the file', () => {
-    it('refuses a POST_1 plan for a tier 2 feature and names POST_2', async () => {
-      plans('POST_1', 'FREE');
+    it('refuses a PLAN_1 plan for a tier 2 feature and names PLAN_2', async () => {
+      plans('PLAN_1', 'PLAN_0');
 
-      expectRefused(await run(Probe.prototype.aiAgent), 'ai_agent', 'POST_2');
+      expectRefused(await run(Probe.prototype.aiAgent), 'ai_agent', 'PLAN_2');
     });
 
-    it('lets POST_2 through', async () => {
-      plans('POST_2', 'FREE');
+    it('lets PLAN_2 through', async () => {
+      plans('PLAN_2', 'PLAN_0');
 
       await expect(run(Probe.prototype.aiAgent)).resolves.toBe(true);
     });
@@ -330,7 +330,7 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
 
   describe('a stored plan the pricing file does not know, on a paid feature', () => {
     it('is a 500, never a pass and never a 403', async () => {
-      plans('ENTERPRISE', 'FREE');
+      plans('ENTERPRISE', 'PLAN_0');
 
       const result = await run(Probe.prototype.aiAgent);
 

@@ -35,7 +35,7 @@ describe('missed-slot posting (R26, R29)', () => {
   let service: MissedSlotService;
 
   beforeEach(() => {
-    plan = 'POST_2';
+    plan = 'PLAN_2';
     times = [540, 600];
     claims = new Set();
     published = [
@@ -148,7 +148,7 @@ describe('missed-slot posting (R26, R29)', () => {
     expect(posts.createPost).not.toHaveBeenCalled();
   });
 
-  it.each(['POST_1', 'FREE'])('never writes one on %s, a plan without missed-slot posting', async (key) => {
+  it.each(['PLAN_1', 'PLAN_0'])('never writes one on %s, a plan without missed-slot posting', async (key) => {
     plan = key;
 
     await service.tick(NOW);
@@ -157,7 +157,7 @@ describe('missed-slot posting (R26, R29)', () => {
     expect(openai.generatePosts).not.toHaveBeenCalled();
   });
 
-  it.each(['POST_2', 'POST_5'])('writes one on %s', async (key) => {
+  it.each(['PLAN_2', 'PLAN_3'])('writes one on %s', async (key) => {
     plan = key;
 
     await service.tick(NOW);

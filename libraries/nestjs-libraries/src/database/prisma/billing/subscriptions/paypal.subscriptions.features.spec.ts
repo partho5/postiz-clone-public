@@ -54,24 +54,24 @@ describe('api.entitlements: GET /billing/plans features', () => {
       FEATURE_KEYS.filter((feature) => FILE.features[feature] <= tier);
 
     expect(tiers.map((tier) => tier.key)).toEqual([
-      'POST_1',
-      'POST_2',
-      'POST_5',
-      'EDIT_1W',
-      'EDIT_2W',
-      'EDIT_4W',
-      'EDIT_DAILY',
-      'EDIT_TEAMS',
+      'PLAN_1',
+      'PLAN_2',
+      'PLAN_3',
+      'PLAN_4',
+      'PLAN_5',
+      'PLAN_6',
+      'PLAN_7',
+      'PLAN_8',
     ]);
     expect(Object.fromEntries(tiers.map((tier) => [tier.key, tier.features]))).toEqual({
-      POST_1: grantedBy(1),
-      POST_2: grantedBy(2),
-      POST_5: [...FEATURE_KEYS],
-      EDIT_1W: [...FEATURE_KEYS],
-      EDIT_2W: [...FEATURE_KEYS],
-      EDIT_4W: [...FEATURE_KEYS],
-      EDIT_DAILY: [...FEATURE_KEYS],
-      EDIT_TEAMS: [...FEATURE_KEYS],
+      PLAN_1: grantedBy(1),
+      PLAN_2: grantedBy(2),
+      PLAN_3: [...FEATURE_KEYS],
+      PLAN_4: [...FEATURE_KEYS],
+      PLAN_5: [...FEATURE_KEYS],
+      PLAN_6: [...FEATURE_KEYS],
+      PLAN_7: [...FEATURE_KEYS],
+      PLAN_8: [...FEATURE_KEYS],
     });
   });
 
@@ -90,7 +90,7 @@ describe('api.entitlements: GET /billing/plans features', () => {
     stored = {
       accountId: ACCOUNT,
       externalId: 'I-1',
-      planKey: 'POST_2',
+      planKey: 'PLAN_2',
       status: 'ACTIVE',
       currentPeriodEnd: new Date('2026-11-20T00:00:00.000Z'),
       cancelAtPeriodEnd: false,
@@ -99,7 +99,7 @@ describe('api.entitlements: GET /billing/plans features', () => {
     expect((await controller.plans({ id: ORG } as any)).current).toEqual({
       accountId: ACCOUNT,
       provider: 'paypal',
-      planKey: 'POST_2',
+      planKey: 'PLAN_2',
       status: 'ACTIVE',
       currentPeriodEnd: '2026-11-20T00:00:00.000Z',
       cancelAtPeriodEnd: false,
@@ -113,8 +113,8 @@ describe('api.entitlements: GET /billing/plans features', () => {
     const { tiers } = await controller.plans({ id: ORG } as any);
     const featuresOf = (key: string) => tiers.find((tier) => tier.key === key)!.features;
 
-    expect(featuresOf('POST_1')).toContain('api');
-    expect(featuresOf('POST_2')).not.toContain('bg_custom');
-    expect(featuresOf('POST_5')).toContain('bg_custom');
+    expect(featuresOf('PLAN_1')).toContain('api');
+    expect(featuresOf('PLAN_2')).not.toContain('bg_custom');
+    expect(featuresOf('PLAN_3')).toContain('bg_custom');
   });
 });

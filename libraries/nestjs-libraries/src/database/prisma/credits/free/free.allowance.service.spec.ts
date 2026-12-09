@@ -46,7 +46,7 @@ describe('free allowances: FreeAllowanceService', () => {
       getAccountByOwner: jest.fn(async (userId: string) => ({ id: `acc-${userId}` })),
     };
     entitlements = {
-      planFor: jest.fn().mockResolvedValue('FREE'),
+      planFor: jest.fn().mockResolvedValue('PLAN_0'),
       featuresFor: jest.fn().mockResolvedValue([]),
     };
     service = new FreeAllowanceService(
@@ -146,7 +146,7 @@ describe('free allowances: FreeAllowanceService', () => {
     });
 
     it('answers limit null for a tool the plan or a valid bought video grants (R22)', async () => {
-      entitlements.planFor.mockResolvedValue('POST_1');
+      entitlements.planFor.mockResolvedValue('PLAN_1');
       entitlements.featuresFor.mockResolvedValue(['pen', 'board']);
       repo.usedByTool.mockResolvedValue(new Map([['pen', 7]]));
 
@@ -155,7 +155,7 @@ describe('free allowances: FreeAllowanceService', () => {
       expect(tools.pen).toEqual({ used: 7, limit: null });
       expect(tools.board.limit).toBeNull();
       expect(tools.bg_replace.limit).toBe(PRICING.free.toolRecordings);
-      expect(entitlements.featuresFor).toHaveBeenCalledWith('u1', null, 'POST_1');
+      expect(entitlements.featuresFor).toHaveBeenCalledWith('u1', null, 'PLAN_1');
     });
   });
 

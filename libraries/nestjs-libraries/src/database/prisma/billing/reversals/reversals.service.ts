@@ -22,6 +22,7 @@ import { VideosPurchaseService } from '@gitroom/nestjs-libraries/database/prisma
 import { ReversalsRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/reversals/reversals.repository';
 import { CreditGrantsService } from '@gitroom/nestjs-libraries/database/prisma/credits/grants/credit.grants.service';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
+import { DEFAULT_PLAN_KEY } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 
 // How far back the daily poll replays PayPal's events; also how long a sale refund waits for its renewal.
 const REPLAY_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
@@ -101,7 +102,7 @@ export class ReversalsService implements OnModuleInit {
     );
   }
 
-  // Puts the account on FREE when its subscription is suspended, expired, or cancelled or not
+  // Puts the account on the default plan when its subscription is suspended, expired, or cancelled or not
   // renewed with its paid period over; otherwise leaves it. Credits and reservations are untouched.
   async enforceLapse(accountId: string, now = new Date()) {
     const account = await this._accounts.getAccountById(accountId);
@@ -111,13 +112,13 @@ export class ReversalsService implements OnModuleInit {
     const subscription = await this._subscriptions.getForAccount(accountId);
     if (
       !subscription ||
-      account.planKey === 'FREE' ||
+      account.planKey === DEFAULT_PLAN_KEY ||
       !this.isLapsed(subscription, now)
     ) {
       return { planKey: account.planKey, changed: false };
     }
-    await this._subscriptions.setPlanKey(accountId, 'FREE');
-    return { planKey: 'FREE', changed: true };
+    await this._subscriptions.setPlanKey(accountId, DEFAULT_PLAN_KEY);
+    return { planKey: DEFAULT_PLAN_KEY, changed: true };
   }
 
   // Replays the last 3 days of PayPal's events, then syncs every PayPal subscription and lapses

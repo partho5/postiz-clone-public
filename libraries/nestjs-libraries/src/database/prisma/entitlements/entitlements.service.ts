@@ -1,6 +1,7 @@
 // Paid features (api.entitlements): which plan a request has, and so which features it may use.
 import { Injectable } from '@nestjs/common';
 import {
+  DEFAULT_PLAN_KEY,
   FEATURE_KEYS,
   FeatureKey,
   PlanKey,
@@ -60,14 +61,14 @@ export class EntitlementsService {
         ? this._entitlementsRepository.workspacePlan(organizationId)
         : null,
     ]);
-    let best: PlanKey = 'FREE';
+    let best: PlanKey = DEFAULT_PLAN_KEY;
     for (const plan of plans) {
       if (
         plan &&
         this._pricingService.planRank(plan) >
           this._pricingService.planRank(best)
       ) {
-        best = plan as PlanKey;
+        best = this._pricingService.currentKey(plan);
       }
     }
     return best;

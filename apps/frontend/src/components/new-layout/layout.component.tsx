@@ -61,9 +61,14 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
 
   // Feedback icon component attaches Sentry feedback to a top-bar icon when DSN is present
   const load = useCallback(async (path: string) => {
-    return await (await fetch(path)).json();
+    const response = await fetch(path);
+    // An error body is not a user: thrown, so the screen never renders from it
+    if (!response.ok) {
+      throw new Error(`${path} answered ${response.status}`);
+    }
+    return await response.json();
   }, []);
-  const { data: user } = useSWR('/user/self', load, {
+  const { data: user, error, mutate } = useSWR('/user/self', load, {
     revalidateOnFocus: false,
     revalidateOnReconnect: false,
     revalidateIfStale: false,
@@ -79,7 +84,18 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
     );
   }, [user]);
 
-  if (!user) return <DashboardLoader />;
+  if (!user) {
+    return error ? (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-[12px]">
+        <div>Your account could not be loaded.</div>
+        <button type="button" className="underline" onClick={() => mutate()}>
+          Try again
+        </button>
+      </div>
+    ) : (
+      <DashboardLoader />
+    );
+  }
 
   return (
     <ContextWrapper user={user}>

@@ -13,7 +13,12 @@ export const PreviewWrapper = ({ children }: { children: ReactNode }) => {
   const fetch = useFetch();
   const { backendUrl } = useVariables();
   const load = useCallback(async (path: string) => {
-    return await (await fetch(path)).json();
+    const response = await fetch(path);
+    // An error body is not a user: thrown, so the screen never renders from it
+    if (!response.ok) {
+      throw new Error(`${path} answered ${response.status}`);
+    }
+    return await response.json();
   }, []);
   const { data: user } = useSWR('/user/self', load, {
     revalidateOnFocus: false,

@@ -84,14 +84,14 @@ describeDb('pricing models (Postgres)', () => {
     it('keeps the unit price and total it was created with, and no capture yet', async () => {
       const { id } = await account();
 
-      const row = await db.videoOrder.create({ data: order(id, { planKey: 'EDIT_2W' }) });
+      const row = await db.videoOrder.create({ data: order(id, { planKey: 'PLAN_5' }) });
 
       expect(row).toMatchObject({
         kind: 'extra',
         videos: 3,
         unitPriceCents: 862,
         priceCents: 2586,
-        planKey: 'EDIT_2W',
+        planKey: 'PLAN_5',
         targetPlanKey: null,
         periodStart: null,
         captureId: null,
@@ -197,7 +197,7 @@ describeDb('pricing models (Postgres)', () => {
           accountId,
           provider: 'paypal',
           externalId: 'I-' + randomUUID(),
-          planKey: 'EDIT_2W',
+          planKey: 'PLAN_5',
           status: 'ACTIVE',
           lockedPriceCents: 6900,
           lockedVideos: 8,
@@ -207,7 +207,7 @@ describeDb('pricing models (Postgres)', () => {
       });
 
       expect(row).toMatchObject({
-        planKey: 'EDIT_2W',
+        planKey: 'PLAN_5',
         lockedPriceCents: 6900,
         lockedVideos: 8,
         periodStart,

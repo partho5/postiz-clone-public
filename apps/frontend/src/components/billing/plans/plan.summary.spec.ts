@@ -124,7 +124,7 @@ const reply = (status: number, body?: unknown) =>
 const BALANCE = {
   whole: 11,
   exact: 11.3,
-  plan: 'EDIT_2W',
+  plan: 'PLAN_5',
   planName: 'Twice a week',
   postTier: 3,
   groups: [
@@ -138,7 +138,7 @@ const BALANCE = {
 };
 const TIERS = [
   {
-    key: 'POST_1',
+    key: 'PLAN_1',
     name: 'Starter',
     priceCents: 900,
     currency: 'USD',
@@ -146,7 +146,7 @@ const TIERS = [
     features: [],
   },
   {
-    key: 'EDIT_2W',
+    key: 'PLAN_5',
     name: 'Twice a week',
     priceCents: 6900,
     currency: 'USD',
@@ -157,7 +157,7 @@ const TIERS = [
 const ACTIVE = {
   accountId: 'a1',
   provider: 'paypal',
-  planKey: 'EDIT_2W',
+  planKey: 'PLAN_5',
   status: 'ACTIVE',
   currentPeriodEnd: '2027-01-03T00:00:00Z',
   cancelAtPeriodEnd: false,
@@ -246,7 +246,7 @@ describe('the plan summary', () => {
   });
 
   it('shows a scheduled downgrade with the plan it goes to', async () => {
-    answers = server({ current: { ...ACTIVE, pendingPlanKey: 'POST_1' } });
+    answers = server({ current: { ...ACTIVE, pendingPlanKey: 'PLAN_1' } });
     open();
 
     expect(

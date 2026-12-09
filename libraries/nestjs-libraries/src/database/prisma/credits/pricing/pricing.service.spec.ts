@@ -16,6 +16,7 @@ import {
   PricingService,
 } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import {
+  DEFAULT_PLAN_KEY,
   PRICING,
   PricingConfig,
 } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
@@ -42,6 +43,32 @@ const FILE: PricingConfig = jest.requireActual(
 // Services run as the API role (the backend); direct database edits use the worker role.
 const url = process.env.TEST_DATABASE_URL;
 const describeDb = url ? describe : describe.skip;
+
+describe('plan keys', () => {
+  const service = () => new PricingService({} as any);
+
+  it('uses a plan that is in the file as it is', () => {
+    expect(service().currentKey('PLAN_3')).toBe('PLAN_3');
+    expect(service().requirePlan('PLAN_3').key).toBe('PLAN_3');
+  });
+
+  it('never fails on a stored key that is no plan: it is the default plan', () => {
+    expect(service().currentKey('AGENCY')).toBe(DEFAULT_PLAN_KEY);
+    expect(service().requirePlan('AGENCY').key).toBe(DEFAULT_PLAN_KEY);
+    expect(service().planRank('AGENCY')).toBe(service().planRank(DEFAULT_PLAN_KEY));
+  });
+
+  it('refuses a key that is no plan where one is chosen (plan() is undefined)', () => {
+    expect(service().plan('AGENCY')).toBeUndefined();
+  });
+
+  it('starts on a plan of the file, and every key is a plain number', () => {
+    expect(service().plan(DEFAULT_PLAN_KEY)).toBeDefined();
+    for (const { key } of PRICING.plans) {
+      expect(key).toMatch(/^PLAN_\d+$/);
+    }
+  });
+});
 
 describe('pricing file', () => {
   it('holds the starting values', () => {
@@ -72,15 +99,15 @@ describe('pricing file', () => {
         !!p.recommended,
       ])
     ).toEqual([
-      ['FREE', 'Free', 'free', 0, 0, 0, 0, 0, false],
-      ['POST_1', 'Once a day', 'post', 500, 5, 1, 1, 0, false],
-      ['POST_2', 'Twice a day', 'post', 1000, 10, 2, 2, 0, false],
-      ['POST_5', '5 times a day', 'post', 1500, null, 5, 3, 0, false],
-      ['EDIT_1W', 'Once a week', 'edit', 3900, null, 5, 3, 4, false],
-      ['EDIT_2W', 'Twice a week', 'edit', 6900, null, 5, 3, 8, false],
-      ['EDIT_4W', '3–4 times a week', 'edit', 12000, null, 5, 3, 15, true],
-      ['EDIT_DAILY', 'Every day', 'edit', 21000, null, 5, 3, 30, false],
-      ['EDIT_TEAMS', 'Teams', 'edit', 50000, null, 5, 3, 100, false],
+      ['PLAN_0', 'Free', 'free', 0, 0, 0, 0, 0, false],
+      ['PLAN_1', 'Once a day', 'post', 500, 5, 1, 1, 0, false],
+      ['PLAN_2', 'Twice a day', 'post', 1000, 10, 2, 2, 0, false],
+      ['PLAN_3', '5 times a day', 'post', 1500, null, 5, 3, 0, false],
+      ['PLAN_4', 'Once a week', 'edit', 3900, null, 5, 3, 4, false],
+      ['PLAN_5', 'Twice a week', 'edit', 6900, null, 5, 3, 8, false],
+      ['PLAN_6', '3–4 times a week', 'edit', 12000, null, 5, 3, 15, true],
+      ['PLAN_7', 'Every day', 'edit', 21000, null, 5, 3, 30, false],
+      ['PLAN_8', 'Teams', 'edit', 50000, null, 5, 3, 100, false],
     ]);
     expect(FILE.levels).toEqual({ basic: 700, standard: 800, heavy: 1000 });
     expect(FILE.video).toEqual({
@@ -164,9 +191,9 @@ describe('pricing file', () => {
 
   it('writes the number of posts into the first benefit of each post plan', () => {
     const line = (key: string) => FILE.plans.find((p) => p.key === key)!.benefits[0];
-    expect(line('POST_1')).toBe('1 post a day');
-    expect(line('POST_2')).toBe('2 posts a day');
-    expect(line('POST_5')).toBe('5 posts a day');
+    expect(line('PLAN_1')).toBe('1 post a day');
+    expect(line('PLAN_2')).toBe('2 posts a day');
+    expect(line('PLAN_3')).toBe('5 posts a day');
   });
 });
 
@@ -269,7 +296,7 @@ describeDb('PricingService (Postgres)', () => {
           unit: action.unit,
           description: action.description,
         });
-        const quote = await credits.quote(action.key, 1, 'FREE');
+        const quote = await credits.quote(action.key, 1, 'PLAN_0');
         expect(quote.unitCost).toBe(action.cost);
       }
     });
@@ -287,8 +314,8 @@ describeDb('PricingService (Postgres)', () => {
       expect(report.created).toEqual([key]);
       expect(report.repriced).toEqual([]);
       expect(await registry(key)).toMatchObject({ cost: 3, unit: 'CALL', version: 1 });
-      expect((await credits.quote(key, 1, 'FREE')).unitCost).toBe(3);
-      expect(await credits.quote(key, 1, 'POST_2')).toMatchObject({ unitCost: 3, actionVersion: 1 });
+      expect((await credits.quote(key, 1, 'PLAN_0')).unitCost).toBe(3);
+      expect(await credits.quote(key, 1, 'PLAN_2')).toMatchObject({ unitCost: 3, actionVersion: 1 });
     });
 
     it('bumps the version by exactly 1 on a cost change, and quotes use the new price', async () => {
@@ -299,7 +326,7 @@ describeDb('PricingService (Postgres)', () => {
       const report = await pricing.sync();
 
       expect(report.repriced).toEqual([{ key, version: 2 }]);
-      expect(await credits.quote(key, 2, 'FREE')).toMatchObject({
+      expect(await credits.quote(key, 2, 'PLAN_0')).toMatchObject({
         actionVersion: 2,
         unitCost: 4,
         amount: 8,
@@ -345,7 +372,7 @@ describeDb('PricingService (Postgres)', () => {
 
       expect(report.removed).toEqual([key]);
       expect(await registry(key)).toBeNull();
-      const quote = credits.quote(key, 1, 'FREE');
+      const quote = credits.quote(key, 1, 'PLAN_0');
       await expect(quote).rejects.toBeInstanceOf(HttpException);
       await expect(quote).rejects.toMatchObject({ status: 500 });
     });
@@ -363,7 +390,7 @@ describeDb('PricingService (Postgres)', () => {
       await pricing.sync();
 
       expect(await registry(key)).toMatchObject({ cost: 3, version: 2 });
-      expect((await credits.quote(key, 1, 'POST_2')).unitCost).toBe(3);
+      expect((await credits.quote(key, 1, 'PLAN_2')).unitCost).toBe(3);
     });
 
     it('commits a reservation made before a price change at its snapshot price', async () => {
@@ -381,7 +408,7 @@ describeDb('PricingService (Postgres)', () => {
       const committed = await credits.commit(idempotencyKey, undefined, organizationId);
       expect(committed).toMatchObject({ committed: 4, unitCost: 4, actionVersion: 1 });
       expect((await credits.balance(organizationId)).available).toBe(96);
-      expect((await credits.quote(key, 1, 'FREE')).unitCost).toBe(10);
+      expect((await credits.quote(key, 1, 'PLAN_0')).unitCost).toBe(10);
     });
 
     it('converges when several processes sync at once, bumping each change once', async () => {
@@ -405,7 +432,7 @@ describeDb('PricingService (Postgres)', () => {
         { key: created.key, version: 2 },
       ]);
       expect(await registry(created.key)).toMatchObject({ cost: 5, version: 2 });
-      expect(await credits.quote(created.key, 1, 'POST_1')).toMatchObject({
+      expect(await credits.quote(created.key, 1, 'PLAN_1')).toMatchObject({
         unitCost: 5,
         actionVersion: 2,
       });
@@ -507,15 +534,15 @@ describeDb('PricingService (Postgres)', () => {
         .plans.map(({ key, big, unit, priceText }) => [key, big, unit, priceText]);
 
       expect(cards).toEqual([
-        ['FREE', 'Unlimited', 'recording', '$0 a month'],
-        ['POST_1', '5', 'platforms', '$5 a month'],
-        ['POST_2', '10', 'platforms', '$10 a month'],
-        ['POST_5', 'All', 'platforms', '$15 a month'],
-        ['EDIT_1W', '4', 'videos a month', '$39 a month'],
-        ['EDIT_2W', '8', 'videos a month', '$69 a month'],
-        ['EDIT_4W', '15', 'videos a month', '$120 a month'],
-        ['EDIT_DAILY', '30', 'videos a month', '$210 a month'],
-        ['EDIT_TEAMS', '100', 'videos a month', '$500 a month'],
+        ['PLAN_0', 'Unlimited', 'recording', '$0 a month'],
+        ['PLAN_1', '5', 'platforms', '$5 a month'],
+        ['PLAN_2', '10', 'platforms', '$10 a month'],
+        ['PLAN_3', 'All', 'platforms', '$15 a month'],
+        ['PLAN_4', '4', 'videos a month', '$39 a month'],
+        ['PLAN_5', '8', 'videos a month', '$69 a month'],
+        ['PLAN_6', '15', 'videos a month', '$120 a month'],
+        ['PLAN_7', '30', 'videos a month', '$210 a month'],
+        ['PLAN_8', '100', 'videos a month', '$500 a month'],
       ]);
     });
 
@@ -533,11 +560,11 @@ describeDb('PricingService (Postgres)', () => {
     });
 
     it('follows the file: a price change shows at once', () => {
-      PRICING.plans.find((plan) => plan.key === 'EDIT_2W')!.priceCents = 7000;
+      PRICING.plans.find((plan) => plan.key === 'PLAN_5')!.priceCents = 7000;
 
       const eight = new PricingController(pricing)
         .getPricing()
-        .plans.find((plan) => plan.key === 'EDIT_2W')!;
+        .plans.find((plan) => plan.key === 'PLAN_5')!;
 
       expect(eight).toMatchObject({ priceCents: 7000, perVideoCents: 875 });
     });

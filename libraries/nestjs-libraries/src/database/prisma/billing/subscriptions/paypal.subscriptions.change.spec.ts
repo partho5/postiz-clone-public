@@ -118,9 +118,9 @@ describe('PaypalSubscriptionsService: changing plan', () => {
     const preview = (to: string) => service.preview('org-1', 'user-1', to);
 
     it('Twice a week to Every day: pay $141 now, 22 more videos now, $210 from the billing date (R9)', async () => {
-      stored = subscription('EDIT_2W');
+      stored = subscription('PLAN_5');
 
-      expect(await preview('EDIT_DAILY')).toEqual({
+      expect(await preview('PLAN_7')).toEqual({
         direction: 'up',
         payNowCents: 14100,
         videosNow: 22,
@@ -131,15 +131,15 @@ describe('PaypalSubscriptionsService: changing plan', () => {
     });
 
     it('3-4 times a week to Every day is 9000 and 15 videos', async () => {
-      stored = subscription('EDIT_4W');
+      stored = subscription('PLAN_6');
 
-      expect(await preview('EDIT_DAILY')).toMatchObject({ payNowCents: 9000, videosNow: 15 });
+      expect(await preview('PLAN_7')).toMatchObject({ payNowCents: 9000, videosNow: 15 });
     });
 
     it('a post plan to Once a week is 3400 and 4 videos', async () => {
-      stored = subscription('POST_1');
+      stored = subscription('PLAN_1');
 
-      expect(await preview('EDIT_1W')).toMatchObject({
+      expect(await preview('PLAN_4')).toMatchObject({
         direction: 'up',
         payNowCents: 3400,
         videosNow: 4,
@@ -147,9 +147,9 @@ describe('PaypalSubscriptionsService: changing plan', () => {
     });
 
     it('between two post plans there are no videos to get, and the sentence leaves them out', async () => {
-      stored = subscription('POST_1');
+      stored = subscription('PLAN_1');
 
-      expect(await preview('POST_2')).toMatchObject({
+      expect(await preview('PLAN_2')).toMatchObject({
         payNowCents: 500,
         videosNow: 0,
         sentence: 'Pay $5 now. From 3 Jan, $10 a month.',
@@ -157,18 +157,18 @@ describe('PaypalSubscriptionsService: changing plan', () => {
     });
 
     it('takes the price and videos the subscriber signed up at as what they hold (R16, R17)', async () => {
-      stored = subscription('EDIT_2W', { lockedPriceCents: 5900, lockedVideos: 9 });
+      stored = subscription('PLAN_5', { lockedPriceCents: 5900, lockedVideos: 9 });
 
-      expect(await preview('EDIT_DAILY')).toMatchObject({
+      expect(await preview('PLAN_7')).toMatchObject({
         payNowCents: 21000 - 5900,
         videosNow: 30 - 9,
       });
     });
 
     it('a downgrade pays nothing, gives nothing, and moves on the billing date (R10)', async () => {
-      stored = subscription('EDIT_2W');
+      stored = subscription('PLAN_5');
 
-      expect(await preview('EDIT_1W')).toEqual({
+      expect(await preview('PLAN_4')).toEqual({
         direction: 'down',
         payNowCents: 0,
         videosNow: 0,
@@ -180,7 +180,7 @@ describe('PaypalSubscriptionsService: changing plan', () => {
 
     it('from Free it is the whole price and every video, billed from a month from today', async () => {
       const now = Date.now();
-      const answer = await preview('EDIT_1W');
+      const answer = await preview('PLAN_4');
 
       expect(answer).toMatchObject({ direction: 'up', payNowCents: 3900, videosNow: 4, nextChargeCents: 3900 });
       const days = (new Date(answer.nextChargeAt).getTime() - now) / 86_400_000;
@@ -189,51 +189,51 @@ describe('PaypalSubscriptionsService: changing plan', () => {
     });
 
     it('treats a subscription that is not active as Free', async () => {
-      stored = subscription('EDIT_2W', { status: 'CANCELLED' });
+      stored = subscription('PLAN_5', { status: 'CANCELLED' });
 
-      expect(await preview('EDIT_1W')).toMatchObject({ direction: 'up', payNowCents: 3900 });
+      expect(await preview('PLAN_4')).toMatchObject({ direction: 'up', payNowCents: 3900 });
     });
 
     it('refuses the plan the account is on, Free, an unknown plan and a member who is not the owner', async () => {
-      stored = subscription('EDIT_2W');
+      stored = subscription('PLAN_5');
 
-      expect(codeOf(await failure(preview('EDIT_2W')))).toEqual([409, 'SAME_PLAN']);
-      expect(codeOf(await failure(preview('FREE')))).toEqual([400, 'FREE_PLAN']);
+      expect(codeOf(await failure(preview('PLAN_5')))).toEqual([409, 'SAME_PLAN']);
+      expect(codeOf(await failure(preview('PLAN_0')))).toEqual([400, 'FREE_PLAN']);
       expect(codeOf(await failure(preview('GOLD')))).toEqual([400, 'UNKNOWN_TIER']);
-      expect(codeOf(await failure(service.preview('org-1', 'someone-else', 'EDIT_1W')))).toEqual([
+      expect(codeOf(await failure(service.preview('org-1', 'someone-else', 'PLAN_4')))).toEqual([
         403,
         'NOT_ACCOUNT_OWNER',
       ]);
     });
 
     it('carries a plain sentence on every refusal', async () => {
-      stored = subscription('EDIT_2W');
+      stored = subscription('PLAN_5');
 
-      expect((await failure(preview('EDIT_2W'))).getResponse()).toMatchObject({
+      expect((await failure(preview('PLAN_5'))).getResponse()).toMatchObject({
         message: 'You are already on this plan.',
       });
-      expect((await failure(preview('FREE'))).getResponse()).toMatchObject({
+      expect((await failure(preview('PLAN_0'))).getResponse()).toMatchObject({
         message: 'To move to Free, cancel your plan.',
       });
     });
 
     it('never uses the word credit', async () => {
-      stored = subscription('EDIT_2W');
+      stored = subscription('PLAN_5');
 
-      expect((await preview('EDIT_DAILY')).sentence.toLowerCase()).not.toContain('credit');
+      expect((await preview('PLAN_7')).sentence.toLowerCase()).not.toContain('credit');
     });
   });
 
   describe('change', () => {
     it('going down asks PayPal to bill the new plan from the next period and keeps the plan, price and videos as they are', async () => {
-      stored = subscription('EDIT_2W');
+      stored = subscription('PLAN_5');
 
-      const answer = await service.change('org-1', 'user-1', 'EDIT_1W');
+      const answer = await service.change('org-1', 'user-1', 'PLAN_4');
 
       const [, path, body] = paypal.mock.calls.find((call) => call[1].endsWith('/revise'))!;
       expect(path).toBe('/v1/billing/subscriptions/I-1/revise');
-      expect(body).toEqual({ plan_id: 'PLAN-EDIT_1W' });
-      expect(repository.setPendingPlan).toHaveBeenCalledWith('acc-1', 'EDIT_1W');
+      expect(body).toEqual({ plan_id: 'PLAN-PLAN_4' });
+      expect(repository.setPendingPlan).toHaveBeenCalledWith('acc-1', 'PLAN_4');
       expect(repository.moveUp).not.toHaveBeenCalled();
       expect(repository.setPlanKey).not.toHaveBeenCalled();
       expect(orders.createOrder).not.toHaveBeenCalled();
@@ -242,18 +242,18 @@ describe('PaypalSubscriptionsService: changing plan', () => {
     });
 
     it("hands on PayPal's approve link when it asks the owner to approve the move down", async () => {
-      stored = subscription('EDIT_2W');
+      stored = subscription('PLAN_5');
       paypal.mockImplementation(async (_m: string, path: string) =>
         path.endsWith('/revise') ? { links: [{ rel: 'approve', href: 'https://paypal.test/revise' }] } : {}
       );
 
-      expect((await service.change('org-1', 'user-1', 'EDIT_1W')).approveUrl).toBe('https://paypal.test/revise');
+      expect((await service.change('org-1', 'user-1', 'PLAN_4')).approveUrl).toBe('https://paypal.test/revise');
     });
 
     it('going up creates one PayPal order for the price difference and moves nothing yet (R9)', async () => {
-      stored = subscription('EDIT_2W');
+      stored = subscription('PLAN_5');
 
-      const answer = await service.change('org-1', 'user-1', 'EDIT_DAILY');
+      const answer = await service.change('org-1', 'user-1', 'PLAN_7');
 
       expect(orders.createOrder).toHaveBeenCalledTimes(1);
       const [order, description, returnUrl] = orders.createOrder.mock.calls[0];
@@ -264,8 +264,8 @@ describe('PaypalSubscriptionsService: changing plan', () => {
         videos: 22,
         unitPriceCents: 640,
         priceCents: 14100,
-        planKey: 'EDIT_2W',
-        targetPlanKey: 'EDIT_DAILY',
+        planKey: 'PLAN_5',
+        targetPlanKey: 'PLAN_7',
       });
       // the videos last as long as this period's own: to the end of the next period
       expect(order.validUntil).toEqual(new Date('2027-02-03T00:00:00Z'));
@@ -280,7 +280,7 @@ describe('PaypalSubscriptionsService: changing plan', () => {
     });
 
     it('from Free starts the normal subscription and answers its approve link with the preview', async () => {
-      const answer = await service.change('org-1', 'user-1', 'EDIT_1W');
+      const answer = await service.change('org-1', 'user-1', 'PLAN_4');
 
       expect(answer.approveUrl).toBe('https://paypal.test/approve');
       expect(answer.preview).toMatchObject({ direction: 'up', payNowCents: 3900, videosNow: 4 });
@@ -288,26 +288,26 @@ describe('PaypalSubscriptionsService: changing plan', () => {
     });
 
     it('staying on the plan after a scheduled move down sends PayPal back to the plan it bills now and drops the move', async () => {
-      stored = subscription('EDIT_2W', { pendingPlanKey: 'EDIT_1W' });
+      stored = subscription('PLAN_5', { pendingPlanKey: 'PLAN_4' });
       paypal.mockImplementation(async (method: string, path: string) =>
         method === 'GET'
-          ? { custom_id: 'acc-1', plan_id: 'PLAN-EDIT_2W', status: 'ACTIVE', billing_info: {} }
+          ? { custom_id: 'acc-1', plan_id: 'PLAN-PLAN_5', status: 'ACTIVE', billing_info: {} }
           : {}
       );
 
-      const answer = await service.change('org-1', 'user-1', 'EDIT_2W');
+      const answer = await service.change('org-1', 'user-1', 'PLAN_5');
 
       expect(paypal.mock.calls.find((call) => call[1].endsWith('/revise'))![2]).toEqual({
-        plan_id: 'PLAN-EDIT_2W',
+        plan_id: 'PLAN-PLAN_5',
       });
       expect(repository.setPendingPlan).toHaveBeenCalledWith('acc-1', null);
       expect(answer.preview.sentence).toBe('You stay on Twice a week. From 3 Jan, $69 a month.');
     });
 
     it('refuses the plan the account is on when no move is scheduled', async () => {
-      stored = subscription('EDIT_2W');
+      stored = subscription('PLAN_5');
 
-      expect(codeOf(await failure(service.change('org-1', 'user-1', 'EDIT_2W')))).toEqual([409, 'SAME_PLAN']);
+      expect(codeOf(await failure(service.change('org-1', 'user-1', 'PLAN_5')))).toEqual([409, 'SAME_PLAN']);
     });
   });
 
@@ -320,15 +320,15 @@ describe('PaypalSubscriptionsService: changing plan', () => {
       videos: 22,
       unitPriceCents: 640,
       priceCents: 14100,
-      planKey: 'EDIT_2W',
-      targetPlanKey: 'EDIT_DAILY',
+      planKey: 'PLAN_5',
+      targetPlanKey: 'PLAN_7',
       periodStart: new Date('2026-12-03T00:00:00Z'),
       validUntil: new Date(Date.now() + 40 * 86_400_000),
       ...over,
     });
 
     it('grants the videos once as extras, puts the account on the new plan with its price and videos, and tells PayPal to bill it next period', async () => {
-      stored = subscription('EDIT_2W', { currentPeriodEnd: new Date(Date.now() + 20 * 86_400_000) });
+      stored = subscription('PLAN_5', { currentPeriodEnd: new Date(Date.now() + 20 * 86_400_000) });
       const paid = row();
       orders.requireOrder.mockResolvedValue(paid);
       orders.capture.mockResolvedValue({ outcome: 'paid', row: paid, captureId: 'CAP-1' });
@@ -340,10 +340,10 @@ describe('PaypalSubscriptionsService: changing plan', () => {
       expect([granted.id, type]).toEqual(['row-1', 'EXTRA']);
       expect(expiresAt.getTime()).toBeGreaterThan(Date.now());
       expect(paypal.mock.calls.find((call) => call[1].endsWith('/revise'))![2]).toEqual({
-        plan_id: 'PLAN-EDIT_DAILY',
+        plan_id: 'PLAN-PLAN_7',
       });
       expect(repository.moveUp).toHaveBeenCalledWith('acc-1', {
-        planKey: 'EDIT_DAILY',
+        planKey: 'PLAN_7',
         lockedPriceCents: 21000,
         lockedVideos: 30,
         paidCents: 14100,
@@ -366,8 +366,8 @@ describe('PaypalSubscriptionsService: changing plan', () => {
 
     it('the notice of the capture finishes the upgrade the same way, and ignores a capture that is no upgrade', async () => {
       await service.onModuleInit();
-      stored = subscription('EDIT_4W', { currentPeriodEnd: new Date(Date.now() + 20 * 86_400_000) });
-      const paid = row({ planKey: 'EDIT_4W', videos: 15 });
+      stored = subscription('PLAN_6', { currentPeriodEnd: new Date(Date.now() + 20 * 86_400_000) });
+      const paid = row({ planKey: 'PLAN_6', videos: 15 });
       orders.findOfEvent.mockResolvedValue(paid);
       orders.settle.mockResolvedValue({ outcome: 'paid', row: paid, captureId: 'CAP-2' });
 
@@ -386,20 +386,20 @@ describe('PaypalSubscriptionsService: changing plan', () => {
     });
 
     it('an upgrade between post plans grants no videos but still moves the plan', async () => {
-      stored = subscription('POST_1', { currentPeriodEnd: new Date(Date.now() + 20 * 86_400_000) });
-      const paid = row({ planKey: 'POST_1', targetPlanKey: 'POST_2', videos: 0, unitPriceCents: 0, priceCents: 500 });
+      stored = subscription('PLAN_1', { currentPeriodEnd: new Date(Date.now() + 20 * 86_400_000) });
+      const paid = row({ planKey: 'PLAN_1', targetPlanKey: 'PLAN_2', videos: 0, unitPriceCents: 0, priceCents: 500 });
       orders.requireOrder.mockResolvedValue(paid);
       orders.capture.mockResolvedValue({ outcome: 'paid', row: paid, captureId: 'CAP-5' });
 
       await service.confirmChange('org-1', 'user-1', 'ORDER-2');
 
       expect(orders.grant).not.toHaveBeenCalled();
-      expect(repository.moveUp).toHaveBeenCalledWith('acc-1', expect.objectContaining({ planKey: 'POST_2' }));
+      expect(repository.moveUp).toHaveBeenCalledWith('acc-1', expect.objectContaining({ planKey: 'PLAN_2' }));
       expect(orders.markCaptured).toHaveBeenCalledWith(paid, 'CAP-5', false);
     });
 
     it('moves nothing for a payment that is not paid yet or was refunded, and grants nothing', async () => {
-      stored = subscription('EDIT_2W');
+      stored = subscription('PLAN_5');
       const unpaid = row();
       orders.requireOrder.mockResolvedValue(unpaid);
       orders.capture.mockResolvedValue({ outcome: 'pending', row: unpaid });
@@ -413,7 +413,7 @@ describe('PaypalSubscriptionsService: changing plan', () => {
     });
 
     it('keeps the videos for a buyer whose subscription ended meanwhile, and moves no plan', async () => {
-      stored = subscription('EDIT_2W', { status: 'CANCELLED' });
+      stored = subscription('PLAN_5', { status: 'CANCELLED' });
       const paid = row();
       orders.requireOrder.mockResolvedValue(paid);
       orders.capture.mockResolvedValue({ outcome: 'paid', row: paid, captureId: 'CAP-7' });
@@ -448,50 +448,50 @@ describe('PaypalSubscriptionsService: changing plan', () => {
       );
 
     it('keeps the stored plan, price and videos while PayPal still reports the old plan, and the scheduled move', async () => {
-      stored = subscription('EDIT_2W', { pendingPlanKey: 'EDIT_1W' });
-      reports('EDIT_2W');
+      stored = subscription('PLAN_5', { pendingPlanKey: 'PLAN_4' });
+      reports('PLAN_5');
 
       await service.syncFromPaypal('I-1');
 
       expect(saved[0]).toMatchObject({
-        planKey: 'EDIT_2W',
-        pendingPlanKey: 'EDIT_1W',
+        planKey: 'PLAN_5',
+        pendingPlanKey: 'PLAN_4',
         lockedPriceCents: 6900,
         lockedVideos: 8,
       });
-      expect(repository.setPlanKey).toHaveBeenCalledWith('acc-1', 'EDIT_2W');
+      expect(repository.setPlanKey).toHaveBeenCalledWith('acc-1', 'PLAN_5');
     });
 
     it('does not move the plan on a plain sync even when PayPal already reports the new plan: only a sale does', async () => {
-      stored = subscription('EDIT_2W', { pendingPlanKey: 'EDIT_1W' });
-      reports('EDIT_1W');
+      stored = subscription('PLAN_5', { pendingPlanKey: 'PLAN_4' });
+      reports('PLAN_4');
 
       await service.syncFromPaypal('I-1');
 
-      expect(saved[0]).toMatchObject({ planKey: 'EDIT_2W', pendingPlanKey: 'EDIT_1W' });
+      expect(saved[0]).toMatchObject({ planKey: 'PLAN_5', pendingPlanKey: 'PLAN_4' });
     });
 
     it('does not put an upgraded account back on the old plan PayPal still bills', async () => {
-      stored = subscription('EDIT_DAILY', { pendingPlanKey: 'EDIT_DAILY' });
-      reports('EDIT_2W');
+      stored = subscription('PLAN_7', { pendingPlanKey: 'PLAN_7' });
+      reports('PLAN_5');
 
       await service.syncFromPaypal('I-1');
 
-      expect(saved[0]).toMatchObject({ planKey: 'EDIT_DAILY', lockedPriceCents: 21000, lockedVideos: 30 });
-      expect(repository.setPlanKey).toHaveBeenCalledWith('acc-1', 'EDIT_DAILY');
+      expect(saved[0]).toMatchObject({ planKey: 'PLAN_7', lockedPriceCents: 21000, lockedVideos: 30 });
+      expect(repository.setPlanKey).toHaveBeenCalledWith('acc-1', 'PLAN_7');
     });
 
     it('a sale billed on the plan the move asked for makes it the plan, with its price and videos, and ends the move', async () => {
       await service.onModuleInit();
-      stored = subscription('EDIT_2W', { pendingPlanKey: 'EDIT_1W' });
-      reports('EDIT_1W');
+      stored = subscription('PLAN_5', { pendingPlanKey: 'PLAN_4' });
+      reports('PLAN_4');
       paypal.mockImplementation(async (method: string, path: string) =>
         method === 'GET' && path.includes('/transactions')
           ? { transactions: [] }
           : method === 'GET'
           ? {
               custom_id: 'acc-1',
-              plan_id: 'PLAN-EDIT_1W',
+              plan_id: 'PLAN-PLAN_4',
               status: 'ACTIVE',
               billing_info: { next_billing_time: new Date(Date.now() + 30 * 86_400_000).toISOString() },
             }
@@ -511,7 +511,7 @@ describe('PaypalSubscriptionsService: changing plan', () => {
       });
 
       expect(saved[0]).toMatchObject({
-        planKey: 'EDIT_1W',
+        planKey: 'PLAN_4',
         pendingPlanKey: null,
         lockedPriceCents: 3900,
         lockedVideos: 4,

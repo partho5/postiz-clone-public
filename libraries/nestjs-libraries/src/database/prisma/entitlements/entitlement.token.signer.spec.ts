@@ -61,7 +61,7 @@ const thrown = (run: () => unknown) => {
 };
 
 const CLAIMS = {
-  plan: 'POST_2' as const,
+  plan: 'PLAN_2' as const,
   features: ['pen', 'bg_replace'] as any,
   sid: 'session-1',
   sub: 'user-1',
@@ -151,7 +151,7 @@ describe('api.entitlements: EntitlementTokenSigner', () => {
     it('has no sid, sub or ws for an anonymous token', () => {
       const { payload } = decode(
         new EntitlementTokenSigner().sign({
-          plan: 'FREE',
+          plan: 'PLAN_0',
           features: ['pen'] as any,
         })
       );
@@ -192,7 +192,7 @@ describe('api.entitlements: EntitlementTokenSigner', () => {
       const token = new EntitlementTokenSigner().sign(CLAIMS);
       const [header, , signature] = token.split('.');
       const forged = decode(token).payload;
-      forged.plan = 'POST_5';
+      forged.plan = 'PLAN_3';
       const swapped = [
         header,
         Buffer.from(JSON.stringify(forged)).toString('base64url'),

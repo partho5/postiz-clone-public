@@ -30,7 +30,10 @@ import {
   VideosPurchaseService,
 } from '@gitroom/nestjs-libraries/database/prisma/billing/videos/videos.purchase.service';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
-import { PricingPlan } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
+import {
+  DEFAULT_PLAN_KEY,
+  PricingPlan,
+} from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { CreditGrantsService } from '@gitroom/nestjs-libraries/database/prisma/credits/grants/credit.grants.service';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
@@ -179,11 +182,15 @@ export class PaypalSubscriptionsService implements OnModuleInit {
     const tier = this.requireTier(planKey);
     const existing = await this._repository.getByAccount(accountId);
     if (existing?.status === 'ACTIVE') {
-      throw billingError(
-        409,
-        'ALREADY_SUBSCRIBED',
-        'This account already has an active subscription'
-      );
+      if (this._pricing.plan(existing.planKey)) {
+        throw billingError(
+          409,
+          'ALREADY_SUBSCRIBED',
+          'This account already has an active subscription'
+        );
+      }
+      // Its plan is gone: stop it at PayPal before starting another, so nobody is billed twice
+      await this.cancelAtPaypal(existing.externalId);
     }
     const plan = await this.planFor(tier);
     const page = `${process.env.FRONTEND_URL}/w/${encodeURIComponent(
@@ -393,7 +400,10 @@ export class PaypalSubscriptionsService implements OnModuleInit {
   // The account's subscription, or null.
   async getForAccount(accountId: string) {
     const stored = await this._repository.getByAccount(accountId);
-    return stored ? this.view(stored) : null;
+    // A subscription to a plan that is gone counts as none
+    return stored && this._pricing.plan(stored.planKey)
+      ? this.view(stored)
+      : null;
   }
 
   // Puts an account on a plan key (FREE or a tier); the only writer of `Account.planKey` that can lower it.
@@ -461,10 +471,13 @@ export class PaypalSubscriptionsService implements OnModuleInit {
   // What the account holds now: its active subscription with the price and videos it gets (R16, R17), or Free.
   private async currentOf(accountId: string): Promise<CurrentPlan> {
     const stored = await this._repository.getByAccount(accountId);
-    const own = stored?.status === 'ACTIVE' ? stored : null;
+    const own =
+      stored?.status === 'ACTIVE' && this._pricing.plan(stored.planKey)
+        ? stored
+        : null;
     return {
       own,
-      planKey: own ? own.planKey : 'FREE',
+      planKey: own ? this._pricing.currentKey(own.planKey) : DEFAULT_PLAN_KEY,
       ...(own ? this._pricing.effectivePlan(own) : { priceCents: 0, videos: 0 }),
     };
   }
@@ -765,13 +778,15 @@ export class PaypalSubscriptionsService implements OnModuleInit {
     return {
       accountId: stored.accountId,
       provider: PAYPAL_PROVIDER,
-      planKey: stored.planKey,
+      planKey: this._pricing.currentKey(stored.planKey),
       status: stored.status as SubscriptionStatus,
       currentPeriodEnd: stored.currentPeriodEnd
         ? stored.currentPeriodEnd.toISOString()
         : null,
       cancelAtPeriodEnd: stored.cancelAtPeriodEnd,
-      pendingPlanKey: stored.pendingPlanKey ?? null,
+      pendingPlanKey: stored.pendingPlanKey
+        ? this._pricing.currentKey(stored.pendingPlanKey)
+        : null,
     };
   }
 

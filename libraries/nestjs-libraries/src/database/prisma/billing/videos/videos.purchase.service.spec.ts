@@ -70,7 +70,7 @@ describe('VideosPurchaseService', () => {
 
   // The paid plan an account holds, as the repository reads it.
   const subscription = (over: Record<string, unknown> = {}) => ({
-    planKey: 'EDIT_2W',
+    planKey: 'PLAN_5',
     status: 'ACTIVE',
     currentPeriodEnd: new Date(Date.now() + 20 * DAY),
     lockedPriceCents: 6900,
@@ -112,7 +112,7 @@ describe('VideosPurchaseService', () => {
 
     it('prices a video on a post plan, or a plan whose period is over, at the single price', async () => {
       repository.subscription.mockResolvedValueOnce(
-        subscription({ planKey: 'POST_2', lockedVideos: 0, lockedPriceCents: 1000 })
+        subscription({ planKey: 'PLAN_2', lockedVideos: 0, lockedPriceCents: 1000 })
       );
       expect((await service.quote('org-1', 2)).kind).toBe('single');
 
@@ -191,7 +191,7 @@ describe('VideosPurchaseService', () => {
           videos: 3,
           unitPriceCents: 862,
           priceCents: 2586,
-          planKey: 'EDIT_2W',
+          planKey: 'PLAN_5',
           periodStart: own.periodStart,
           validUntil: lastsUntil,
           paypalOrderId: 'ORD-9',

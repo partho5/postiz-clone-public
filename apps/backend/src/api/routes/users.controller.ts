@@ -106,6 +106,7 @@ export class UsersController {
       orgId: organization.id,
       totalChannels: 10000,
       plan,
+      planFree: this._pricingService.requirePlan(plan).kind === 'free',
       features: await this._entitlementsService.featuresFor(
         null,
         organization.id,

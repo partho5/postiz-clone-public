@@ -183,7 +183,7 @@ describeDb('channel connect: the connect charge (Postgres)', () => {
   });
 
   // A workspace whose owner has not connected anything yet.
-  const workspace = async (planKey = 'FREE') => {
+  const workspace = async (planKey = 'PLAN_0') => {
     const org = await worker.organization.create({
       data: {
         name: 'ws-' + randomUUID(),
@@ -202,7 +202,7 @@ describeDb('channel connect: the connect charge (Postgres)', () => {
       },
     });
     const accountId = await accounts.getAccountIdForOrganization(org.id);
-    if (planKey !== 'FREE') {
+    if (planKey !== 'PLAN_0') {
       await worker.account.update({ where: { id: accountId }, data: { planKey } });
     }
     return { organizationId: org.id, accountId };

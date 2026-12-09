@@ -3,7 +3,10 @@ import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Request } from 'express';
 import { Organization, User } from '@prisma/client';
-import { FeatureKey } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
+import {
+  DEFAULT_PLAN_KEY,
+  FeatureKey,
+} from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { EntitlementsService } from '@gitroom/nestjs-libraries/database/prisma/entitlements/entitlements.service';
 import { REQUIRE_FEATURE_KEY } from '@gitroom/backend/services/auth/scopes/require.feature';
@@ -43,14 +46,14 @@ export class FeatureGuard implements CanActivate {
     return true;
   }
 
-  // Throws when the plan of the request lacks the feature; every plan grants a free feature, so no plan is read
+  // Throws when the plan of the request lacks the feature; every plan grants a feature of the default plan, so no plan is read
   // for it.
   private async assertFeature(
     feature: FeatureKey,
     { user, org }: { user?: User; org?: Organization }
   ) {
     const requiredPlan = this._pricingService.requiredPlan(feature);
-    if (requiredPlan === 'FREE') {
+    if (requiredPlan === DEFAULT_PLAN_KEY) {
       return;
     }
     if (

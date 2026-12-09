@@ -179,7 +179,7 @@ const TOP_FEATURES = [...MID_FEATURES, 'bg_replace', 'bg_custom'];
 
 const tiers = [
   {
-    key: 'POST_1',
+    key: 'PLAN_1',
     name: 'Starter',
     priceCents: 900,
     currency: 'USD',
@@ -187,7 +187,7 @@ const tiers = [
     features: MID_FEATURES,
   },
   {
-    key: 'POST_2',
+    key: 'PLAN_2',
     name: 'Pro',
     priceCents: 2900,
     currency: 'USD',
@@ -195,7 +195,7 @@ const tiers = [
     features: TOP_FEATURES,
   },
   {
-    key: 'EDIT_2W',
+    key: 'PLAN_5',
     name: 'Agency',
     priceCents: 7900,
     currency: 'USD',
@@ -216,7 +216,7 @@ const reply = (status: number, body?: unknown) =>
 const subscription = (status: string, extra: object = {}) => ({
   accountId: 'a1',
   provider: 'paypal',
-  planKey: 'POST_2',
+  planKey: 'PLAN_2',
   status,
   currentPeriodEnd: null,
   cancelAtPeriodEnd: false,
@@ -322,7 +322,7 @@ afterEach(() => {
 
 describe('the card the link names', () => {
   it('is highlighted and brought into view, and no other card is', async () => {
-    open('tier=POST_2');
+    open('tier=PLAN_2');
 
     await screen.findByText('Pro');
 
@@ -344,7 +344,7 @@ describe('the card the link names', () => {
   });
 
   it('is none, and nothing scrolls, when the address names no tier or an unknown one', async () => {
-    for (const query of ['', 'tier=', 'tier=platinum', 'tier=FREE']) {
+    for (const query of ['', 'tier=', 'tier=platinum', 'tier=PLAN_0']) {
       const view = open(query);
       await screen.findByText('Pro');
 
@@ -415,7 +415,7 @@ describe('the note that the person may go back to the app', () => {
     answers = server({
       confirm: new Promise<Response>((resolve) => (release = resolve)),
     });
-    open('subscription_id=I-1&tier=POST_2');
+    open('subscription_id=I-1&tier=PLAN_2');
 
     await screen.findByText('Pro');
     await waitFor(() => expect(confirmCalls()).toHaveLength(1));
@@ -454,7 +454,7 @@ describe('the note that the person may go back to the app', () => {
 
   it('does not show on the page itself, whatever the link or the marker: no confirm has happened', async () => {
     window.sessionStorage.setItem(MARKER, String(Date.now()));
-    open('tier=POST_2');
+    open('tier=PLAN_2');
 
     await screen.findByText('Pro');
     expect(screen.queryByText(DONE)).toBeNull();
@@ -469,7 +469,7 @@ describe('the note that the person may go back to the app', () => {
       }),
     });
     window.sessionStorage.setItem(MARKER, String(Date.now()));
-    open('subscription_id=I-1&tier=POST_2');
+    open('subscription_id=I-1&tier=PLAN_2');
 
     await screen.findByText('Only the account owner can manage the plan');
     await waitFor(() => expect(replaced).toEqual(['/billing']));
@@ -478,14 +478,14 @@ describe('the note that the person may go back to the app', () => {
 
   it('does not show when the confirm answered but the plan is not active yet', async () => {
     answers = server({ confirm: reply(200, subscription('APPROVAL_PENDING')) });
-    open('subscription_id=I-1&tier=POST_2');
+    open('subscription_id=I-1&tier=PLAN_2');
 
     await waitFor(() => expect(replaced).toEqual(['/billing']));
     expect(screen.queryByText(DONE)).toBeNull();
   });
 
   it('never says pay or buy', async () => {
-    open('subscription_id=I-1&tier=POST_2');
+    open('subscription_id=I-1&tier=PLAN_2');
 
     const note = (await screen.findByText(DONE)).parentElement!;
 
@@ -497,7 +497,7 @@ describe('the note that the person may go back to the app', () => {
 
 describe("the record that the person left for PayPal from the app's link", () => {
   it('is written when the person subscribes from a page opened on ?tier=', async () => {
-    open('tier=POST_2');
+    open('tier=PLAN_2');
     await screen.findByText('Pro');
 
     fireEvent.click(within(card('Pro')).getByText('Subscribe'));
@@ -505,7 +505,7 @@ describe("the record that the person left for PayPal from the app's link", () =>
     await waitFor(() => expect(left).toEqual(['https://paypal.test/approve']));
     expect(
       calls.find((c) => c.path === '/billing/plans/subscribe')!.body
-    ).toEqual({ planKey: 'POST_2' });
+    ).toEqual({ planKey: 'PLAN_2' });
     expect(
       Date.now() - Number(window.sessionStorage.getItem(MARKER))
     ).toBeLessThan(60 * 1000);
@@ -528,7 +528,7 @@ describe("the record that the person left for PayPal from the app's link", () =>
         message: 'Already subscribed',
       }),
     });
-    open('tier=POST_2');
+    open('tier=PLAN_2');
     await screen.findByText('Pro');
 
     fireEvent.click(within(card('Pro')).getByText('Subscribe'));
@@ -547,7 +547,7 @@ describe('the button back to the app', () => {
 
   it("is on the note on Android, and opens the app's launcher by its package, with no data", async () => {
     jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(android);
-    open('subscription_id=I-1&tier=POST_2');
+    open('subscription_id=I-1&tier=PLAN_2');
 
     fireEvent.click(await screen.findByText(BACK));
 
@@ -560,7 +560,7 @@ describe('the button back to the app', () => {
 
   it('is not shown on other platforms; the note is', async () => {
     jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(desktop);
-    open('subscription_id=I-1&tier=POST_2');
+    open('subscription_id=I-1&tier=PLAN_2');
 
     await screen.findByText(DONE);
 
@@ -569,7 +569,7 @@ describe('the button back to the app', () => {
 
   it('is not shown before the plan is confirmed, even on Android', async () => {
     jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(android);
-    open('tier=POST_2');
+    open('tier=PLAN_2');
 
     await screen.findByText('Pro');
 
@@ -579,7 +579,7 @@ describe('the button back to the app', () => {
 
 describe('changing the plan', () => {
   const active = subscription('ACTIVE', {
-    planKey: 'POST_1',
+    planKey: 'PLAN_1',
     currentPeriodEnd: '2027-01-03T00:00:00Z',
   });
   const previews = () =>
@@ -596,7 +596,7 @@ describe('changing the plan', () => {
     expect(
       (await screen.findByTestId('plan-review-sentence')).textContent
     ).toBe(UP.sentence);
-    expect(previews()[0].body).toEqual({ planKey: 'POST_2' });
+    expect(previews()[0].body).toEqual({ planKey: 'PLAN_2' });
     expect(screen.getByTestId('plan-review-pay-now').textContent).toBe(
       'Pay now $141.00'
     );
@@ -619,7 +619,7 @@ describe('changing the plan', () => {
     fireEvent.click(await screen.findByTestId('plan-review-confirm'));
 
     await waitFor(() => expect(left).toEqual(['https://paypal.test/pay']));
-    expect(changes()[0].body).toEqual({ planKey: 'POST_2' });
+    expect(changes()[0].body).toEqual({ planKey: 'PLAN_2' });
     expect(window.sessionStorage.getItem('billing:order')).toBe('plan');
   });
 
@@ -674,7 +674,7 @@ describe('changing the plan', () => {
 
   it('opens the preview of the plan the pricing page linked to, for a subscriber', async () => {
     answers = server({ current: active });
-    open('tier=POST_2');
+    open('tier=PLAN_2');
 
     expect(
       (await screen.findByTestId('plan-review-sentence')).textContent
@@ -684,7 +684,7 @@ describe('changing the plan', () => {
 
   it('does not open a preview for the plan the subscriber is on', async () => {
     answers = server({ current: active });
-    open('tier=POST_1');
+    open('tier=PLAN_1');
     await screen.findByText('Pro');
     expect(previews()).toHaveLength(0);
   });
@@ -692,8 +692,8 @@ describe('changing the plan', () => {
   it('shows a scheduled move on the plan it goes to, and lets the owner stay', async () => {
     answers = server({
       current: subscription('ACTIVE', {
-        planKey: 'POST_2',
-        pendingPlanKey: 'POST_1',
+        planKey: 'PLAN_2',
+        pendingPlanKey: 'PLAN_1',
         currentPeriodEnd: '2027-01-03T00:00:00Z',
       }),
     });
@@ -701,14 +701,14 @@ describe('changing the plan', () => {
     await screen.findByText('Starter');
 
     expect(
-      within(card('Starter')).getByTestId('plan-moving-POST_1')
+      within(card('Starter')).getByTestId('plan-moving-PLAN_1')
     ).toBeTruthy();
     expect(
-      within(card('Starter')).queryByTestId('plan-change-POST_1')
+      within(card('Starter')).queryByTestId('plan-change-PLAN_1')
     ).toBeNull();
-    fireEvent.click(within(card('Pro')).getByTestId('plan-stay-POST_2'));
+    fireEvent.click(within(card('Pro')).getByTestId('plan-stay-PLAN_2'));
     await screen.findByTestId('plan-review');
-    expect(previews()[0].body).toEqual({ planKey: 'POST_2' });
+    expect(previews()[0].body).toEqual({ planKey: 'PLAN_2' });
   });
 
   it('keeps the word credit out of every screen text', async () => {

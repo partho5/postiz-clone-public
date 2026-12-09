@@ -14,6 +14,7 @@ import {
   EditLevel,
   FEATURE_KEYS,
   FeatureKey,
+  DEFAULT_PLAN_KEY,
   FREE_TOOL_KEYS,
   PLAN_KEYS,
   PlanKey,
@@ -21,6 +22,7 @@ import {
   PRICING,
   PricingConfig,
   PricingPlan,
+  RENAMED_PLAN_KEYS,
 } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import {
   PricingRepository,
@@ -331,6 +333,11 @@ const validatePricing = (config: PricingConfig): PricingConfig => {
           .join('; ')
     );
   }
+  if (!config.plans.some((plan) => plan.key === DEFAULT_PLAN_KEY)) {
+    throw new PricingConfigError(
+      `Invalid pricing config: DEFAULT_PLAN_KEY ${DEFAULT_PLAN_KEY} is not a plan`
+    );
+  }
   return config;
 };
 
@@ -403,18 +410,27 @@ export class PricingService implements OnModuleInit {
     return this.plans().filter((plan) => plan.priceCents > 0);
   }
 
-  // One plan, or undefined.
+  // The plan a key names, following a rename; undefined for a key that is no plan.
   plan(key: string): PricingPlan | undefined {
-    return PRICING.plans.find((plan) => plan.key === key);
+    const current = RENAMED_PLAN_KEYS[key] ?? key;
+    return PRICING.plans.find((plan) => plan.key === current);
   }
 
-  // One plan; a key that is no plan is a 500, as it can only come from stored data or code.
-  requirePlan(key: string): PricingPlan {
-    const plan = this.plan(key);
+  // The plan key to use for a stored one. A plan that is gone counts as the default plan, so stored data never fails a request.
+  currentKey(stored: string): PlanKey {
+    const plan = this.plan(stored);
     if (!plan) {
-      throw new HttpException(`Unknown plan ${key}`, 500);
+      this._logger.error(
+        `unknown plan "${stored}" is treated as ${DEFAULT_PLAN_KEY}; if it was renamed, add it to RENAMED_PLAN_KEYS`
+      );
+      return DEFAULT_PLAN_KEY;
     }
-    return plan;
+    return plan.key;
+  }
+
+  // The plan of a stored key or of a key from code; never fails (see `currentKey`).
+  requirePlan(key: string): PricingPlan {
+    return this.plan(this.currentKey(key))!;
   }
 
   // The cheapest plan of a post tier, or undefined when the tier has none.
@@ -424,8 +440,8 @@ export class PricingService implements OnModuleInit {
 
   // Position of a plan in `plans()`: 0 for FREE, higher for a richer plan (by post tier, then price).
   planRank(planKey: string): number {
-    this.requirePlan(planKey);
-    return this.plans().findIndex((plan) => plan.key === planKey);
+    const current = this.currentKey(planKey);
+    return this.plans().findIndex((plan) => plan.key === current);
   }
 
   // What one video of a plan costs, rounded down to the cent (R7); null for a plan without videos.

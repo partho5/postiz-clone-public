@@ -95,13 +95,13 @@ describe('api.web-handoff: the billing target', () => {
     it('is the active one when the user owns its account, and looks no further', async () => {
       accounts(USER, OWN);
 
-      const { url } = await service.createLink(USER, ACTIVE, SESSION, 'billing', 'POST_2');
+      const { url } = await service.createLink(USER, ACTIVE, SESSION, 'billing', 'PLAN_2');
 
       expect(saved).toHaveLength(1);
       expect(saved[0].grant).toEqual({
         userId: USER,
         organizationId: ACTIVE,
-        next: `/w/${ACTIVE}/billing?tier=POST_2`,
+        next: `/w/${ACTIVE}/billing?tier=PLAN_2`,
         deviceName: 'Pixel 8',
       });
       expect(accountsRepository.getOwnedOrganization).not.toHaveBeenCalled();
@@ -111,18 +111,18 @@ describe('api.web-handoff: the billing target', () => {
     it('is the first workspace of an account the user owns when the active one is in another account', async () => {
       accounts(OTHER_USER, OWN);
 
-      await service.createLink(USER, ACTIVE, SESSION, 'billing', 'POST_1');
+      await service.createLink(USER, ACTIVE, SESSION, 'billing', 'PLAN_1');
 
       expect(accountsRepository.getOwnedOrganization).toHaveBeenCalledWith(USER);
       expect(saved[0].grant.organizationId).toBe(OWN);
-      expect(saved[0].grant.next).toBe(`/w/${OWN}/billing?tier=POST_1`);
+      expect(saved[0].grant.next).toBe(`/w/${OWN}/billing?tier=PLAN_1`);
     });
 
     it('is a 403 NOT_ACCOUNT_OWNER when the user owns the account of no workspace, and no link is made', async () => {
       accounts(OTHER_USER, null);
 
       const err = await service
-        .createLink(USER, ACTIVE, SESSION, 'billing', 'POST_2')
+        .createLink(USER, ACTIVE, SESSION, 'billing', 'PLAN_2')
         .catch((e) => e);
 
       expect(err).toBeInstanceOf(HttpException);
@@ -141,15 +141,15 @@ describe('api.web-handoff: the billing target', () => {
     it('opens the plans page on the tier', async () => {
       accounts(USER, null);
 
-      await service.createLink(USER, ACTIVE, SESSION, 'billing', 'POST_5');
+      await service.createLink(USER, ACTIVE, SESSION, 'billing', 'PLAN_3');
 
-      expect(saved[0].grant.next).toBe(`/w/${ACTIVE}/billing?tier=POST_5`);
+      expect(saved[0].grant.next).toBe(`/w/${ACTIVE}/billing?tier=PLAN_3`);
     });
 
     it('lasts 60 seconds and is stored under a hash, never the code', async () => {
       accounts(USER, null);
 
-      const { url } = await service.createLink(USER, ACTIVE, SESSION, 'billing', 'POST_2');
+      const { url } = await service.createLink(USER, ACTIVE, SESSION, 'billing', 'PLAN_2');
 
       expect(saved[0].ttl).toBe(60);
       expect(saved[0].hash).toMatch(/^[0-9a-f]{64}$/);
@@ -158,14 +158,14 @@ describe('api.web-handoff: the billing target', () => {
 
     it('redeems once to the plans page of the chosen workspace, then never again', async () => {
       accounts(OTHER_USER, OWN);
-      const { url } = await service.createLink(USER, ACTIVE, SESSION, 'billing', 'POST_2');
+      const { url } = await service.createLink(USER, ACTIVE, SESSION, 'billing', 'PLAN_2');
 
       const first = await redeemed(url);
       const second = await redeemed(url);
 
       expect(first).toEqual({
         userId: USER,
-        next: `/w/${OWN}/billing?tier=POST_2`,
+        next: `/w/${OWN}/billing?tier=PLAN_2`,
         sessionName: 'Web browser (from Pixel 8)',
       });
       expect(second).toBeNull();
@@ -174,7 +174,7 @@ describe('api.web-handoff: the billing target', () => {
     it('is never asked about providers: a tier key is no provider', async () => {
       accounts(USER, null);
 
-      await service.createLink(USER, ACTIVE, SESSION, 'billing', 'POST_2');
+      await service.createLink(USER, ACTIVE, SESSION, 'billing', 'PLAN_2');
 
       expect(integrations.isHiddenProvider).not.toHaveBeenCalled();
     });

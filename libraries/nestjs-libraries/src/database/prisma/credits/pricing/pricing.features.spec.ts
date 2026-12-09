@@ -29,15 +29,15 @@ const FILE: PricingConfig = jest.requireActual(
 const build = () => new PricingService({} as any);
 
 const PLAN_ORDER = [
-  'FREE',
-  'POST_1',
-  'POST_2',
-  'POST_5',
-  'EDIT_1W',
-  'EDIT_2W',
-  'EDIT_4W',
-  'EDIT_DAILY',
-  'EDIT_TEAMS',
+  'PLAN_0',
+  'PLAN_1',
+  'PLAN_2',
+  'PLAN_3',
+  'PLAN_4',
+  'PLAN_5',
+  'PLAN_6',
+  'PLAN_7',
+  'PLAN_8',
 ];
 
 describe('api.entitlements: pricing features', () => {
@@ -87,11 +87,11 @@ describe('api.entitlements: pricing features', () => {
       expect(PLAN_ORDER.map((key) => pricing.planRank(key))).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
     });
 
-    it('keeps FREE out of the paid plans and finds a plan by key', () => {
+    it('keeps PLAN_0 out of the paid plans and finds a plan by key', () => {
       const pricing = build();
 
       expect(pricing.paidPlans().map((plan) => plan.key)).toEqual(PLAN_ORDER.slice(1));
-      expect(pricing.plan('EDIT_2W')).toEqual(FILE.plans.find((plan) => plan.key === 'EDIT_2W'));
+      expect(pricing.plan('PLAN_5')).toEqual(FILE.plans.find((plan) => plan.key === 'PLAN_5'));
       expect(pricing.plan('GOLD')).toBeUndefined();
       expect(pricing.currency()).toBe('USD');
     });
@@ -99,10 +99,10 @@ describe('api.entitlements: pricing features', () => {
     it('finds the cheapest plan of a post tier', () => {
       const pricing = build();
 
-      expect(pricing.planByTier(0)!.key).toBe('FREE');
-      expect(pricing.planByTier(1)!.key).toBe('POST_1');
-      expect(pricing.planByTier(2)!.key).toBe('POST_2');
-      expect(pricing.planByTier(3)!.key).toBe('POST_5');
+      expect(pricing.planByTier(0)!.key).toBe('PLAN_0');
+      expect(pricing.planByTier(1)!.key).toBe('PLAN_1');
+      expect(pricing.planByTier(2)!.key).toBe('PLAN_2');
+      expect(pricing.planByTier(3)!.key).toBe('PLAN_3');
     });
 
     it('fails on a plan it does not know', () => {
@@ -117,11 +117,11 @@ describe('api.entitlements: pricing features', () => {
 
   describe('price of one video', () => {
     it.each([
-      ['EDIT_1W', 975],
-      ['EDIT_2W', 862],
-      ['EDIT_4W', 800],
-      ['EDIT_DAILY', 700],
-      ['EDIT_TEAMS', 500],
+      ['PLAN_4', 975],
+      ['PLAN_5', 862],
+      ['PLAN_6', 800],
+      ['PLAN_7', 700],
+      ['PLAN_8', 500],
     ])('%s costs %d cents a video, rounded down to the cent', (key, cents) => {
       expect(build().perVideoCents(key)).toBe(cents);
     });
@@ -129,14 +129,14 @@ describe('api.entitlements: pricing features', () => {
     it('is null for the free and post plans, which have no videos', () => {
       const pricing = build();
 
-      expect(pricing.perVideoCents('FREE')).toBeNull();
-      expect(pricing.perVideoCents('POST_5')).toBeNull();
+      expect(pricing.perVideoCents('PLAN_0')).toBeNull();
+      expect(pricing.perVideoCents('PLAN_3')).toBeNull();
     });
 
     it('follows a price change of the file', () => {
-      PRICING.plans.find((plan) => plan.key === 'EDIT_2W')!.priceCents = 7000;
+      PRICING.plans.find((plan) => plan.key === 'PLAN_5')!.priceCents = 7000;
 
-      expect(build().perVideoCents('EDIT_2W')).toBe(875);
+      expect(build().perVideoCents('PLAN_5')).toBe(875);
     });
   });
 
@@ -173,10 +173,10 @@ describe('api.entitlements: pricing features', () => {
       const tier1 = FEATURE_KEYS.filter((feature) => FILE.features[feature] <= 1);
       const tier2 = FEATURE_KEYS.filter((feature) => FILE.features[feature] <= 2);
 
-      expect(pricing.featuresFor('FREE')).toEqual([]);
-      expect(pricing.featuresFor('POST_1')).toEqual(tier1);
-      expect(pricing.featuresFor('POST_2')).toEqual(tier2);
-      expect(pricing.featuresFor('POST_5')).toEqual([...FEATURE_KEYS]);
+      expect(pricing.featuresFor('PLAN_0')).toEqual([]);
+      expect(pricing.featuresFor('PLAN_1')).toEqual(tier1);
+      expect(pricing.featuresFor('PLAN_2')).toEqual(tier2);
+      expect(pricing.featuresFor('PLAN_3')).toEqual([...FEATURE_KEYS]);
       for (const key of PLAN_ORDER.slice(4)) {
         expect(pricing.featuresFor(key)).toEqual([...FEATURE_KEYS]);
       }
@@ -187,19 +187,19 @@ describe('api.entitlements: pricing features', () => {
       PRICING.features.bg_custom = 3;
       PRICING.features.api = 0;
 
-      expect(pricing.featuresFor('POST_2')).not.toContain('bg_custom');
-      expect(pricing.featuresFor('POST_5')).toContain('bg_custom');
-      expect(pricing.featuresFor('FREE')).toContain('api');
+      expect(pricing.featuresFor('PLAN_2')).not.toContain('bg_custom');
+      expect(pricing.featuresFor('PLAN_3')).toContain('bg_custom');
+      expect(pricing.featuresFor('PLAN_0')).toContain('api');
     });
 
     it('names the cheapest plan that grants a feature', () => {
       const pricing = build();
 
-      expect(pricing.requiredPlan('calendar')).toBe('POST_1');
-      expect(pricing.requiredPlan('ai_agent')).toBe('POST_2');
-      expect(pricing.requiredPlan('team_members')).toBe('POST_5');
+      expect(pricing.requiredPlan('calendar')).toBe('PLAN_1');
+      expect(pricing.requiredPlan('ai_agent')).toBe('PLAN_2');
+      expect(pricing.requiredPlan('team_members')).toBe('PLAN_3');
       PRICING.features.calendar = 0;
-      expect(pricing.requiredPlan('calendar')).toBe('FREE');
+      expect(pricing.requiredPlan('calendar')).toBe('PLAN_0');
     });
   });
 
@@ -231,7 +231,7 @@ describe('api.entitlements: pricing features', () => {
 
   describe('catalogue (the Plans sheet)', () => {
     it('lists the edit plans in rank order with big number, unit, price, per-video price and benefits', () => {
-      const { editPlans } = build().catalogue('FREE');
+      const { editPlans } = build().catalogue('PLAN_0');
 
       expect(editPlans.map((p) => p.key)).toEqual(PLAN_ORDER.slice(4));
       expect(editPlans.map((p) => [p.big, p.unit, p.priceCents, p.priceText, p.perVideoText])).toEqual([
@@ -255,12 +255,12 @@ describe('api.entitlements: pricing features', () => {
     });
 
     it('lists the paid post plans with their platforms, "All" for no limit, and no per-video price', () => {
-      const { postPlans } = build().catalogue('FREE');
+      const { postPlans } = build().catalogue('PLAN_0');
 
       expect(postPlans.map((p) => [p.key, p.name, p.big, p.unit, p.priceCents, p.priceText, p.recommended])).toEqual([
-        ['POST_1', 'Once a day', '5', 'platforms', 500, '$5 a month', false],
-        ['POST_2', 'Twice a day', '10', 'platforms', 1000, '$10 a month', false],
-        ['POST_5', '5 times a day', 'All', 'platforms', 1500, '$15 a month', false],
+        ['PLAN_1', 'Once a day', '5', 'platforms', 500, '$5 a month', false],
+        ['PLAN_2', 'Twice a day', '10', 'platforms', 1000, '$10 a month', false],
+        ['PLAN_3', '5 times a day', 'All', 'platforms', 1500, '$15 a month', false],
       ]);
       for (const plan of postPlans) {
         expect(plan).not.toHaveProperty('perVideoText');
@@ -268,22 +268,22 @@ describe('api.entitlements: pricing features', () => {
     });
 
     it('has no card for the free plan, and names the account plan and the single-video sentence', () => {
-      const catalogue = build().catalogue('EDIT_2W');
+      const catalogue = build().catalogue('PLAN_5');
 
-      expect([...catalogue.editPlans, ...catalogue.postPlans].map((p) => p.key)).not.toContain('FREE');
-      expect(catalogue.currentKey).toBe('EDIT_2W');
+      expect([...catalogue.editPlans, ...catalogue.postPlans].map((p) => p.key)).not.toContain('PLAN_0');
+      expect(catalogue.currentKey).toBe('PLAN_5');
       expect(catalogue.singleVideoText).toBe('Just one video? $10.');
     });
 
     it('follows the file: a price, a count and a sentence change show at once', () => {
-      PRICING.plans.find((p) => p.key === 'EDIT_2W')!.priceCents = 7000;
-      PRICING.plans.find((p) => p.key === 'POST_1')!.platforms = 6;
+      PRICING.plans.find((p) => p.key === 'PLAN_5')!.priceCents = 7000;
+      PRICING.plans.find((p) => p.key === 'PLAN_1')!.platforms = 6;
       PRICING.video.singlePriceCents = 1250;
       PRICING.catalogue.singleVideoText = 'One video for {price}.';
 
-      const catalogue = build().catalogue('FREE');
+      const catalogue = build().catalogue('PLAN_0');
 
-      const two = catalogue.editPlans.find((p) => p.key === 'EDIT_2W')!;
+      const two = catalogue.editPlans.find((p) => p.key === 'PLAN_5')!;
       expect([two.priceText, two.perVideoText]).toEqual(['$70 a month', '$8.75 a video']);
       expect(catalogue.postPlans[0].big).toBe('6');
       expect(catalogue.singleVideoText).toBe('One video for $12.50.');
@@ -291,9 +291,9 @@ describe('api.entitlements: pricing features', () => {
   });
 
   describe('effectivePlan (R16, R17)', () => {
-    const edit = () => FILE.plans.find((plan) => plan.key === 'EDIT_2W')!;
+    const edit = () => FILE.plans.find((plan) => plan.key === 'PLAN_5')!;
     const locked = (priceCents: number, videos: number) => ({
-      planKey: 'EDIT_2W',
+      planKey: 'PLAN_5',
       lockedPriceCents: priceCents,
       lockedVideos: videos,
     });
@@ -306,7 +306,7 @@ describe('api.entitlements: pricing features', () => {
     });
 
     it('takes the lower price: a lower price reaches the subscriber, a higher one does not', () => {
-      const lowered = PRICING.plans.find((plan) => plan.key === 'EDIT_2W')!;
+      const lowered = PRICING.plans.find((plan) => plan.key === 'PLAN_5')!;
       lowered.priceCents = edit().priceCents - 500;
       expect(build().effectivePlan(locked(edit().priceCents, edit().videos)).priceCents).toBe(
         edit().priceCents - 500
@@ -319,7 +319,7 @@ describe('api.entitlements: pricing features', () => {
     });
 
     it('takes the higher video count: more videos reach the subscriber, fewer do not', () => {
-      const changed = PRICING.plans.find((plan) => plan.key === 'EDIT_2W')!;
+      const changed = PRICING.plans.find((plan) => plan.key === 'PLAN_5')!;
       changed.videos = edit().videos + 2;
       expect(build().effectivePlan(locked(edit().priceCents, edit().videos)).videos).toBe(
         edit().videos + 2
@@ -332,7 +332,7 @@ describe('api.entitlements: pricing features', () => {
     });
 
     it('keeps what was locked for a plan that left the file', () => {
-      PRICING.plans.splice(PRICING.plans.findIndex((plan) => plan.key === 'EDIT_2W'), 1);
+      PRICING.plans.splice(PRICING.plans.findIndex((plan) => plan.key === 'PLAN_5'), 1);
 
       expect(build().effectivePlan(locked(5000, 6))).toEqual({ priceCents: 5000, videos: 6 });
     });
@@ -340,7 +340,7 @@ describe('api.entitlements: pricing features', () => {
 
   describe('extra video rate (R7, R8)', () => {
     const live = (over: Record<string, unknown> = {}) => ({
-      planKey: 'EDIT_2W',
+      planKey: 'PLAN_5',
       status: 'ACTIVE',
       currentPeriodEnd: new Date(Date.now() + 20 * 86_400_000),
       lockedPriceCents: 6900,
@@ -362,13 +362,13 @@ describe('api.entitlements: pricing features', () => {
     });
 
     it('never costs more than the plan\'s price now: a lower price the same month lowers the rate', () => {
-      PRICING.plans.find((plan) => plan.key === 'EDIT_2W')!.priceCents = 4000;
+      PRICING.plans.find((plan) => plan.key === 'PLAN_5')!.priceCents = 4000;
 
       expect(build().videoRate(live()).unitPriceCents).toBe(500);
     });
 
     it('divides by the videos the subscriber gets (the higher count), so more videos lower the rate', () => {
-      PRICING.plans.find((plan) => plan.key === 'EDIT_2W')!.videos = 10;
+      PRICING.plans.find((plan) => plan.key === 'PLAN_5')!.videos = 10;
 
       expect(build().videoRate(live()).unitPriceCents).toBe(690);
     });
@@ -377,7 +377,7 @@ describe('api.entitlements: pricing features', () => {
       const single = { kind: 'single', unitPriceCents: FILE.video.singlePriceCents };
 
       expect(build().videoRate(null)).toEqual(single);
-      expect(build().videoRate(live({ planKey: 'POST_2', lockedVideos: 0 }))).toEqual(single);
+      expect(build().videoRate(live({ planKey: 'PLAN_2', lockedVideos: 0 }))).toEqual(single);
       expect(
         build().videoRate(live({ status: 'CANCELLED', currentPeriodEnd: new Date(Date.now() - 1000) }))
       ).toEqual(single);
@@ -487,7 +487,7 @@ describe('api.entitlements: pricing features', () => {
       ['an unknown feature', (c) => ((c.features as any).teleport = 0)],
       ['a missing feature', (c) => delete (c.features as any).plugs],
       ['a tier of 4', (c) => (c.features.api = 4 as any)],
-      ['a tier as text', (c) => (c.features.api = 'FREE' as any)],
+      ['a tier as text', (c) => (c.features.api = 'PLAN_0' as any)],
     ];
 
     it('is accepted when it is the checked-in one', () => {
@@ -527,38 +527,38 @@ describe('api.entitlements: pricing features', () => {
     it('follows the file: a changed free allowance changes Free\'s limit', () => {
       PRICING.posting.freePaidEditPlatforms = 2;
 
-      expect(build().platformLimit('FREE')).toBe(2);
+      expect(build().platformLimit('PLAN_0')).toBe(2);
     });
 
     it('names the next plan that connects more, from the file', () => {
       const service = build();
 
-      expect(service.platformRefusal('POST_1')).toBe(
+      expect(service.platformRefusal('PLAN_1')).toBe(
         'Your plan connects up to 5 accounts. Twice a day connects 10.'
       );
-      expect(service.platformRefusal('POST_2')).toBe(
+      expect(service.platformRefusal('PLAN_2')).toBe(
         'Your plan connects up to 10 accounts. 5 times a day connects as many as you like.'
       );
-      expect(service.platformRefusal('FREE')).toBe(
+      expect(service.platformRefusal('PLAN_0')).toBe(
         'Your plan connects up to 5 accounts. Twice a day connects 10.'
       );
     });
 
     it('moves the next plan with the file', () => {
-      PRICING.plans.find((plan) => plan.key === 'POST_2')!.platforms = 20;
+      PRICING.plans.find((plan) => plan.key === 'PLAN_2')!.platforms = 20;
 
-      expect(build().platformRefusal('POST_1')).toBe(
+      expect(build().platformRefusal('PLAN_1')).toBe(
         'Your plan connects up to 5 accounts. Twice a day connects 20.'
       );
     });
 
     it('says only the limit when no plan connects more', () => {
-      PRICING.plans.find((plan) => plan.key === 'POST_5')!.platforms = 10;
+      PRICING.plans.find((plan) => plan.key === 'PLAN_3')!.platforms = 10;
       for (const plan of PRICING.plans.filter((p) => p.kind === 'edit')) {
         plan.platforms = 10;
       }
 
-      expect(build().platformRefusal('POST_2')).toBe(
+      expect(build().platformRefusal('PLAN_2')).toBe(
         'Your plan connects up to 10 accounts.'
       );
     });
@@ -567,7 +567,7 @@ describe('api.entitlements: pricing features', () => {
       PRICING.platformLimit.text = 'Up to {limit} accounts here.';
       PRICING.platformLimit.nextText = '{plan}: {count}.';
 
-      expect(build().platformRefusal('POST_1')).toBe(
+      expect(build().platformRefusal('PLAN_1')).toBe(
         'Up to 5 accounts here. Twice a day: 10.'
       );
     });
@@ -606,7 +606,7 @@ describe('api.entitlements: pricing features', () => {
       expect(service.noPostingText()).toBe(
         'Posting starts with the $5 plan. An AI-edited video you have can always be posted.'
       );
-      PRICING.plans.find((plan) => plan.key === 'POST_1')!.priceCents = 700;
+      PRICING.plans.find((plan) => plan.key === 'PLAN_1')!.priceCents = 700;
 
       expect(build().noPostingText()).toBe(
         'Posting starts with the $7 plan. An AI-edited video you have can always be posted.'

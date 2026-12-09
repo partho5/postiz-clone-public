@@ -7,7 +7,7 @@ import {
   PrismaRepository,
   PrismaService,
 } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
-import { FEATURE_KEYS } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
+import { DEFAULT_PLAN_KEY, FEATURE_KEYS } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { EntitlementsRepository } from '@gitroom/nestjs-libraries/database/prisma/entitlements/entitlements.repository';
 import { EntitlementsService } from '@gitroom/nestjs-libraries/database/prisma/entitlements/entitlements.service';
@@ -38,84 +38,92 @@ describe('api.entitlements: EntitlementsService', () => {
 
   describe('planFor', () => {
     it('takes the own plan when it is richer than the workspace one', async () => {
-      plans('POST_2', 'FREE');
+      plans('PLAN_2', 'PLAN_0');
 
-      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('POST_2');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_2');
       expect(repo.ownPlan).toHaveBeenCalledWith('user-1');
       expect(repo.workspacePlan).toHaveBeenCalledWith('org-1');
     });
 
     it('takes the workspace plan when it is richer than the own one', async () => {
-      plans('FREE', 'POST_5');
+      plans('PLAN_0', 'PLAN_3');
 
-      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('POST_5');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_3');
     });
 
     it('takes the workspace plan when the user has no account of their own', async () => {
-      plans(null, 'POST_1');
+      plans(null, 'PLAN_1');
 
-      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('POST_1');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_1');
     });
 
     it('takes the own plan when the workspace has no account yet', async () => {
-      plans('POST_2', null);
+      plans('PLAN_2', null);
 
-      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('POST_2');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_2');
     });
 
-    it('answers the shared plan when both are the same, and FREE when neither account exists', async () => {
-      plans('POST_1', 'POST_1');
-      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('POST_1');
+    it('answers the shared plan when both are the same, and PLAN_0 when neither account exists', async () => {
+      plans('PLAN_1', 'PLAN_1');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_1');
 
       plans(null, null);
-      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('FREE');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_0');
+    });
+
+    it('treats a stored plan that is no plan as the default plan, never an error', async () => {
+      plans('AGENCY', null);
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe(DEFAULT_PLAN_KEY);
+
+      plans('AGENCY', 'PLAN_2');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_2');
     });
 
     it('ranks the plans by the order of the pricing file, not by name', async () => {
-      plans('POST_1', 'POST_2');
-      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('POST_2');
+      plans('PLAN_1', 'PLAN_2');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_2');
 
-      plans('POST_5', 'POST_2');
-      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('POST_5');
+      plans('PLAN_3', 'PLAN_2');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_3');
     });
 
     it('uses only the workspace plan for an API key (no user)', async () => {
-      plans('POST_5', 'POST_2');
+      plans('PLAN_3', 'PLAN_2');
 
-      await expect(service.planFor(null, 'org-1')).resolves.toBe('POST_2');
+      await expect(service.planFor(null, 'org-1')).resolves.toBe('PLAN_2');
       expect(repo.ownPlan).not.toHaveBeenCalled();
     });
 
     it('uses only the own plan when there is no workspace', async () => {
-      plans('POST_2', 'POST_5');
+      plans('PLAN_2', 'PLAN_3');
 
-      await expect(service.planFor('user-1', null)).resolves.toBe('POST_2');
+      await expect(service.planFor('user-1', null)).resolves.toBe('PLAN_2');
       expect(repo.workspacePlan).not.toHaveBeenCalled();
     });
 
-    it('is FREE for an anonymous call and reads nothing', async () => {
-      plans('POST_5', 'POST_5');
+    it('is PLAN_0 for an anonymous call and reads nothing', async () => {
+      plans('PLAN_3', 'PLAN_3');
 
-      await expect(service.planFor(null, null)).resolves.toBe('FREE');
+      await expect(service.planFor(null, null)).resolves.toBe('PLAN_0');
       expect(repo.ownPlan).not.toHaveBeenCalled();
       expect(repo.workspacePlan).not.toHaveBeenCalled();
     });
 
     it('reads the plans again on every call, so a plan just confirmed shows at once', async () => {
-      plans('FREE', 'FREE');
-      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('FREE');
+      plans('PLAN_0', 'PLAN_0');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_0');
 
-      plans('POST_2', 'FREE');
-      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('POST_2');
+      plans('PLAN_2', 'PLAN_0');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_2');
 
-      plans('FREE', 'FREE');
-      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('FREE');
+      plans('PLAN_0', 'PLAN_0');
+      await expect(service.planFor('user-1', 'org-1')).resolves.toBe('PLAN_0');
       expect(repo.ownPlan).toHaveBeenCalledTimes(3);
       expect(repo.workspacePlan).toHaveBeenCalledTimes(3);
     });
 
     it('fails on a stored plan the pricing file does not know, rather than guess', async () => {
-      plans('ENTERPRISE', 'FREE');
+      plans('ENTERPRISE', 'PLAN_0');
 
       await expect(service.planFor('user-1', 'org-1')).rejects.toMatchObject({ status: 500 });
     });
@@ -124,47 +132,47 @@ describe('api.entitlements: EntitlementsService', () => {
   describe('featuresFor', () => {
     const TOOLS = ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace', 'bg_custom'];
 
-    it('lists no feature on FREE, tiers 1 and 2 on POST_2 and every feature on an edit plan', async () => {
+    it('lists no feature on PLAN_0, tiers 1 and 2 on PLAN_2 and every feature on an edit plan', async () => {
       const own = (plan: any) => service.featuresFor('user-1', 'org-1', plan);
 
-      const post2 = await own('POST_2');
+      const post2 = await own('PLAN_2');
 
-      await expect(own('FREE')).resolves.toEqual([]);
-      expect(post2).toEqual(pricing().featuresFor('POST_2'));
+      await expect(own('PLAN_0')).resolves.toEqual([]);
+      expect(post2).toEqual(pricing().featuresFor('PLAN_2'));
       expect(post2).toContain('ai_agent');
       expect(post2).not.toContain('team_members');
-      await expect(own('EDIT_1W')).resolves.toEqual([...FEATURE_KEYS]);
+      await expect(own('PLAN_4')).resolves.toEqual([...FEATURE_KEYS]);
     });
 
-    it('adds the six tool keys to FREE while a single video is valid, once each', async () => {
+    it('adds the six tool keys to PLAN_0 while a single video is valid, once each', async () => {
       repo.hasValidSingle.mockResolvedValue(true);
 
-      await expect(service.featuresFor('user-1', 'org-1', 'FREE')).resolves.toEqual(TOOLS);
+      await expect(service.featuresFor('user-1', 'org-1', 'PLAN_0')).resolves.toEqual(TOOLS);
       expect(repo.hasValidSingle).toHaveBeenCalledWith('user-1', 'org-1');
     });
 
     it('adds the tools to a post plan without repeating the ones it has, in the order of the file', async () => {
       repo.hasValidSingle.mockResolvedValue(true);
 
-      const features = await service.featuresFor('user-1', 'org-1', 'POST_1');
+      const features = await service.featuresFor('user-1', 'org-1', 'PLAN_1');
 
-      expect(features).toEqual(pricing().featuresFor('POST_1'));
+      expect(features).toEqual(pricing().featuresFor('PLAN_1'));
       expect(new Set(features).size).toBe(features.length);
     });
 
     it('adds nothing when no single video is valid', async () => {
-      await expect(service.featuresFor('user-1', 'org-1', 'FREE')).resolves.toEqual([]);
+      await expect(service.featuresFor('user-1', 'org-1', 'PLAN_0')).resolves.toEqual([]);
     });
 
     it('reads no account for an anonymous call', async () => {
       repo.hasValidSingle.mockResolvedValue(true);
 
-      await expect(service.featuresFor(null, null, 'FREE')).resolves.toEqual([]);
+      await expect(service.featuresFor(null, null, 'PLAN_0')).resolves.toEqual([]);
       expect(repo.hasValidSingle).not.toHaveBeenCalled();
     });
 
     it('lets has() use a tool while a single video is valid, and not otherwise', async () => {
-      plans('FREE', 'FREE');
+      plans('PLAN_0', 'PLAN_0');
       await expect(service.has('user-1', 'org-1', 'pen')).resolves.toBe(false);
 
       repo.hasValidSingle.mockResolvedValue(true);
@@ -174,8 +182,8 @@ describe('api.entitlements: EntitlementsService', () => {
   });
 
   describe('has', () => {
-    it('is false for every paid feature on FREE', async () => {
-      plans('FREE', 'FREE');
+    it('is false for every paid feature on PLAN_0', async () => {
+      plans('PLAN_0', 'PLAN_0');
 
       await expect(service.has('user-1', 'org-1', 'auto_publish')).resolves.toBe(false);
       await expect(service.has('user-1', 'org-1', 'calendar')).resolves.toBe(false);
@@ -183,34 +191,34 @@ describe('api.entitlements: EntitlementsService', () => {
     });
 
     it('grants a feature from its post tier up', async () => {
-      plans('POST_1', 'FREE');
+      plans('PLAN_1', 'PLAN_0');
       await expect(service.has('user-1', 'org-1', 'calendar')).resolves.toBe(true);
       await expect(service.has('user-1', 'org-1', 'ai_agent')).resolves.toBe(false);
 
-      plans('POST_2', 'FREE');
+      plans('PLAN_2', 'PLAN_0');
       await expect(service.has('user-1', 'org-1', 'ai_agent')).resolves.toBe(true);
       await expect(service.has('user-1', 'org-1', 'team_members')).resolves.toBe(false);
 
-      plans('EDIT_1W', 'FREE');
+      plans('PLAN_4', 'PLAN_0');
       await expect(service.has('user-1', 'org-1', 'team_members')).resolves.toBe(true);
     });
 
     it('counts the workspace plan, and the own plan in another workspace', async () => {
-      plans('FREE', 'POST_5');
+      plans('PLAN_0', 'PLAN_3');
       await expect(service.has('user-1', 'org-1', 'team_members')).resolves.toBe(true);
 
-      plans('POST_2', 'FREE');
+      plans('PLAN_2', 'PLAN_0');
       await expect(service.has('user-1', 'org-2', 'ai_agent')).resolves.toBe(true);
     });
 
     it('uses the workspace plan for an API key', async () => {
-      plans('POST_5', 'FREE');
+      plans('PLAN_3', 'PLAN_0');
 
       await expect(service.has(null, 'org-1', 'calendar')).resolves.toBe(false);
     });
 
     it('is false for a feature the pricing file does not have', async () => {
-      plans('POST_5', 'POST_5');
+      plans('PLAN_3', 'PLAN_3');
 
       await expect(service.has('user-1', 'org-1', 'teleport' as any)).resolves.toBe(false);
     });
@@ -269,48 +277,48 @@ describeDb('api.entitlements: EntitlementsRepository (Postgres)', () => {
     return org.id;
   };
 
-  it('gives a member with a POST_2 account of their own POST_2 in a FREE workspace', async () => {
-    const member = await user('POST_2');
-    const org = await workspace(await user(), 'FREE');
+  it('gives a member with a PLAN_2 account of their own PLAN_2 in a FREE workspace', async () => {
+    const member = await user('PLAN_2');
+    const org = await workspace(await user(), 'PLAN_0');
 
-    await expect(service.planFor(member, org)).resolves.toBe('POST_2');
+    await expect(service.planFor(member, org)).resolves.toBe('PLAN_2');
   });
 
-  it('gives a FREE member the plan of an POST_5 workspace', async () => {
-    const member = await user('FREE');
-    const org = await workspace(await user(), 'POST_5');
+  it('gives a free member the plan of an PLAN_3 workspace', async () => {
+    const member = await user('PLAN_0');
+    const org = await workspace(await user(), 'PLAN_3');
 
-    await expect(service.planFor(member, org)).resolves.toBe('POST_5');
+    await expect(service.planFor(member, org)).resolves.toBe('PLAN_3');
   });
 
   it('gives a user with no account the plan of the workspace, and an API key the same', async () => {
     const member = await user();
-    const org = await workspace(await user(), 'POST_1');
+    const org = await workspace(await user(), 'PLAN_1');
 
-    await expect(service.planFor(member, org)).resolves.toBe('POST_1');
-    await expect(service.planFor(null, org)).resolves.toBe('POST_1');
+    await expect(service.planFor(member, org)).resolves.toBe('PLAN_1');
+    await expect(service.planFor(null, org)).resolves.toBe('PLAN_1');
   });
 
-  it('is FREE for a user with no account in a workspace with none, and for an unknown workspace', async () => {
+  it('is PLAN_0 for a user with no account in a workspace with none, and for an unknown workspace', async () => {
     const member = await user();
     const org = await worker.organization.create({ data: { name: 'ws-' + randomUUID() } });
 
-    await expect(service.planFor(member, org.id)).resolves.toBe('FREE');
-    await expect(service.planFor(member, randomUUID())).resolves.toBe('FREE');
-    await expect(service.planFor(null, null)).resolves.toBe('FREE');
+    await expect(service.planFor(member, org.id)).resolves.toBe('PLAN_0');
+    await expect(service.planFor(member, randomUUID())).resolves.toBe('PLAN_0');
+    await expect(service.planFor(null, null)).resolves.toBe('PLAN_0');
   });
 
   it('reads Account.planKey fresh on every call', async () => {
     const owner = await user();
-    const org = await workspace(owner, 'FREE');
-    await expect(service.planFor(owner, org)).resolves.toBe('FREE');
+    const org = await workspace(owner, 'PLAN_0');
+    await expect(service.planFor(owner, org)).resolves.toBe('PLAN_0');
 
-    await worker.account.update({ where: { ownerId: owner }, data: { planKey: 'POST_2' } });
-    await expect(service.planFor(owner, org)).resolves.toBe('POST_2');
-    await expect(service.planFor(null, org)).resolves.toBe('POST_2');
+    await worker.account.update({ where: { ownerId: owner }, data: { planKey: 'PLAN_2' } });
+    await expect(service.planFor(owner, org)).resolves.toBe('PLAN_2');
+    await expect(service.planFor(null, org)).resolves.toBe('PLAN_2');
 
-    await worker.account.update({ where: { ownerId: owner }, data: { planKey: 'FREE' } });
-    await expect(service.planFor(owner, org)).resolves.toBe('FREE');
+    await worker.account.update({ where: { ownerId: owner }, data: { planKey: 'PLAN_0' } });
+    await expect(service.planFor(owner, org)).resolves.toBe('PLAN_0');
   });
 
   // A bucket of `type` on the account of `ownerId`
@@ -333,36 +341,36 @@ describeDb('api.entitlements: EntitlementsRepository (Postgres)', () => {
   const DAY = 24 * 60 * 60 * 1000;
 
   describe('a valid single video (R22)', () => {
-    it('adds the tools for a FREE user who has a SINGLE bucket with videos left and a future date', async () => {
-      const owner = await user('FREE');
+    it('adds the tools for a free user who has a SINGLE bucket with videos left and a future date', async () => {
+      const owner = await user('PLAN_0');
       await bucket(owner, 'SINGLE', 1000, new Date(Date.now() + DAY));
 
-      await expect(service.featuresFor(owner, null, 'FREE')).resolves.toContain('pen');
+      await expect(service.featuresFor(owner, null, 'PLAN_0')).resolves.toContain('pen');
     });
 
     it('adds nothing for an expired bucket, an empty one, another type or no bucket', async () => {
-      const expired = await user('FREE');
+      const expired = await user('PLAN_0');
       await bucket(expired, 'SINGLE', 1000, new Date(Date.now() - DAY));
-      const empty = await user('FREE');
+      const empty = await user('PLAN_0');
       await bucket(empty, 'SINGLE', 0, new Date(Date.now() + DAY));
-      const plan = await user('FREE');
+      const plan = await user('PLAN_0');
       await bucket(plan, 'PLAN', 1000, new Date(Date.now() + DAY));
-      const none = await user('FREE');
+      const none = await user('PLAN_0');
 
       for (const id of [expired, empty, plan, none]) {
-        await expect(service.featuresFor(id, null, 'FREE')).resolves.toEqual([]);
+        await expect(service.featuresFor(id, null, 'PLAN_0')).resolves.toEqual([]);
       }
     });
 
     it('counts the bucket of the workspace owner for a member, and for an API key', async () => {
-      const owner = await user('FREE');
+      const owner = await user('PLAN_0');
       await bucket(owner, 'SINGLE', 1000, new Date(Date.now() + DAY));
-      const org = await workspace(owner, 'FREE');
-      const member = await user('FREE');
+      const org = await workspace(owner, 'PLAN_0');
+      const member = await user('PLAN_0');
 
-      await expect(service.featuresFor(member, org, 'FREE')).resolves.toContain('board');
-      await expect(service.featuresFor(null, org, 'FREE')).resolves.toContain('board');
-      await expect(service.featuresFor(member, null, 'FREE')).resolves.toEqual([]);
+      await expect(service.featuresFor(member, org, 'PLAN_0')).resolves.toContain('board');
+      await expect(service.featuresFor(null, org, 'PLAN_0')).resolves.toContain('board');
+      await expect(service.featuresFor(member, null, 'PLAN_0')).resolves.toEqual([]);
     });
   });
 });

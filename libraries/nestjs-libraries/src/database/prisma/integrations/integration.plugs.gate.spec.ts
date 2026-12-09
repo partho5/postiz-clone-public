@@ -31,7 +31,7 @@ describe('plugs run only while the plan has plugs', () => {
   let service: IntegrationService;
 
   beforeEach(() => {
-    plan = 'POST_5';
+    plan = 'PLAN_3';
     globalPlug = jest.fn(async () => true);
     internalPlug = jest.fn(async () => true);
     const integration = { id: 'i1', organizationId: ORG, providerIdentifier: 'alpha' };
@@ -91,7 +91,7 @@ describe('plugs run only while the plan has plugs', () => {
     expect(globalPlug).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['FREE', 'POST_1', 'POST_2'])('skips a global plug on %s and ends its run without touching the plug', async (key) => {
+  it.each(['PLAN_0', 'PLAN_1', 'PLAN_2'])('skips a global plug on %s and ends its run without touching the plug', async (key) => {
     plan = key;
 
     const done = await service.processPlugs(run);
@@ -101,11 +101,11 @@ describe('plugs run only while the plan has plugs', () => {
   });
 
   it('runs the same plug again after an upgrade', async () => {
-    plan = 'POST_1';
+    plan = 'PLAN_1';
     await service.processPlugs(run);
     expect(globalPlug).not.toHaveBeenCalled();
 
-    plan = 'POST_5';
+    plan = 'PLAN_3';
     await service.processPlugs(run);
     expect(globalPlug).toHaveBeenCalledTimes(1);
   });
@@ -114,7 +114,7 @@ describe('plugs run only while the plan has plugs', () => {
     await service.processInternalPlug(internal);
     expect(internalPlug).toHaveBeenCalledTimes(1);
 
-    plan = 'POST_2';
+    plan = 'PLAN_2';
     await service.processInternalPlug(internal);
     expect(internalPlug).toHaveBeenCalledTimes(1);
   });

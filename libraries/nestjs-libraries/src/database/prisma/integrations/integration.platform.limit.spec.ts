@@ -147,8 +147,8 @@ const refusal = async (promise: Promise<unknown>) => {
 
 describe('platform limit', () => {
   describe('a new connect', () => {
-    it('is refused on POST_1 at the 6th account across two brands, with 402 PLATFORM_LIMIT', async () => {
-      const { connectMany, connect, live } = build('POST_1');
+    it('is refused on PLAN_1 at the 6th account across two brands, with 402 PLATFORM_LIMIT', async () => {
+      const { connectMany, connect, live } = build('PLAN_1');
       await connectMany(5);
 
       const { status, body } = await refusal(connect('brand-b', 'sixth'));
@@ -165,15 +165,15 @@ describe('platform limit', () => {
     });
 
     it('is allowed up to the limit', async () => {
-      const { connectMany, live } = build('POST_1');
+      const { connectMany, live } = build('PLAN_1');
 
       await connectMany(5);
 
       expect(live()).toHaveLength(5);
     });
 
-    it('is refused on POST_2 at the 11th, naming the plan with no limit', async () => {
-      const { connectMany, connect } = build('POST_2');
+    it('is refused on PLAN_2 at the 11th, naming the plan with no limit', async () => {
+      const { connectMany, connect } = build('PLAN_2');
       await connectMany(10);
 
       const { body } = await refusal(connect('brand-a', 'eleventh'));
@@ -185,7 +185,7 @@ describe('platform limit', () => {
     });
 
     it('is refused on Free at the 6th (the paid-edit allowance)', async () => {
-      const { connectMany, connect } = build('FREE');
+      const { connectMany, connect } = build('PLAN_0');
       await connectMany(5);
 
       const { body } = await refusal(connect('brand-a', 'sixth'));
@@ -194,7 +194,7 @@ describe('platform limit', () => {
       expect(body.limit).toBe(5);
     });
 
-    it.each(['POST_5', 'EDIT_1W', 'EDIT_2W', 'EDIT_4W', 'EDIT_DAILY', 'EDIT_TEAMS'])(
+    it.each(['PLAN_3', 'PLAN_4', 'PLAN_5', 'PLAN_6', 'PLAN_7', 'PLAN_8'])(
       '%s never refuses',
       async (planKey) => {
         const { connectMany, live } = build(planKey);
@@ -206,7 +206,7 @@ describe('platform limit', () => {
     );
 
     it('counts a channel disabled by a downgrade as off, so a freed place can be used', async () => {
-      const { connectMany, connect, channels, live } = build('POST_1');
+      const { connectMany, connect, channels, live } = build('PLAN_1');
       await connectMany(5);
       channels[0].disabled = true;
 
@@ -216,7 +216,7 @@ describe('platform limit', () => {
     });
 
     it('counts a reconnect of a deleted channel as new', async () => {
-      const { connectMany, connect, channels } = build('POST_1');
+      const { connectMany, connect, channels } = build('PLAN_1');
       await connectMany(5);
       channels[0].deleted = true;
       await connect('brand-a', 'other');
@@ -229,7 +229,7 @@ describe('platform limit', () => {
 
   describe('a refresh or reconnect of an existing channel', () => {
     it('is never refused at the limit', async () => {
-      const { connectMany, connect, live } = build('POST_1');
+      const { connectMany, connect, live } = build('PLAN_1');
       await connectMany(5);
 
       await expect(connect('brand-a', 'c0')).resolves.toBeDefined();
@@ -240,15 +240,15 @@ describe('platform limit', () => {
     });
 
     it('is never refused even when the account is over the limit', async () => {
-      const { connectMany, connect, account } = build('EDIT_1W');
+      const { connectMany, connect, account } = build('PLAN_4');
       await connectMany(8);
-      account.planKey = 'POST_1';
+      account.planKey = 'PLAN_1';
 
       await expect(connect('brand-a', 'c0')).resolves.toBeDefined();
     });
 
     it('is never refused when the reconnect carries a refresh id for an id the workspace has not stored yet', async () => {
-      const { connectMany, connect } = build('POST_1');
+      const { connectMany, connect } = build('PLAN_1');
       await connectMany(5);
 
       await expect(connect('brand-a', 'migrated', 'c0')).resolves.toBeDefined();
@@ -257,7 +257,7 @@ describe('platform limit', () => {
 
   describe('turning a disabled channel back on', () => {
     it('is refused at the limit and allowed once there is room', async () => {
-      const { connectMany, service, channels } = build('POST_1');
+      const { connectMany, service, channels } = build('PLAN_1');
       await connectMany(5);
       channels[0].disabled = true;
       await service.createOrUpdateIntegration(
@@ -274,7 +274,7 @@ describe('platform limit', () => {
     });
 
     it('does nothing for a channel that is already on', async () => {
-      const { connectMany, service, channels } = build('POST_1');
+      const { connectMany, service, channels } = build('PLAN_1');
       await connectMany(5);
 
       await expect(service.enableChannel('brand-a', channels[0].id)).resolves.not.toThrow();
@@ -283,9 +283,9 @@ describe('platform limit', () => {
 
   describe('when a plan lowers the limit', () => {
     it('disables the newest extra channels across both brands and deletes nothing', async () => {
-      const { connectMany, service, account, channels, live } = build('POST_2');
+      const { connectMany, service, account, channels, live } = build('PLAN_2');
       await connectMany(10);
-      account.planKey = 'POST_1';
+      account.planKey = 'PLAN_1';
 
       await service.lowerToPlatformLimit(ACCOUNT);
 
@@ -298,9 +298,9 @@ describe('platform limit', () => {
     });
 
     it('keeps the oldest when an edit plan drops to Free', async () => {
-      const { connectMany, service, account, live } = build('EDIT_DAILY');
+      const { connectMany, service, account, live } = build('PLAN_7');
       await connectMany(7);
-      account.planKey = 'FREE';
+      account.planKey = 'PLAN_0';
 
       await service.lowerToPlatformLimit(ACCOUNT);
 
@@ -308,18 +308,18 @@ describe('platform limit', () => {
     });
 
     it('does nothing when the account is within the limit or the plan has none; and runs twice with the same result', async () => {
-      const { connectMany, service, account, live } = build('POST_2');
+      const { connectMany, service, account, live } = build('PLAN_2');
       await connectMany(4);
-      account.planKey = 'POST_1';
+      account.planKey = 'PLAN_1';
       await service.lowerToPlatformLimit(ACCOUNT);
       expect(live()).toHaveLength(4);
 
-      account.planKey = 'EDIT_1W';
+      account.planKey = 'PLAN_4';
       await service.lowerToPlatformLimit(ACCOUNT);
       expect(live()).toHaveLength(4);
 
       await connectMany(1);
-      account.planKey = 'POST_1';
+      account.planKey = 'PLAN_1';
       await service.lowerToPlatformLimit(ACCOUNT);
       await service.lowerToPlatformLimit(ACCOUNT);
       expect(live()).toHaveLength(5);
@@ -328,20 +328,20 @@ describe('platform limit', () => {
 
   describe('platformUsage', () => {
     it('is the connected count with the plan limit, for the website', async () => {
-      const { connectMany, service } = build('POST_1');
+      const { connectMany, service } = build('PLAN_1');
       await connectMany(3);
 
       expect(await service.platformUsage('brand-a')).toEqual({
         used: 3,
         limit: 5,
-        planKey: 'POST_1',
+        planKey: 'PLAN_1',
       });
     });
   });
 
   describe('the connect screen', () => {
     it('states the count against the limit, with no sentence while there is room', async () => {
-      const { service, connectMany } = build('POST_1');
+      const { service, connectMany } = build('PLAN_1');
       await connectMany(3);
 
       const view = await service.platforms('brand-a', 'user-1');
@@ -350,7 +350,7 @@ describe('platform limit', () => {
     });
 
     it('carries the plan sentence at the limit', async () => {
-      const { service, connectMany } = build('POST_1');
+      const { service, connectMany } = build('PLAN_1');
       await connectMany(5);
 
       const view = await service.platforms('brand-a', 'user-1');
@@ -361,9 +361,9 @@ describe('platform limit', () => {
     });
 
     it('lists the channels of every brand, on or off, each with its workspace', async () => {
-      const { service, account, connectMany } = build('POST_2');
+      const { service, account, connectMany } = build('PLAN_2');
       await connectMany(7);
-      account.planKey = 'POST_1';
+      account.planKey = 'PLAN_1';
       await service.lowerToPlatformLimit(ACCOUNT);
 
       const view = await service.platforms('brand-a', 'user-1');
@@ -382,7 +382,7 @@ describe('platform limit', () => {
     });
 
     it('has no limit and no sentence on a plan that connects any number', async () => {
-      const { service, connectMany } = build('POST_5');
+      const { service, connectMany } = build('PLAN_3');
       await connectMany(12);
 
       const view = await service.platforms('brand-a', 'user-1');

@@ -2338,7 +2338,7 @@ model Account {
   id            String         @id @default(uuid())
   ownerId       String         @unique
   owner         User           @relation("accountOwner", fields: [ownerId], references: [id])
-  planKey       String         @default("FREE")
+  planKey       String         @default("PLAN_0")
   // Bumped at the start of every credit transaction. The UPDATE holds the
   // row lock until commit, so balance changes of one account never overlap.
   lockVersion   Int            @default(0)

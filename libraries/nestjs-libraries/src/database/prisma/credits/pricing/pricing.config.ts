@@ -2,18 +2,28 @@
 // Start-up syncs it into the database; nothing else is a source of these values.
 import { CreditUnit } from '@prisma/client';
 
+// A key is only an id: it says nothing about the plan, so a plan can change its name, price or features without
+// changing it. A new plan takes the next number; the order of plans comes from `postTier` and price.
 export const PLAN_KEYS = [
-  'FREE',
-  'POST_1',
-  'POST_2',
-  'POST_5',
-  'EDIT_1W',
-  'EDIT_2W',
-  'EDIT_4W',
-  'EDIT_DAILY',
-  'EDIT_TEAMS',
+  'PLAN_0',
+  'PLAN_1',
+  'PLAN_2',
+  'PLAN_3',
+  'PLAN_4',
+  'PLAN_5',
+  'PLAN_6',
+  'PLAN_7',
+  'PLAN_8',
 ] as const;
 export type PlanKey = (typeof PLAN_KEYS)[number];
+
+// The plan an account starts on, and the one a stored key that is no plan falls back to. Code never names a plan;
+// this is the one place that does. It must be one of the plans below (checked at start-up).
+export const DEFAULT_PLAN_KEY: PlanKey = 'PLAN_0';
+
+// Plan keys are stored on accounts, subscriptions and orders. Renaming one means adding `OLD: 'NEW'` here, so what is
+// stored keeps working. A stored key that is neither a plan nor listed here counts as FREE.
+export const RENAMED_PLAN_KEYS: Record<string, PlanKey> = {};
 
 // Every feature of the FaceCam app and the web a plan can unlock (api.entitlements). A new gateable feature is
 // a key here and a line in PRICING.features.
@@ -220,7 +230,7 @@ const postBenefits = (postsPerDay: number, tier: PostTier) => [
 ];
 
 const FREE_PLAN: Plan = {
-  key: 'FREE',
+  key: 'PLAN_0',
   name: 'Free',
   kind: 'free',
   priceCents: 0,
@@ -250,7 +260,7 @@ const postPlan = (
   benefits: postBenefits(postsPerDay, postTier),
 });
 
-const TOP_POST_PLAN = postPlan('POST_5', '5 times a day', 1500, null, 5, 3);
+const TOP_POST_PLAN = postPlan('PLAN_3', '5 times a day', 1500, null, 5, 3);
 
 const editPlan = (
   key: PlanKey,
@@ -293,14 +303,14 @@ export const PRICING: PricingConfig = {
   ],
   plans: [
     FREE_PLAN,
-    postPlan('POST_1', 'Once a day', 500, 5, 1, 1),
-    postPlan('POST_2', 'Twice a day', 1000, 10, 2, 2),
+    postPlan('PLAN_1', 'Once a day', 500, 5, 1, 1),
+    postPlan('PLAN_2', 'Twice a day', 1000, 10, 2, 2),
     TOP_POST_PLAN,
-    editPlan('EDIT_1W', 'Once a week', 3900, 4),
-    editPlan('EDIT_2W', 'Twice a week', 6900, 8),
-    editPlan('EDIT_4W', '3–4 times a week', 12000, 15, true),
-    editPlan('EDIT_DAILY', 'Every day', 21000, 30),
-    editPlan('EDIT_TEAMS', 'Teams', 50000, 100),
+    editPlan('PLAN_4', 'Once a week', 3900, 4),
+    editPlan('PLAN_5', 'Twice a week', 6900, 8),
+    editPlan('PLAN_6', '3–4 times a week', 12000, 15, true),
+    editPlan('PLAN_7', 'Every day', 21000, 30),
+    editPlan('PLAN_8', 'Teams', 50000, 100),
   ],
   levels: LEVELS,
   video: {
