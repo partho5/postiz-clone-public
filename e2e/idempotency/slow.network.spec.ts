@@ -134,7 +134,8 @@ test.describe('a retried mutation on Slow 3G with a dropped response', () => {
     const channel = await db.integration.findFirstOrThrow({
       where: { organizationId: owner.workspace.id },
     });
-    // A paid post plan, so the account may schedule a post at all (the free plan cannot)
+    // A paid post plan, so the account may schedule a post at all (the free plan cannot). It posts once a
+    // day and signUp already put a post on today, so this post goes on a later day that has none.
     await withWorkerDatabase((worker) =>
       worker.account.update({
         where: { id: accountId },
@@ -155,7 +156,7 @@ test.describe('a retried mutation on Slow 3G with a dropped response', () => {
       async ({ backend, workspaceId, integrationId, key, content }) => {
         const body = JSON.stringify({
           type: 'schedule',
-          date: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
+          date: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
           shortLink: false,
           tags: [],
           posts: [
