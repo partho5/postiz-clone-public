@@ -65,7 +65,7 @@ test('a new person schedules a first post within two minutes of signing in', asy
     // A paid post plan, so the account may schedule a post at all (the free plan cannot)
     await worker.account.update({
       where: { id: accountId! },
-      data: { planKey: 'POST_1' },
+      data: { planKey: 'PLAN_1' },
     });
     await page.reload();
     lap('channel');

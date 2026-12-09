@@ -139,7 +139,7 @@ test.describe('a retried mutation on Slow 3G with a dropped response', () => {
     await withWorkerDatabase((worker) =>
       worker.account.update({
         where: { id: accountId },
-        data: { planKey: 'POST_1' },
+        data: { planKey: 'PLAN_1' },
       })
     );
 
