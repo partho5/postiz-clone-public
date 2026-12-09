@@ -19,7 +19,7 @@ import { AuthService } from '@gitroom/backend/services/auth/auth.service';
 import { OtpRequestDto } from '@gitroom/nestjs-libraries/dtos/auth/otp.request.dto';
 import { ApiTags } from '@nestjs/swagger';
 import { getCookieUrlFromDomain } from '@gitroom/helpers/subdomain/subdomain.management';
-import { RealIP } from 'nestjs-real-ip';
+import { ClientIp } from '@gitroom/nestjs-libraries/user/client.ip';
 import { UserAgent } from '@gitroom/nestjs-libraries/user/user.agent';
 import { Provider } from '@prisma/client';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
@@ -66,7 +66,7 @@ export class AuthController {
   // Sends a one-time sign-in code to the address; answers 204 for every address.
   @Post('/otp/request')
   @HttpCode(204)
-  async requestOtp(@Body() body: OtpRequestDto, @RealIP() ip: string) {
+  async requestOtp(@Body() body: OtpRequestDto, @ClientIp() ip: string) {
     await this._emailOtpService.request(body.email, ip);
   }
 
@@ -162,7 +162,7 @@ export class AuthController {
     @Body('state') state: string,
     @Param('provider') provider: string,
     @Res({ passthrough: false }) response: Response,
-    @RealIP() ip: string,
+    @ClientIp() ip: string,
     @UserAgent() userAgent: string
   ) {
     // a cross-site form post can spoof any body field, a json body cannot

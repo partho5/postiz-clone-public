@@ -12,8 +12,8 @@ export interface ThirdPartyParams {
   title: string;
   description: string;
   position: 'media' | 'media-library' | 'webhook';
-  // Provider functions that call an AI provider on the platform's key; the generic route charges each call as
-  // one AI text request. Functions not listed here are free.
+  // Provider functions that call an AI text provider on the platform's key; the generic route lets only a plan
+  // with post text (`ai_post_text`) call them. Functions not listed here are open to every plan.
   aiFunctions?: string[];
   fields: {
     name: string;

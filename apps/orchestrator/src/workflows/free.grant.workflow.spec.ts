@@ -1,5 +1,5 @@
-// Free monthly grant (G-009): freeGrantWorkflow grants every eligible account its month's free
-// credits at start, then waits 24 hours before it runs again.
+// Free monthly grant (G-009): the frozen freeGrantWorkflow still runs its daily activity; the free plan has no monthly
+// grant any more, so it grants nothing, then waits 24 hours before it runs again.
 //
 // Runs the built workflow (pnpm run build:orchestrator) on a real Temporal server with the
 // real FreeGrantActivity on a real Postgres (worker role). Run from the repo root:
@@ -8,21 +8,12 @@
 import {
   PrismaRepository,
   PrismaService,
-  PrismaTransaction,
   selectWorkerDatabase,
 } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
-import { MoneyScope } from '@gitroom/nestjs-libraries/database/prisma/credits/scope/money.scope';
-import { CreditsRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.repository';
-import { CreditsService } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
 import { AccountsRepository } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.repository';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
 import { PricingRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.repository';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
-import { PRICING } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
-import { CreditGrantsRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/grants/credit.grants.repository';
-import { CreditGrantsService } from '@gitroom/nestjs-libraries/database/prisma/credits/grants/credit.grants.service';
-import { FreeGrantRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/free-grant/free.grant.repository';
-import { FreeGrantService } from '@gitroom/nestjs-libraries/database/prisma/credits/free-grant/free.grant.service';
 // relative: the jest config maps no @gitroom/orchestrator alias
 import { FreeGrantActivity } from '../activities/free.grant.activity';
 import { Client, Connection } from '@temporalio/client';
@@ -59,7 +50,6 @@ describeRun('freeGrantWorkflow (Temporal + Postgres)', () => {
   const savedWorkerUrl = process.env.DATABASE_WORKER_URL;
 
   // The UTC month key the workflow grants for now.
-  const monthKey = () => new Date().toISOString().slice(0, 7);
 
   beforeAll(async () => {
     if (!existsSync(workflowsPath)) {
@@ -77,28 +67,13 @@ describeRun('freeGrantWorkflow (Temporal + Postgres)', () => {
     worker = new PrismaClient({ datasourceUrl: url });
     const repo = new PrismaRepository<any>(prisma);
     accounts = new AccountsService(new AccountsRepository(repo, repo, repo));
-    const moneyScope = new MoneyScope(new PrismaTransaction(prisma), accounts);
-    const creditsRepository = new CreditsRepository(moneyScope, repo, repo, repo);
-    const credits = new CreditsService(creditsRepository, accounts, moneyScope);
-    const pricing = new PricingService(
-      new PricingRepository(new PrismaTransaction(prisma), repo, repo),
-      credits,
-      accounts
-    );
+    const pricing = new PricingService(new PricingRepository(repo));
     await pricing.sync();
-    const freeGrant = new FreeGrantService(
-      new FreeGrantRepository(repo, repo),
-      new CreditGrantsService(
-        creditsRepository,
-        new CreditGrantsRepository(moneyScope)
-      ),
-      pricing
-    );
 
     connection = await Connection.connect({ address });
     client = new Client({ connection });
     nativeConnection = await NativeConnection.connect({ address });
-    const activity = new FreeGrantActivity(freeGrant);
+    const activity = new FreeGrantActivity();
     const created = await Worker.create({
       connection: nativeConnection,
       taskQueue,
@@ -124,7 +99,7 @@ describeRun('freeGrantWorkflow (Temporal + Postgres)', () => {
   });
 
   // A workspace on the given plan, with a channel when asked.
-  const workspace = async (planKey: 'FREE' | 'PRO', withChannel: boolean) => {
+  const workspace = async (planKey: 'FREE' | 'POST_2', withChannel: boolean) => {
     const org = await worker.organization.create({
       data: {
         name: 'ws-' + randomUUID(),
@@ -183,10 +158,10 @@ describeRun('freeGrantWorkflow (Temporal + Postgres)', () => {
       .map((d) => Number(d!.seconds || 0) * 1000 + Math.round((d!.nanos || 0) / 1e6));
   };
 
-  it('grants an eligible account the month at start, leaves the others alone, and waits 24 hours', async () => {
+  it('grants nobody anything, runs the activity once at start, and waits 24 hours', async () => {
     const eligible = await workspace('FREE', true);
     const signedUp = await workspace('FREE', false);
-    const paid = await workspace('PRO', true);
+    const paid = await workspace('POST_2', true);
 
     const workflowId = 'free-grant-' + randomUUID();
     const handle = await client.workflow.start('freeGrantWorkflow', {
@@ -194,49 +169,15 @@ describeRun('freeGrantWorkflow (Temporal + Postgres)', () => {
       workflowId,
     });
     try {
-      const granted = await eventually(
-        async () => (await bucketsOf(eligible)).length === 1
-      );
-      expect(granted).toBe(true);
-
-      const [bucket] = await bucketsOf(eligible);
-      expect(bucket.grantKey).toBe(`free:${eligible}:${monthKey()}`);
-      expect(bucket.type).toBe('PROMO');
-      expect(bucket.initial).toBe(PRICING.free.monthlyGrant);
-      expect(await bucketsOf(signedUp)).toEqual([]);
-      expect(await bucketsOf(paid)).toEqual([]);
-
       // the run is over and the workflow sleeps until the next day
       expect(await eventually(async () => (await timers(workflowId)).length > 0)).toBe(true);
       expect(await timers(workflowId)).toEqual([24 * 60 * 60 * 1000]);
       expect((await handle.describe()).status.name).toBe('RUNNING');
+      expect(await bucketsOf(eligible)).toEqual([]);
+      expect(await bucketsOf(signedUp)).toEqual([]);
+      expect(await bucketsOf(paid)).toEqual([]);
     } finally {
       await handle.terminate('test over').catch(() => undefined);
-    }
-  });
-
-  it('a second workflow in the same month changes nothing', async () => {
-    const eligible = await workspace('FREE', true);
-    const first = await client.workflow.start('freeGrantWorkflow', {
-      taskQueue,
-      workflowId: 'free-grant-' + randomUUID(),
-    });
-    try {
-      expect(await eventually(async () => (await bucketsOf(eligible)).length === 1)).toBe(true);
-      const second = await client.workflow.start('freeGrantWorkflow', {
-        taskQueue,
-        workflowId: 'free-grant-' + randomUUID(),
-      });
-      try {
-        expect(
-          await eventually(async () => (await timers(second.workflowId)).length > 0)
-        ).toBe(true);
-        expect(await bucketsOf(eligible)).toHaveLength(1);
-      } finally {
-        await second.terminate('test over').catch(() => undefined);
-      }
-    } finally {
-      await first.terminate('test over').catch(() => undefined);
     }
   });
 });

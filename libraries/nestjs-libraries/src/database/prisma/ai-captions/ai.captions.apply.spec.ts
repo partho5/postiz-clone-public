@@ -29,8 +29,8 @@ jest.mock(
   () => ({ CreditsService: class {} })
 );
 jest.mock(
-  '@gitroom/nestjs-libraries/database/prisma/credits/publish/publish.charging.service',
-  () => ({ PublishChargingService: class {} })
+  '@gitroom/nestjs-libraries/database/prisma/posts/post.limit.service',
+  () => ({ PostLimitService: class {} })
 );
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service',
@@ -108,9 +108,6 @@ const build = (stored: any = readyCaption()) => {
   };
   const service = new AiCaptionsService(
     repo as any,
-    {} as any,
-    {} as any,
-    {} as any,
     { getIntegrationsList: async () => INTEGRATIONS } as any,
     { getSocialIntegration: (identifier: string) => PROVIDERS[identifier] } as any,
     {} as any,

@@ -54,8 +54,6 @@ const caption = (over: Record<string, unknown> = {}) => ({
   segments: [{ start: 0, end: 1, text: 'hello there' }],
   language: 'en',
   audioSeconds: 84,
-  creditState: 'COMMITTED',
-  textCreditState: 'COMMITTED',
   deletedAt: null,
   createdAt: at(130),
   updatedAt: at(140),

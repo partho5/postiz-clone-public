@@ -2,7 +2,10 @@
 // under the workspace's own `upload` bucket (`upload_audio` for a caption audio, ai.video-captions). Runs on
 // hand-made requests, so it needs no Redis or database.
 import { ThrottlerGuard } from '@nestjs/throttler';
-import { ThrottlerBehindProxyGuard } from '@gitroom/nestjs-libraries/throttler/throttler.provider';
+import {
+  ThrottlerBehindProxyGuard,
+  ThrottlerRealIpGuard,
+} from '@gitroom/nestjs-libraries/throttler/throttler.provider';
 
 describe('ThrottlerBehindProxyGuard: upload bucket', () => {
   const guard = Object.create(ThrottlerBehindProxyGuard.prototype) as any;
@@ -164,5 +167,56 @@ describe('ThrottlerBehindProxyGuard: content plan bucket', () => {
       'org-1_content_plan'
     );
     await expect(keyOf('GET', '/content-plan')).resolves.toBe('org-1_other');
+  });
+});
+
+// Limits per caller address: the address is read from the right of `X-Forwarded-For`, past our own proxies, so
+// what a caller writes into the header never gives them a new bucket.
+describe('rate limits keyed by the caller address', () => {
+  const byAddress = Object.create(ThrottlerRealIpGuard.prototype) as any;
+  const global = Object.create(ThrottlerBehindProxyGuard.prototype) as any;
+
+  // A request as the backend gets it: the forwarded chain, and the socket of the container's nginx.
+  const requestOf = (forwarded?: string, ip = '127.0.0.1') => ({
+    method: 'POST',
+    url: '/public/posts/p-1/comments',
+    headers: forwarded === undefined ? {} : { 'x-forwarded-for': forwarded },
+    ip,
+  });
+
+  // The keys both guards give a request without a workspace.
+  const keysOf = async (forwarded?: string, ip?: string) => [
+    await byAddress.getTracker(requestOf(forwarded, ip)),
+    await global.getTracker(requestOf(forwarded, ip)),
+  ];
+
+  it('keys by the address our proxy appended, not by what the caller wrote before it', async () => {
+    for (const forged of ['198.51.100.1', '198.51.100.2', 'not-an-address', '10.0.0.5']) {
+      await expect(keysOf(`${forged}, 203.0.113.7, 172.18.0.2`)).resolves.toEqual([
+        '203.0.113.7',
+        'ip_203.0.113.7',
+      ]);
+    }
+  });
+
+  it('gives two callers behind the same proxies two buckets', async () => {
+    await expect(keysOf('203.0.113.7, 172.18.0.2')).resolves.toEqual(['203.0.113.7', 'ip_203.0.113.7']);
+    await expect(keysOf('203.0.113.8, 172.18.0.2')).resolves.toEqual(['203.0.113.8', 'ip_203.0.113.8']);
+  });
+
+  it('skips a Cloudflare hop in front of our proxies', async () => {
+    await expect(keysOf('203.0.113.7, 104.16.0.1, 172.18.0.2')).resolves.toEqual([
+      '203.0.113.7',
+      'ip_203.0.113.7',
+    ]);
+  });
+
+  it('keeps callers on a private network apart (local runs and tests)', async () => {
+    await expect(keysOf('10.1.2.3, 127.0.0.1')).resolves.toEqual(['10.1.2.3', 'ip_10.1.2.3']);
+    await expect(keysOf('10.4.5.6')).resolves.toEqual(['10.4.5.6', 'ip_10.4.5.6']);
+  });
+
+  it('falls back to the socket address without the header', async () => {
+    await expect(keysOf(undefined, '203.0.113.9')).resolves.toEqual(['203.0.113.9', 'ip_203.0.113.9']);
   });
 });

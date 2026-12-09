@@ -36,10 +36,6 @@ jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service',
   () => ({ AiChargingService: class {} })
 );
-jest.mock(
-  '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.service',
-  () => ({ AiCaptionsService: class {} })
-);
 // the trace service is a stub; its pure settings readers are the real ones (TSD-01: the create row carries them)
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.repository',
@@ -110,6 +106,17 @@ class FakeRepository {
         e.level === level
     ) || null;
 
+  // every job of a recording at a level, the set-aside ones included, newest first
+  editsOfRecording = async (organizationId: string, sessionId: string, level: string) =>
+    this.edits
+      .filter(
+        (e) =>
+          e.organizationId === organizationId &&
+          e.level === level &&
+          (e.sessionId === sessionId || e.sessionId.startsWith(`${sessionId}:`))
+      )
+      .reverse();
+
   createEdit = async (data: any) => {
     if (
       this.edits.some(
@@ -137,6 +144,7 @@ class FakeRepository {
       language: null,
       deletedAt: null,
       userId: null,
+      creditKey: null,
       createdAt: new Date('2026-11-17T10:00:00Z'),
       updatedAt: new Date(),
       ...data,
@@ -207,6 +215,10 @@ const build = (
   const charging = {
     reserve: jest.fn().mockResolvedValue({ id: 'ledger-1' }),
     finish: jest.fn().mockResolvedValue(undefined),
+    // the keys of the charges that are committed (a finished edit): a re-run of the level is free (R15)
+    committed: new Set<string>(),
+    isCommitted: jest.fn(async (_org: string, key: string) => charging.committed.has(key)),
+    editQuote: jest.fn(async (_org: string, seconds: number) => ({ seconds, blocks: editBlocks(seconds) })),
     estimate: jest.fn(
       async (_org: string, request: { editLevel: string; quantity: number }) => ({
         amount: editBlocks(request.quantity) * PRICE[request.editLevel],
@@ -253,8 +265,6 @@ const build = (
     iconscout as any,
     { pickEditIcons: jest.fn().mockResolvedValue(null), isConfigured: jest.fn().mockReturnValue(true) } as any
   );
-  // The caption service: only the hand-over of a reused caption's credits is asked of it
-  const captions = { includeInEdit: jest.fn().mockResolvedValue(undefined) };
   const start = jest.fn().mockResolvedValue({});
   const trace = options.trace ?? { record: jest.fn().mockResolvedValue(undefined) };
   const temporal = { client: { getRawClient: () => ({ workflow: { start } }) } };
@@ -267,13 +277,11 @@ const build = (
     editLlm as any,
     brands as any,
     assets as any,
-    captions as any,
     trace as any
   );
   return {
     trace,
     service,
-    captions,
     repo,
     charging,
     transcription,
@@ -350,11 +358,11 @@ describe('ai.video-editing: AiVideoEditsService', () => {
 
   describe('create', () => {
     it('holds the credits once for the started 3-minute blocks of the audio and starts the workflow', async () => {
-      const h = build({ seconds: 200 });
+      const h = build({ seconds: 250 });
 
       const created = await create(h);
 
-      // 200 s is two started blocks of Basic
+      // 250 s is two started blocks of Basic (the silent tolerance covers the first 27 s of the second)
       expect(created).toEqual({ id: 'edit-1', status: 'PENDING', cost: 2 });
       expect(h.charging.reserve).toHaveBeenCalledTimes(1);
       expect(h.charging.reserve).toHaveBeenCalledWith(
@@ -363,8 +371,9 @@ describe('ai.video-editing: AiVideoEditsService', () => {
           userId: USER,
           kind: 'edit',
           editLevel: 'basic',
-          quantity: 200,
+          quantity: 250,
           idempotencyKey: 'ai:edit:edit-1',
+          metadata: { route: 'ai-edits', editId: 'edit-1' },
         })
       );
       expect(h.transcription.audioSeconds).toHaveBeenCalledWith(AUDIO_KEY);
@@ -384,7 +393,7 @@ describe('ai.video-editing: AiVideoEditsService', () => {
         level: 'basic',
         audioUploadId: AUDIO,
         proxyUploadIds: [],
-        sourceSeconds: 200,
+        sourceSeconds: 250,
         cost: 2,
       });
     });
@@ -395,7 +404,7 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       await create(v2, { request: { ...REQUEST, flow: 'v2', switches: { pictures: false } } });
 
       const [name, options] = v2.start.mock.calls[0];
-      expect(name).toBe('aiVideoEditWorkflowV200');
+      expect(name).toBe('aiVideoEditWorkflowV201');
       expect(options).toMatchObject({
         workflowId: 'ai_video_edit_edit-1',
         taskQueue: 'main',
@@ -415,7 +424,7 @@ describe('ai.video-editing: AiVideoEditsService', () => {
 
       expect(created).toEqual(expect.objectContaining({ id: 'edit-1', status: 'PENDING' }));
       expect(h.repo.edits[0]).toMatchObject({ level, proxyUploadIds: [] });
-      expect(h.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV200');
+      expect(h.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV201');
     });
 
     it('ignores the proxy pieces a flow v2 request names, even an unfinished one, and traces how many', async () => {
@@ -454,6 +463,46 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(h.charging.reserve).toHaveBeenCalledTimes(1);
       expect(h.start).toHaveBeenCalledTimes(1);
       expect(h.repo.edits).toHaveLength(1);
+    });
+
+    it('runs the same level of the recording again free when its first run was committed, and holds nothing (R15)', async () => {
+      const h = build({ seconds: 250 });
+      await create(h);
+      await runJob(h, 'edit-1');
+      expect(h.charging.finish).toHaveBeenCalledWith('ai:edit:edit-1', { ok: true }, ORG);
+      h.charging.committed.add('ai:edit:edit-1');
+      // the other flow's request takes the slot: the first job is set aside and the new one repeats it
+      await create(h, { request: { ...REQUEST, flow: 'v2' } });
+
+      expect(h.repo.edits[0].sessionId).toBe(`${SESSION}:flow-v1:edit-1`);
+      expect(h.repo.edits[1]).toMatchObject({ id: 'edit-2', cost: 0, creditKey: 'ai:edit:edit-1' });
+      expect(h.charging.reserve).toHaveBeenCalledTimes(1);
+
+      // the re-run ends without touching the committed charge, whichever way it ends
+      await h.service.failEdit('edit-2', 'x').catch(() => undefined);
+      expect(h.charging.finish).toHaveBeenCalledTimes(1);
+    });
+
+    it('charges another level of the recording even when the first level was committed (R15)', async () => {
+      const h = build();
+      await create(h);
+      h.charging.committed.add('ai:edit:edit-1');
+
+      expect(await create(h, { level: 'standard' })).toEqual({ id: 'edit-2', status: 'PENDING', cost: 2 });
+      expect(h.repo.edits[1].creditKey).toBeNull();
+      expect(h.charging.reserve).toHaveBeenCalledTimes(2);
+    });
+
+    it('charges a re-run again when the earlier run was given back', async () => {
+      const h = build();
+      await create(h);
+      h.charging.finish.mockClear();
+      await h.service.failEdit('edit-1', 'x');
+      expect(h.charging.finish).toHaveBeenCalledWith('ai:edit:edit-1', { ok: false }, ORG);
+
+      expect(await create(h)).toEqual({ id: 'edit-2', status: 'PENDING', cost: 1 });
+      expect(h.charging.reserve).toHaveBeenCalledTimes(2);
+      expect(h.repo.edits[1].creditKey).toBeNull();
     });
 
     it('makes a separate job for another level of the same recording', async () => {
@@ -654,7 +703,7 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(v2.status).toBe('PENDING');
       expect(h.repo.edits.map((e) => e.id)).toEqual([first.id, v2.id]);
       expect(h.repo.edits[0].sessionId).not.toBe(h.repo.edits[1].sessionId);
-      expect(h.start.mock.calls[h.start.mock.calls.length - 1][0]).toBe('aiVideoEditWorkflowV200');
+      expect(h.start.mock.calls[h.start.mock.calls.length - 1][0]).toBe('aiVideoEditWorkflowV201');
 
       // a repeat of the v2 request answers the v2 job
       const again = await create(h, { request: { ...REQUEST, flow: 'v2' } });
@@ -761,19 +810,10 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(h.repo.edits[0].words).toHaveLength(
         FIXTURE.words.filter((w) => w.type === 'word').length
       );
-      // the caption's held credits are handed to the edit, once the plan is made
-      expect(h.captions.includeInEdit).toHaveBeenCalledTimes(1);
-      expect(h.captions.includeInEdit).toHaveBeenCalledWith(ORG, CAPTION);
-    });
-
-    it('leaves the credits of a caption alone for an edit made from its own audio', async () => {
-      const h = build();
-      await create(h);
-
-      await runJob(h, 'edit-1');
-
-      expect(h.repo.edits[0].status).toBe('READY');
-      expect(h.captions.includeInEdit).not.toHaveBeenCalled();
+      // the transcript is part of the edit: the only charge is the edit's own
+      expect(h.charging.reserve).toHaveBeenCalledTimes(1);
+      expect(h.charging.finish).toHaveBeenCalledTimes(1);
+      expect(h.charging.finish).toHaveBeenCalledWith('ai:edit:edit-1', { ok: true }, ORG);
     });
 
     it('ends a recording without speech as NO_SPEECH and gives the credits back', async () => {
@@ -1380,11 +1420,13 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(h.charging.finish).toHaveBeenCalledWith('ai:edit:edit-1', { ok: false }, ORG);
     });
 
-    it('quotes every level for the length', async () => {
+    it('quotes the whole seconds of the length, one block for a length that is not a number (C2)', async () => {
       const h = build();
 
-      expect(await h.service.quote(ORG, 200)).toEqual({ basic: 2, standard: 4, heavy: 6 });
-      expect(await h.service.quote(ORG, Number.NaN)).toEqual({ basic: 1, standard: 2, heavy: 3 });
+      expect(await h.service.quote(ORG, 129.2)).toEqual({ seconds: 130, blocks: 1 });
+      expect(await h.service.quote(ORG, 388)).toEqual({ seconds: 388, blocks: 3 });
+      expect(await h.service.quote(ORG, Number.NaN)).toEqual({ seconds: 1, blocks: 1 });
+      expect(h.charging.editQuote).toHaveBeenCalledWith(ORG, 130);
     });
   });
 
@@ -1580,7 +1622,7 @@ describe('ai.video-editing: AiVideoEditsService', () => {
 
         expect(firstRow(h, 'edit-1').payload.trace).toEqual(settings);
         expect(firstRow(h, 'edit-2').payload).toMatchObject({ trace: settings, replacedEditId: 'edit-1' });
-        expect(h.start.mock.calls[h.start.mock.calls.length - 1][0]).toBe('aiVideoEditWorkflowV200');
+        expect(h.start.mock.calls[h.start.mock.calls.length - 1][0]).toBe('aiVideoEditWorkflowV201');
         expect(firstRow(h, 'edit-3').payload.trace).toEqual(settings);
         expect(firstRow(h, 'edit-3').kind).toBe('input');
       });

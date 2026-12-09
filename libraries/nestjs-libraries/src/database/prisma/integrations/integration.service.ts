@@ -4,6 +4,7 @@ import {
   HttpStatus,
   Inject,
   Injectable,
+  Logger,
 } from '@nestjs/common';
 import { IntegrationRepository } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
@@ -29,12 +30,16 @@ import { AutopostRepository } from '@gitroom/nestjs-libraries/database/prisma/au
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { TemporalService } from 'nestjs-temporal-core';
 import { AppCredentialsService } from '@gitroom/nestjs-libraries/database/prisma/app-credentials/app.credentials.service';
+import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
+import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
+import { EntitlementsService } from '@gitroom/nestjs-libraries/database/prisma/entitlements/entitlements.service';
 
 dayjs.extend(utc);
 
 @Injectable()
 export class IntegrationService {
   private storage = UploadFactory.createStorage();
+  private readonly _logger = new Logger(IntegrationService.name);
   constructor(
     private _integrationRepository: IntegrationRepository,
     private _autopostsRepository: AutopostRepository,
@@ -43,8 +48,80 @@ export class IntegrationService {
     @Inject(forwardRef(() => RefreshIntegrationService))
     private _refreshIntegrationService: RefreshIntegrationService,
     private _temporalService: TemporalService,
-    private _appCredentialsService: AppCredentialsService
+    private _appCredentialsService: AppCredentialsService,
+    private _accountsService: AccountsService,
+    private _pricingService: PricingService,
+    private _entitlementsService: EntitlementsService
   ) {}
+
+  // Connected accounts in total across the account's workspaces against what its plan connects (R25).
+  async platformUsage(org: string) {
+    const accountId = await this._accountsService.getAccountIdForOrganization(org);
+    const account = await this._accountsService.getAccountById(accountId);
+    return {
+      used: await this._integrationRepository.countEnabledForAccount(accountId),
+      limit: this._pricingService.platformLimit(account!.planKey),
+      planKey: account!.planKey,
+    };
+  }
+
+  // The connect screen (R25): accounts on against the plan's limit, the plan's sentence once the limit is
+  // reached, and the account's channels in the workspaces this person belongs to, to choose which stay on.
+  async platforms(org: string, userId: string) {
+    const accountId = await this._accountsService.getAccountIdForOrganization(org);
+    const { used, limit, planKey } = await this.platformUsage(org);
+    const channels = await this._integrationRepository.channelsOfAccount(accountId, userId);
+    return {
+      used,
+      limit,
+      message:
+        limit !== null && used >= limit
+          ? this._pricingService.platformRefusal(planKey)
+          : null,
+      channels: channels.map(({ organization, providerIdentifier, ...channel }) => ({
+        ...channel,
+        identifier: providerIdentifier,
+        workspaceId: organization.id,
+        workspaceName: organization.name,
+      })),
+    };
+  }
+
+  // Refuses with 402 PLATFORM_LIMIT when one more enabled channel would pass the plan's limit.
+  private async assertRoomForChannel(org: string) {
+    const { used, limit, planKey } = await this.platformUsage(org);
+    if (limit !== null && used >= limit) {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.PAYMENT_REQUIRED,
+          code: 'PLATFORM_LIMIT',
+          limit,
+          used,
+          message: this._pricingService.platformRefusal(planKey),
+        },
+        HttpStatus.PAYMENT_REQUIRED
+      );
+    }
+  }
+
+  // After a plan lowers the limit: disables the newest channels above it, across every workspace of the
+  // account, so the owner re-chooses which stay on. Nothing is deleted; runs again with no effect.
+  async lowerToPlatformLimit(accountId: string) {
+    const account = await this._accountsService.getAccountById(accountId);
+    const limit = this._pricingService.platformLimit(account!.planKey);
+    if (limit === null) {
+      return;
+    }
+    const used = await this._integrationRepository.countEnabledForAccount(accountId);
+    if (used > limit) {
+      await this._integrationRepository.disableNewestForAccount(accountId, used - limit);
+    }
+  }
+
+  // Whether the workspace already has this channel, deleted or not (a reconnect).
+  hasConnected(org: string, internalId: string) {
+    return this._integrationRepository.hasChannel(org, internalId);
+  }
 
   async changeActiveCron(orgId: string) {
     const data = await this._autopostsRepository.getAutoposts(orgId);
@@ -115,6 +192,14 @@ export class IntegrationService {
     timezone?: number,
     customInstanceDetails?: string
   ) {
+    // A refresh or reconnect of a channel the workspace has is never refused (R25)
+    if (
+      !refresh &&
+      (await this._integrationRepository.isNewChannel(org, internalId))
+    ) {
+      await this.assertRoomForChannel(org);
+    }
+
     const uploadedPicture = picture
       ? picture?.indexOf('imagedelivery.net') > -1
         ? picture
@@ -373,7 +458,12 @@ export class IntegrationService {
     return this._integrationRepository.disableChannel(org, id);
   }
 
-  async enableChannel(org: string, totalChannels: number, id: string) {
+  async enableChannel(org: string, id: string) {
+    // Turning a disabled channel back on counts again (R25)
+    const channel = await this._integrationRepository.getIntegrationById(org, id);
+    if (channel?.disabled) {
+      await this.assertRoomForChannel(org);
+    }
     return this._integrationRepository.enableChannel(org, id);
   }
 
@@ -558,6 +648,11 @@ export class IntegrationService {
       return;
     }
 
+    // Same as a global plug: nothing runs while the plan has no plugs, nothing is deleted
+    if (!(await this.plugsAllowed(data.orgId))) {
+      return;
+    }
+
     const getAllInternalPlugs = this._integrationManager
       .getInternalPlugs(getIntegration.providerIdentifier)
       .internalPlugs.find((p: any) => p.identifier === data.plugName);
@@ -585,6 +680,15 @@ export class IntegrationService {
     return;
   }
 
+  // Whether the workspace's plan still has plugs; logs the skip when it does not.
+  private async plugsAllowed(orgId: string) {
+    if (await this._entitlementsService.has(null, orgId, 'plugs')) {
+      return true;
+    }
+    this._logger.log(`plug skipped: the plan has no plugs org=${orgId}`);
+    return false;
+  }
+
   async processPlugs(data: {
     plugId: string;
     postId: string;
@@ -594,6 +698,12 @@ export class IntegrationService {
   }) {
     const getPlugById = await this._integrationRepository.getPlug(data.plugId);
     if (!getPlugById) {
+      return true;
+    }
+
+    // A plug is saved and keeps its settings, but it runs only while the workspace's plan has plugs; a plan that lost
+    // them ends the run (true = nothing left to do), and the plug works again on the next post after an upgrade
+    if (!(await this.plugsAllowed(getPlugById.integration.organizationId))) {
       return true;
     }
 

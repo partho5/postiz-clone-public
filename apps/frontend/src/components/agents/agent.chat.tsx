@@ -42,9 +42,9 @@ import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
 import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import { useWorkspaceId } from '@gitroom/frontend/components/layout/workspace.navigation';
-import { refreshCreditBalanceAfterRun } from '@gitroom/frontend/components/credits/balance/use.credit.balance';
+import { refreshVideoBalanceAfterRun } from '@gitroom/frontend/components/billing/videos/use.video.balance';
 
-// Renders the interactive Copilot chat view with credit cost awareness and integrations context.
+// Renders the interactive Copilot chat view with the integrations context.
 export const AgentChat: FC = () => {
   const { backendUrl } = useVariables();
   const params = useParams<{ id: string }>();
@@ -98,7 +98,7 @@ You can also use me as an MCP Server, check Settings >> Public API
             }}
             UserMessage={Message}
             Input={NewInput}
-            onInProgress={refreshCreditBalanceAfterRun}
+            onInProgress={refreshVideoBalanceAfterRun}
           />
         </div>
       </div>

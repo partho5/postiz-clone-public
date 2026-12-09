@@ -9,7 +9,13 @@
 //     plans.component
 import { createElement } from 'react';
 import { SWRConfig } from 'swr';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 
 // What the screen asks the backend, answered per test by `answers` (a promise lets a test hold an answer back).
 const calls: Array<{ path: string; method: string; body?: any }> = [];
@@ -28,10 +34,16 @@ const fetchData = async (
   init?: { method?: string; body?: string }
 ) => {
   const method = init?.method ?? 'GET';
-  calls.push({ path, method, body: init?.body ? JSON.parse(init.body) : undefined });
+  calls.push({
+    path,
+    method,
+    body: init?.body ? JSON.parse(init.body) : undefined,
+  });
   return answers(path, method);
 };
-const t = (_key: string, fallback: string) => fallback;
+// The English fallback with its {{values}} filled, as the real translation does.
+const t = (_key: string, fallback: string, values?: Record<string, string>) =>
+  fallback.replace(/\{\{(\w+)\}\}/g, (_m, name) => values?.[name] ?? '');
 const router = { replace: (path: string) => replaced.push(path) };
 const idempotency = { key: () => 'key-1', reset: () => {} };
 
@@ -50,7 +62,11 @@ jest.mock(
     Button: (props: any) =>
       require('react').createElement(
         'button',
-        { onClick: props.onClick, disabled: props.disabled },
+        {
+          onClick: props.onClick,
+          disabled: props.disabled,
+          'data-testid': props['data-testid'],
+        },
         props.children
       ),
   }),
@@ -61,14 +77,6 @@ jest.mock(
   () => ({
     // The toaster the screen shows its messages through.
     useToaster: () => ({ show: () => {} }),
-  }),
-  { virtual: true }
-);
-jest.mock(
-  '@gitroom/react/helpers/delete.dialog',
-  () => ({
-    // The cancel question, always answered yes.
-    deleteDialog: async () => true,
   }),
   { virtual: true }
 );
@@ -84,7 +92,8 @@ jest.mock(
   '@gitroom/frontend/components/layout/loading',
   () => ({
     // The loading mark.
-    LoadingComponent: () => require('react').createElement('div', null, 'loading'),
+    LoadingComponent: () =>
+      require('react').createElement('div', null, 'loading'),
   }),
   { virtual: true }
 );
@@ -97,14 +106,6 @@ jest.mock(
   { virtual: true }
 );
 jest.mock(
-  '@gitroom/frontend/components/layout/new-modal',
-  () => ({
-    // A modal manager; the credit pack dialog is not under test.
-    useModals: () => ({ openModal: () => {} }),
-  }),
-  { virtual: true }
-);
-jest.mock(
   '@gitroom/frontend/components/layout/use.idempotency.key',
   () => ({
     // A fixed idempotency key; renewing it does nothing.
@@ -113,16 +114,28 @@ jest.mock(
   { virtual: true }
 );
 jest.mock(
-  '@gitroom/frontend/components/billing/topups/topup.dialog',
-  () => ({
-    // The credit pack dialog.
-    TopupDialog: () => null,
-  }),
+  '@gitroom/frontend/components/billing/plans/use.plans',
+  () => jest.requireActual('./use.plans'),
   { virtual: true }
 );
 jest.mock(
-  '@gitroom/frontend/components/billing/plans/use.plans',
-  () => jest.requireActual('./use.plans'),
+  '@gitroom/frontend/components/billing/use.billing.post',
+  () => jest.requireActual('../use.billing.post'),
+  { virtual: true }
+);
+jest.mock(
+  '@gitroom/frontend/components/billing/billing.format',
+  () => jest.requireActual('../billing.format'),
+  { virtual: true }
+);
+jest.mock(
+  '@gitroom/frontend/components/billing/order.trip',
+  () => jest.requireActual('../order.trip'),
+  { virtual: true }
+);
+jest.mock(
+  '@gitroom/frontend/components/billing/videos/use.video.balance',
+  () => jest.requireActual('../videos/use.video.balance'),
   { virtual: true }
 );
 
@@ -134,14 +147,61 @@ const INTENT =
   'intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.jovoc.facecampresentationrecorder;end';
 const MARKER = 'billing:upgrade';
 
-const FREE_FEATURES = ['crop_9_16', 'floating_cam', 'drawing_board', 'slide_ink', 'auto_publish'];
-const STARTER_FEATURES = [...FREE_FEATURES, 'crop_4_5', 'crop_1_1', 'ai_captions'];
-const PRO_FEATURES = [...STARTER_FEATURES, 'bg_replace', 'bg_custom'];
+// The server's preview of an upgrade (C6).
+const UP = {
+  direction: 'up',
+  payNowCents: 14100,
+  videosNow: 22,
+  nextChargeCents: 21000,
+  nextChargeAt: '2027-01-03',
+  sentence:
+    'Pay $141 now and get 22 more videos today. From 3 Jan, $210 a month.',
+};
+const DOWN = {
+  direction: 'down',
+  payNowCents: 0,
+  videosNow: 0,
+  nextChargeCents: 900,
+  nextChargeAt: '2027-01-03',
+  sentence:
+    'From 3 Jan you move to Starter, $9 a month. Every video you have stays.',
+};
+
+const BASE_FEATURES = [
+  'pen',
+  'board',
+  'website_slide',
+  'youtube_slide',
+  'auto_publish',
+];
+const MID_FEATURES = [...BASE_FEATURES, 'calendar', 'ai_post_text'];
+const TOP_FEATURES = [...MID_FEATURES, 'bg_replace', 'bg_custom'];
 
 const tiers = [
-  { key: 'STARTER', name: 'Starter', monthlyPriceCents: 900, currency: 'USD', monthlyCredits: 300, features: STARTER_FEATURES },
-  { key: 'PRO', name: 'Pro', monthlyPriceCents: 2900, currency: 'USD', monthlyCredits: 1200, features: PRO_FEATURES },
-  { key: 'AGENCY', name: 'Agency', monthlyPriceCents: 7900, currency: 'USD', monthlyCredits: 4000, features: PRO_FEATURES },
+  {
+    key: 'POST_1',
+    name: 'Starter',
+    priceCents: 900,
+    currency: 'USD',
+    videos: 0,
+    features: MID_FEATURES,
+  },
+  {
+    key: 'POST_2',
+    name: 'Pro',
+    priceCents: 2900,
+    currency: 'USD',
+    videos: 8,
+    features: TOP_FEATURES,
+  },
+  {
+    key: 'EDIT_2W',
+    name: 'Agency',
+    priceCents: 7900,
+    currency: 'USD',
+    videos: 15,
+    features: TOP_FEATURES,
+  },
 ];
 
 // The answer the backend gives, in the shape of the `Response` parts the screen reads (jsdom has none).
@@ -151,27 +211,44 @@ const reply = (status: number, body?: unknown) =>
     ok: status >= 200 && status < 300,
     // Reads the body the test gave.
     json: async () => body,
-  }) as unknown as Response;
+  } as unknown as Response);
 
-const subscription = (status: string) => ({
+const subscription = (status: string, extra: object = {}) => ({
   accountId: 'a1',
   provider: 'paypal',
-  tierKey: 'PRO',
+  planKey: 'POST_2',
   status,
   currentPeriodEnd: null,
   cancelAtPeriodEnd: false,
+  pendingPlanKey: null,
+  ...extra,
 });
 
 // A backend with the given tiers; the confirm, subscribe and change answers are the test's.
 const server =
   (state: {
     tiers?: object[];
+    current?: object | null;
     confirm?: Response | Promise<Response>;
     subscribe?: Response;
+    preview?: Response;
+    change?: Response;
   }) =>
   (path: string, method: string) => {
     if (path === '/billing/plans' && method === 'GET') {
-      return reply(200, { tiers: state.tiers ?? tiers, current: null });
+      return reply(200, {
+        tiers: state.tiers ?? tiers,
+        current: state.current ?? null,
+      });
+    }
+    if (path === '/billing/plans/change/preview') {
+      return state.preview ?? reply(200, UP);
+    }
+    if (path === '/billing/plans/change') {
+      return (
+        state.change ??
+        reply(200, { approveUrl: 'https://paypal.test/pay', preview: UP })
+      );
     }
     if (path === '/billing/plans/confirm') {
       return state.confirm ?? reply(200, subscription('ACTIVE'));
@@ -179,7 +256,10 @@ const server =
     if (path === '/billing/plans/subscribe') {
       return (
         state.subscribe ??
-        reply(200, { approveUrl: 'https://paypal.test/approve', subscriptionId: 'I-1' })
+        reply(200, {
+          approveUrl: 'https://paypal.test/approve',
+          subscriptionId: 'I-1',
+        })
       );
     }
     return reply(404);
@@ -204,7 +284,8 @@ const open = (query: string) => {
 };
 
 // The card of a tier, found by its name.
-const card = (name: string) => screen.getByText(name).parentElement as HTMLElement;
+const card = (name: string) =>
+  screen.getByText(name).parentElement as HTMLElement;
 
 // The text of the lines in a card's feature list.
 const listed = (name: string) =>
@@ -220,7 +301,9 @@ beforeEach(() => {
   answers = server({});
   window.sessionStorage.clear();
   // jsdom has no layout, so no scrolling; this records which card was brought into view.
-  (window.HTMLElement.prototype as any).scrollIntoView = function (this: Element) {
+  (window.HTMLElement.prototype as any).scrollIntoView = function (
+    this: Element
+  ) {
     scrolled.push(this);
   };
   // Records where the screen sends the browser instead of navigating.
@@ -239,7 +322,7 @@ afterEach(() => {
 
 describe('the card the link names', () => {
   it('is highlighted and brought into view, and no other card is', async () => {
-    open('tier=PRO');
+    open('tier=POST_2');
 
     await screen.findByText('Pro');
 
@@ -280,23 +363,28 @@ describe('the features on a card', () => {
     await screen.findByText('Pro');
 
     expect(listed('Starter')).toEqual([
-      'Vertical 9:16 crop',
-      'Floating camera',
+      'Pen',
       'Drawing board',
-      'Ink on slides',
+      'Website slides',
+      'YouTube slides',
       'Auto publish',
-      '4:5 crop',
-      'Square 1:1 crop',
-      'AI captions',
+      'Calendar',
+      'Post text written for you',
     ]);
-    expect(listed('Pro')).toEqual([...listed('Starter'), 'Background replace', 'Custom backgrounds']);
+    expect(listed('Pro')).toEqual([
+      ...listed('Starter'),
+      'Background replace',
+      'Custom backgrounds',
+    ]);
   });
 
   it('keeps a paid feature off the cards below the plan that unlocks it', async () => {
     open('');
     await screen.findByText('Pro');
 
-    expect(within(card('Starter')).queryByText('Background replace')).toBeNull();
+    expect(
+      within(card('Starter')).queryByText('Background replace')
+    ).toBeNull();
     expect(within(card('Pro')).getByText('Background replace')).toBeTruthy();
     expect(within(card('Agency')).getByText('Background replace')).toBeTruthy();
   });
@@ -304,7 +392,7 @@ describe('the features on a card', () => {
   it('skips a feature the page has no name for, and shows no list for a tier with none', async () => {
     answers = server({
       tiers: [
-        { ...tiers[0], features: ['crop_9_16', 'a_future_feature'] },
+        { ...tiers[0], features: ['pen', 'a_future_feature'] },
         { ...tiers[1], features: [] },
         { ...tiers[2], features: undefined },
       ],
@@ -312,19 +400,22 @@ describe('the features on a card', () => {
     open('');
     await screen.findByText('Pro');
 
-    expect(listed('Starter')).toEqual(['Vertical 9:16 crop']);
+    expect(listed('Starter')).toEqual(['Pen']);
     expect(listed('Pro')).toEqual([]);
     expect(listed('Agency')).toEqual([]);
   });
 });
 
 describe('the note that the person may go back to the app', () => {
-  const confirmCalls = () => calls.filter((c) => c.path === '/billing/plans/confirm');
+  const confirmCalls = () =>
+    calls.filter((c) => c.path === '/billing/plans/confirm');
 
   it('shows after the plan is confirmed when the address carries ?tier=, and only then', async () => {
     let release!: (response: Response) => void;
-    answers = server({ confirm: new Promise<Response>((resolve) => (release = resolve)) });
-    open('subscription_id=I-1&tier=PRO');
+    answers = server({
+      confirm: new Promise<Response>((resolve) => (release = resolve)),
+    });
+    open('subscription_id=I-1&tier=POST_2');
 
     await screen.findByText('Pro');
     await waitFor(() => expect(confirmCalls()).toHaveLength(1));
@@ -337,7 +428,7 @@ describe('the note that the person may go back to the app', () => {
     expect(replaced).toEqual(['/billing']);
   });
 
-  it('shows after the plan is confirmed when the page was left for PayPal from the app\'s link', async () => {
+  it("shows after the plan is confirmed when the page was left for PayPal from the app's link", async () => {
     window.sessionStorage.setItem(MARKER, String(Date.now() - 60 * 1000));
     open('subscription_id=I-1');
 
@@ -363,7 +454,7 @@ describe('the note that the person may go back to the app', () => {
 
   it('does not show on the page itself, whatever the link or the marker: no confirm has happened', async () => {
     window.sessionStorage.setItem(MARKER, String(Date.now()));
-    open('tier=PRO');
+    open('tier=POST_2');
 
     await screen.findByText('Pro');
     expect(screen.queryByText(DONE)).toBeNull();
@@ -372,45 +463,52 @@ describe('the note that the person may go back to the app', () => {
 
   it('does not show when the confirm was refused, whatever the link or the marker', async () => {
     answers = server({
-      confirm: reply(403, { code: 'NOT_ACCOUNT_OWNER', message: 'Only the account owner can manage the plan' }),
+      confirm: reply(403, {
+        code: 'NOT_ACCOUNT_OWNER',
+        message: 'Only the account owner can manage the plan',
+      }),
     });
     window.sessionStorage.setItem(MARKER, String(Date.now()));
-    open('subscription_id=I-1&tier=PRO');
+    open('subscription_id=I-1&tier=POST_2');
 
-    await screen.findByText(
-      'Only the account owner can manage the plan. Ask the owner to do it.'
-    );
+    await screen.findByText('Only the account owner can manage the plan');
     await waitFor(() => expect(replaced).toEqual(['/billing']));
     expect(screen.queryByText(DONE)).toBeNull();
   });
 
   it('does not show when the confirm answered but the plan is not active yet', async () => {
     answers = server({ confirm: reply(200, subscription('APPROVAL_PENDING')) });
-    open('subscription_id=I-1&tier=PRO');
+    open('subscription_id=I-1&tier=POST_2');
 
     await waitFor(() => expect(replaced).toEqual(['/billing']));
     expect(screen.queryByText(DONE)).toBeNull();
   });
 
   it('never says pay or buy', async () => {
-    open('subscription_id=I-1&tier=PRO');
+    open('subscription_id=I-1&tier=POST_2');
 
     const note = (await screen.findByText(DONE)).parentElement!;
 
-    expect(note.textContent).not.toMatch(/\b(pay|paid|payment|buy|bought|purchase)/i);
+    expect(note.textContent).not.toMatch(
+      /\b(pay|paid|payment|buy|bought|purchase)/i
+    );
   });
 });
 
-describe('the record that the person left for PayPal from the app\'s link', () => {
+describe("the record that the person left for PayPal from the app's link", () => {
   it('is written when the person subscribes from a page opened on ?tier=', async () => {
-    open('tier=PRO');
+    open('tier=POST_2');
     await screen.findByText('Pro');
 
     fireEvent.click(within(card('Pro')).getByText('Subscribe'));
 
     await waitFor(() => expect(left).toEqual(['https://paypal.test/approve']));
-    expect(calls.find((c) => c.path === '/billing/plans/subscribe')!.body).toEqual({ tierKey: 'PRO' });
-    expect(Date.now() - Number(window.sessionStorage.getItem(MARKER))).toBeLessThan(60 * 1000);
+    expect(
+      calls.find((c) => c.path === '/billing/plans/subscribe')!.body
+    ).toEqual({ planKey: 'POST_2' });
+    expect(
+      Date.now() - Number(window.sessionStorage.getItem(MARKER))
+    ).toBeLessThan(60 * 1000);
   });
 
   it('is not written when the page was opened without ?tier=', async () => {
@@ -424,8 +522,13 @@ describe('the record that the person left for PayPal from the app\'s link', () =
   });
 
   it('is not written when the subscribe was refused', async () => {
-    answers = server({ subscribe: reply(409, { code: 'ALREADY_SUBSCRIBED', message: 'Already subscribed' }) });
-    open('tier=PRO');
+    answers = server({
+      subscribe: reply(409, {
+        code: 'ALREADY_SUBSCRIBED',
+        message: 'Already subscribed',
+      }),
+    });
+    open('tier=POST_2');
     await screen.findByText('Pro');
 
     fireEvent.click(within(card('Pro')).getByText('Subscribe'));
@@ -442,9 +545,9 @@ describe('the button back to the app', () => {
   const desktop =
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
-  it('is on the note on Android, and opens the app\'s launcher by its package, with no data', async () => {
+  it("is on the note on Android, and opens the app's launcher by its package, with no data", async () => {
     jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(android);
-    open('subscription_id=I-1&tier=PRO');
+    open('subscription_id=I-1&tier=POST_2');
 
     fireEvent.click(await screen.findByText(BACK));
 
@@ -457,7 +560,7 @@ describe('the button back to the app', () => {
 
   it('is not shown on other platforms; the note is', async () => {
     jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(desktop);
-    open('subscription_id=I-1&tier=PRO');
+    open('subscription_id=I-1&tier=POST_2');
 
     await screen.findByText(DONE);
 
@@ -466,10 +569,153 @@ describe('the button back to the app', () => {
 
   it('is not shown before the plan is confirmed, even on Android', async () => {
     jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(android);
-    open('tier=PRO');
+    open('tier=POST_2');
 
     await screen.findByText('Pro');
 
     expect(screen.queryByText(BACK)).toBeNull();
+  });
+});
+
+describe('changing the plan', () => {
+  const active = subscription('ACTIVE', {
+    planKey: 'POST_1',
+    currentPeriodEnd: '2027-01-03T00:00:00Z',
+  });
+  const previews = () =>
+    calls.filter((c) => c.path === '/billing/plans/change/preview');
+  const changes = () => calls.filter((c) => c.path === '/billing/plans/change');
+
+  it("shows the server's sentence and amounts first, and sends nobody to PayPal yet", async () => {
+    answers = server({ current: active });
+    open('');
+    await screen.findByText('Pro');
+
+    fireEvent.click(within(card('Pro')).getByText('Switch to this plan'));
+
+    expect(
+      (await screen.findByTestId('plan-review-sentence')).textContent
+    ).toBe(UP.sentence);
+    expect(previews()[0].body).toEqual({ planKey: 'POST_2' });
+    expect(screen.getByTestId('plan-review-pay-now').textContent).toBe(
+      'Pay now $141.00'
+    );
+    expect(screen.getByTestId('plan-review-videos-now').textContent).toBe(
+      'Videos added today: 22'
+    );
+    expect(screen.getByTestId('plan-review-next-charge').textContent).toContain(
+      '$210.00'
+    );
+    expect(changes()).toHaveLength(0);
+    expect(left).toEqual([]);
+  });
+
+  it('goes to PayPal on confirm, after remembering that the trip is for a plan', async () => {
+    answers = server({ current: active });
+    open('');
+    await screen.findByText('Pro');
+    fireEvent.click(within(card('Pro')).getByText('Switch to this plan'));
+
+    fireEvent.click(await screen.findByTestId('plan-review-confirm'));
+
+    await waitFor(() => expect(left).toEqual(['https://paypal.test/pay']));
+    expect(changes()[0].body).toEqual({ planKey: 'POST_2' });
+    expect(window.sessionStorage.getItem('billing:order')).toBe('plan');
+  });
+
+  it('shows a downgrade with no amounts to pay, and confirms it without PayPal when there is nothing to approve', async () => {
+    answers = server({
+      current: active,
+      preview: reply(200, DOWN),
+      change: reply(200, { approveUrl: null, preview: DOWN }),
+    });
+    open('');
+    await screen.findByText('Starter');
+    fireEvent.click(within(card('Agency')).getByText('Switch to this plan'));
+
+    await screen.findByTestId('plan-review');
+    expect(screen.queryByTestId('plan-review-pay-now')).toBeNull();
+    expect(screen.queryByTestId('plan-review-videos-now')).toBeNull();
+    fireEvent.click(screen.getByTestId('plan-review-confirm'));
+
+    await waitFor(() => expect(screen.queryByTestId('plan-review')).toBeNull());
+    expect(left).toEqual([]);
+  });
+
+  it('goes back without changing anything', async () => {
+    answers = server({ current: active });
+    open('');
+    await screen.findByText('Pro');
+    fireEvent.click(within(card('Pro')).getByText('Switch to this plan'));
+
+    fireEvent.click(await screen.findByTestId('plan-review-back'));
+
+    expect(screen.queryByTestId('plan-review')).toBeNull();
+    expect(changes()).toHaveLength(0);
+  });
+
+  it("shows the server's refusal as it is", async () => {
+    answers = server({
+      current: active,
+      preview: reply(409, {
+        code: 'SAME_PLAN',
+        message: 'You are on this plan already.',
+      }),
+    });
+    open('');
+    await screen.findByText('Pro');
+
+    fireEvent.click(within(card('Pro')).getByText('Switch to this plan'));
+
+    expect((await screen.findByTestId('plans-message')).textContent).toBe(
+      'You are on this plan already.'
+    );
+  });
+
+  it('opens the preview of the plan the pricing page linked to, for a subscriber', async () => {
+    answers = server({ current: active });
+    open('tier=POST_2');
+
+    expect(
+      (await screen.findByTestId('plan-review-sentence')).textContent
+    ).toBe(UP.sentence);
+    expect(previews()).toHaveLength(1);
+  });
+
+  it('does not open a preview for the plan the subscriber is on', async () => {
+    answers = server({ current: active });
+    open('tier=POST_1');
+    await screen.findByText('Pro');
+    expect(previews()).toHaveLength(0);
+  });
+
+  it('shows a scheduled move on the plan it goes to, and lets the owner stay', async () => {
+    answers = server({
+      current: subscription('ACTIVE', {
+        planKey: 'POST_2',
+        pendingPlanKey: 'POST_1',
+        currentPeriodEnd: '2027-01-03T00:00:00Z',
+      }),
+    });
+    open('');
+    await screen.findByText('Starter');
+
+    expect(
+      within(card('Starter')).getByTestId('plan-moving-POST_1')
+    ).toBeTruthy();
+    expect(
+      within(card('Starter')).queryByTestId('plan-change-POST_1')
+    ).toBeNull();
+    fireEvent.click(within(card('Pro')).getByTestId('plan-stay-POST_2'));
+    await screen.findByTestId('plan-review');
+    expect(previews()[0].body).toEqual({ planKey: 'POST_2' });
+  });
+
+  it('keeps the word credit out of every screen text', async () => {
+    answers = server({ current: subscription('EXPIRED') });
+    const view = open('');
+    await screen.findByText('Pro');
+
+    expect(view.container.textContent).not.toMatch(/credit/i);
   });
 });

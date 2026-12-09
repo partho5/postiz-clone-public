@@ -38,6 +38,7 @@ export class WebhookController {
   }
 
   @Put('/')
+  @CheckPolicies([AuthorizationActions.Create, Sections.WEBHOOKS])
   async updateWebhook(
     @GetOrgFromRequest() org: Organization,
     @Body() body: UpdateDto

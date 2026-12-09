@@ -26,7 +26,7 @@ export const ChannelStep: FC = () => {
       <div className="text-textItemBlur text-[14px]">
         {t(
           'quick_start_channel_text',
-          'Pick the social account you want to post to. Your free monthly credits are added when your first channel connects.'
+          'Pick the social account you want to post to.'
         )}
       </div>
       <div className="flex gap-[8px] mt-[8px]">

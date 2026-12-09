@@ -24,24 +24,10 @@ export class InsufficientCreditsError extends Error {
 
 export class CreditLedgerStateError extends Error {}
 
-// A capped reservation would take the account past its cap for the period.
-export class CapReachedError extends Error {
-  constructor(public limit: number, public used: number) {
-    super(`Cap of ${limit} credits reached: ${used} already used`);
-  }
-}
-
 export class IdempotencyConflictError extends Error {
   constructor(idempotencyKey: string) {
     super(`Idempotency key ${idempotencyKey} was used for a different action`);
   }
-}
-
-// Limit on the credits reserved or committed on actions under a key prefix since a date.
-export interface ReserveCap {
-  limit: number;
-  actionKeyPrefix: string;
-  since: Date;
 }
 
 export interface ReserveCredits {
@@ -56,8 +42,6 @@ export interface ReserveCredits {
   metadata?: Prisma.InputJsonValue;
   // A key whose ledger is RELEASED is reserved again instead of returned as is
   reopenReleased?: boolean;
-  // Refuses the reservation, under the account lock, when it would pass the cap
-  cap?: ReserveCap;
 }
 
 export interface GrantCredits {
@@ -65,6 +49,9 @@ export interface GrantCredits {
   type: CreditBucketType;
   amount: number;
   expiresAt?: Date | null;
+  // The billing month a PLAN or EXTRA grant belongs to, and what one video cost in it (for the history)
+  periodStart?: Date | null;
+  unitPriceCents?: number | null;
   grantKey?: string;
 }
 
@@ -106,10 +93,9 @@ export class CreditsRepository {
     };
   }
 
-  getAction(key: string, planKey: string) {
+  getAction(key: string) {
     return this._creditAction.model.creditAction.findUnique({
       where: { key },
-      include: { planOverrides: { where: { planKey } } },
     });
   }
 
@@ -126,12 +112,6 @@ export class CreditsRepository {
           throw new IdempotencyConflictError(params.idempotencyKey);
         }
         if (existing.status === 'RELEASED' && params.reopenReleased) {
-          await this.checkCap(
-            tx,
-            params,
-            params.unitCost * params.quantity,
-            existing.id
-          );
           return { ledger: await this.reopen(tx, existing, params), created: false };
         }
         return { ledger: existing, created: false };
@@ -169,61 +149,10 @@ export class CreditsRepository {
         throw err;
       }
 
-      await this.checkCap(tx, params, amount, ledger.id);
       await this.takeCredits(tx, params.accountId, ledger.id, amount);
 
       return { ledger, created: true };
     });
-  }
-
-  // Throws when reserving this amount would pass the request's cap (no cap: nothing to check).
-  private async checkCap(
-    tx: Tx,
-    params: ReserveCredits,
-    amount: number,
-    ledgerId: string
-  ) {
-    if (!params.cap) {
-      return;
-    }
-    const used = await this.spentIn(tx, params.accountId, params.cap, ledgerId);
-    if (used + amount > params.cap.limit) {
-      throw new CapReachedError(params.cap.limit, used);
-    }
-  }
-
-  // Credits reserved or committed on actions under the prefix since the date, apart from one ledger.
-  private async spentIn(
-    tx: Tx,
-    accountId: string,
-    cap: Pick<ReserveCap, 'actionKeyPrefix' | 'since'>,
-    exceptLedgerId?: string
-  ) {
-    const where = {
-      accountId,
-      actionKey: { startsWith: cap.actionKeyPrefix },
-      createdAt: { gte: cap.since },
-      ...(exceptLedgerId ? { id: { not: exceptLedgerId } } : {}),
-    };
-    const [reserved, committed] = await Promise.all([
-      tx.creditLedger.aggregate({
-        where: { ...where, status: 'RESERVED' },
-        _sum: { reserved: true },
-      }),
-      tx.creditLedger.aggregate({
-        where: { ...where, status: 'COMMITTED' },
-        _sum: { committed: true },
-      }),
-    ]);
-    return (reserved._sum.reserved || 0) + (committed._sum.committed || 0);
-  }
-
-  // What a cap counts so far: credits reserved or committed under the prefix since the date.
-  spentSince(
-    accountId: string,
-    cap: Pick<ReserveCap, 'actionKeyPrefix' | 'since'>
-  ) {
-    return this._scope.run(accountId, (tx) => this.spentIn(tx, accountId, cap));
   }
 
   // One reservation by key. With accountId only that account's is found, on every role;
@@ -271,8 +200,8 @@ export class CreditsRepository {
     });
   }
 
-  // Takes amount from the active buckets, earliest expiry first, one RESERVE
-  // entry per bucket; not enough credits throws and rolls the transaction back.
+  // Takes amount from the active buckets, free AI edits (TRIAL) first (R21), then the earliest expiry first (R13),
+  // one RESERVE entry per bucket; not enough credits throws and rolls the transaction back.
   private async takeCredits(
     tx: Tx,
     accountId: string,
@@ -281,7 +210,7 @@ export class CreditsRepository {
     createdAt?: Date
   ) {
     const now = new Date();
-    const buckets =
+    const found =
       amount > 0
         ? await tx.creditBucket.findMany({
             where: this.activeBuckets(accountId, now),
@@ -291,6 +220,11 @@ export class CreditsRepository {
             ],
           })
         : [];
+    // the sort is stable: inside each group the order above stays
+    const buckets = [
+      ...found.filter((b) => b.type === 'TRIAL'),
+      ...found.filter((b) => b.type !== 'TRIAL'),
+    ];
 
     // Negative buckets (reversed payments) count against the balance
     const available = buckets.reduce((sum, b) => sum + b.remaining, 0);
@@ -497,6 +431,8 @@ export class CreditsRepository {
             initial: params.amount,
             remaining: params.amount,
             expiresAt: params.expiresAt || null,
+            periodStart: params.periodStart ?? null,
+            unitPriceCents: params.unitPriceCents ?? null,
             grantKey: params.grantKey,
           },
         });
@@ -541,6 +477,57 @@ export class CreditsRepository {
       available: available._sum.remaining || 0,
       reserved: reserved._sum.reserved || 0,
     };
+  }
+
+  // The credits left in the free AI edits (TRIAL buckets, R21); they are part of `balance().available`.
+  async trialBalance(accountId: string) {
+    const trial = await this._scope.run(accountId, (tx) =>
+      tx.creditBucket.aggregate({
+        where: { ...this.activeBuckets(accountId, new Date()), type: 'TRIAL' },
+        _sum: { remaining: true },
+      })
+    );
+    return trial._sum.remaining || 0;
+  }
+
+  // Writes off what is left in the buckets that ran out before `now`: the bucket goes to 0 and one ADJUST entry
+  // (no ledger row, stamped `now`, which is not before the bucket's expiry) records the loss, so the entries still
+  // add up to `remaining` and the history can show it as expired. Answers how many buckets were written off.
+  async expire(accountId: string, now: Date = new Date()) {
+    const due = {
+      accountId,
+      remaining: { gt: 0 },
+      expiresAt: { lte: now },
+    };
+    // most accounts have nothing to write off: look first, so they take no lock
+    const waiting = await this._scope.run(accountId, (tx) =>
+      tx.creditBucket.count({ where: due })
+    );
+    if (!waiting) {
+      return 0;
+    }
+    return this.locked(accountId, async (tx) => {
+      const buckets = await tx.creditBucket.findMany({
+        where: due,
+        select: { id: true, remaining: true },
+      });
+      for (const bucket of buckets) {
+        await tx.creditBucket.update({
+          where: { id: bucket.id },
+          data: { remaining: 0 },
+        });
+        await tx.creditEntry.create({
+          data: {
+            accountId,
+            bucketId: bucket.id,
+            kind: 'ADJUST',
+            delta: -bucket.remaining,
+            createdAt: now,
+          },
+        });
+      }
+      return buckets.length;
+    });
   }
 
   listAccountIds(cursor: string | undefined, take: number) {

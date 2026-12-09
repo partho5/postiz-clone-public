@@ -17,7 +17,6 @@ export class InfiniteWorkflowRegister implements OnModuleInit {
           });
       } catch (err) {}
 
-      await this.startFreeGrantWorkflow();
       await this.startCreditsReconcileWorkflow();
       await this.startPaypalPollWorkflow();
       await this.startIdempotencyCleanupWorkflow();
@@ -28,23 +27,8 @@ export class InfiniteWorkflowRegister implements OnModuleInit {
       await this.startAiEditAssetPurgeWorkflow();
       await this.startAiEditTracePurgeWorkflow();
       await this.startContentPlanTickWorkflow();
+      await this.startMissedSlotTickWorkflow();
       await this.startTrackerCleanupWorkflow();
-    }
-  }
-
-  // Starts the daily free-grant run; one already running is left alone.
-  private async startFreeGrantWorkflow() {
-    try {
-      await this._temporalService.client
-        ?.getRawClient()
-        ?.workflow?.start('freeGrantWorkflow', {
-          workflowId: 'free-grant-workflow',
-          taskQueue: 'main',
-        });
-    } catch (err) {
-      if (!(err instanceof WorkflowExecutionAlreadyStartedError)) {
-        console.error('credits: free grant workflow did not start', err);
-      }
     }
   }
 
@@ -144,7 +128,7 @@ export class InfiniteWorkflowRegister implements OnModuleInit {
     }
   }
 
-  // Starts the daily deletion of mobile activity batches older than 90 days; one already running is left alone.
+  // Starts the daily deletion of mobile activity batches older than 365 days; one already running is left alone.
   private async startActivityLogCleanupWorkflow() {
     try {
       await this._temporalService.client
@@ -204,6 +188,22 @@ export class InfiniteWorkflowRegister implements OnModuleInit {
     } catch (err) {
       if (!(err instanceof WorkflowExecutionAlreadyStartedError)) {
         console.error('content plan: tick workflow did not start', err);
+      }
+    }
+  }
+
+  // Starts the 15-minute tick of missed-slot posting; one already running is left alone.
+  private async startMissedSlotTickWorkflow() {
+    try {
+      await this._temporalService.client
+        ?.getRawClient()
+        ?.workflow?.start('missedSlotTickWorkflow', {
+          workflowId: 'missed-slot-tick-workflow',
+          taskQueue: 'main',
+        });
+    } catch (err) {
+      if (!(err instanceof WorkflowExecutionAlreadyStartedError)) {
+        console.error('missed slot: tick workflow did not start', err);
       }
     }
   }

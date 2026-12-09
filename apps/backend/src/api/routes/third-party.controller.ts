@@ -14,9 +14,8 @@ import { Organization } from '@prisma/client';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
+import { PermissionsService } from '@gitroom/backend/services/auth/permissions/permissions.service';
 import { ImportMediaDto } from '@gitroom/nestjs-libraries/dtos/third-party/import-media.dto';
-import { AiChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
-import { v4 as uuidv4 } from 'uuid';
 
 @ApiTags('Third Party')
 @Controller('/third-party')
@@ -26,7 +25,7 @@ export class ThirdPartyController {
   constructor(
     private _thirdPartyManager: ThirdPartyManager,
     private _mediaService: MediaService,
-    private _aiChargingService: AiChargingService
+    private _permissionsService: PermissionsService
   ) {}
 
   @Get('/list')
@@ -119,26 +118,17 @@ export class ThirdPartyController {
       throw new HttpException('Invalid identifier', 400);
     }
 
-    const run = () =>
-      thirdPartyInstance?.instance?.[functionName](
-        AuthService.fixedDecryption(thirdParty.apiKey),
-        data
+    // A function the provider declares as calling an AI text provider comes with the plan's post text
+    if (thirdPartyInstance.aiFunctions?.includes(functionName)) {
+      await this._permissionsService.assertFeature(
+        organization.id,
+        'ai_post_text'
       );
-
-    // A function the provider declares as calling an AI provider is one ai.text: 402 before the call,
-    // released when the call throws.
-    if (!thirdPartyInstance.aiFunctions?.includes(functionName)) {
-      return run();
     }
 
-    return this._aiChargingService.charge(
-      {
-        organizationId: organization.id,
-        kind: 'text',
-        idempotencyKey: `ai:${uuidv4()}`,
-        metadata: { route: 'third-party.function' },
-      },
-      async () => run()
+    return thirdPartyInstance?.instance?.[functionName](
+      AuthService.fixedDecryption(thirdParty.apiKey),
+      data
     );
   }
 

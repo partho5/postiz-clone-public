@@ -10,6 +10,7 @@ import { validate } from 'class-validator';
 import { createServer, IncomingMessage, Server, ServerResponse } from 'http';
 import { AddressInfo } from 'net';
 import { randomUUID } from 'crypto';
+import dayjs from 'dayjs';
 import {
   PrismaRepository,
   PrismaService,
@@ -33,12 +34,20 @@ import {
   PaypalWebhookIntake,
 } from '@gitroom/nestjs-libraries/database/prisma/billing/paypal-events/paypal.webhook.intake';
 import { PaypalSubscriptionsRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/subscriptions/paypal.subscriptions.repository';
-import { PaypalSubscriptionsService } from '@gitroom/nestjs-libraries/database/prisma/billing/subscriptions/paypal.subscriptions.service';
+import {
+  PaypalSubscriptionsService,
+  planGrantKey,
+} from '@gitroom/nestjs-libraries/database/prisma/billing/subscriptions/paypal.subscriptions.service';
+import { CreditBalanceRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.repository';
+import { CreditBalanceService } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.service';
+import { VideosPurchaseRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/videos/videos.purchase.repository';
+import { VideosPurchaseService } from '@gitroom/nestjs-libraries/database/prisma/billing/videos/videos.purchase.service';
 import { PaypalProvider } from '@gitroom/nestjs-libraries/services/payment/providers/paypal.provider';
 import { PlansController } from '@gitroom/backend/api/routes/plans.controller';
 import {
+  PlanChangeConfirmDto,
   PlanConfirmDto,
-  PlanTierDto,
+  PlanKeyDto,
 } from '@gitroom/nestjs-libraries/dtos/billing/paypal.plan.dto';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -59,6 +68,7 @@ let fake: {
   products: number;
   plans: Map<string, { product_id: string; price: string; body: any }>;
   subscriptions: Map<string, FakeSubscription>;
+  orders: Map<string, { id: string; custom_id: string; amount: any; captureId?: string }>;
   transactions: Map<string, { id: string; status: string; time: string }[]>;
   cached: Map<string, { status: number; body: unknown }>;
   failing: Set<string>;
@@ -144,6 +154,36 @@ const paypal = (
       links: [{ rel: 'approve', href: `https://paypal.test/approve/${id}` }],
     });
   }
+  if (method === 'POST' && path === '/v2/checkout/orders') {
+    const id = nextId('ORD');
+    const unit = body.purchase_units[0];
+    fake.orders.set(id, { id, custom_id: unit.custom_id, amount: unit.amount });
+    return answer(201, {
+      id,
+      status: 'PAYER_ACTION_REQUIRED',
+      links: [{ rel: 'payer-action', href: `https://paypal.test/pay/${id}` }],
+    });
+  }
+  match = path.match(/^\/v2\/checkout\/orders\/([^/]+)(\/capture)?$/);
+  if (match && fake.orders.has(match[1])) {
+    const order = fake.orders.get(match[1])!;
+    if (method === 'POST' && match[2]) {
+      order.captureId = order.captureId ?? nextId('CAP');
+      return answer(201, { id: order.id, status: 'COMPLETED' });
+    }
+    return reply(res, 200, {
+      id: order.id,
+      purchase_units: [
+        {
+          payments: {
+            captures: order.captureId
+              ? [{ id: order.captureId, status: 'COMPLETED', amount: order.amount }]
+              : [],
+          },
+        },
+      ],
+    });
+  }
   match = path.match(/^\/v1\/billing\/subscriptions\/([^/]+)(\/[a-z]+)?$/);
   if (match) {
     const subscription = fake.subscriptions.get(match[1]);
@@ -182,6 +222,7 @@ const resetFake = () => {
     products: 0,
     plans: new Map(),
     subscriptions: new Map(),
+    orders: new Map(),
     transactions: new Map(),
     cached: new Map(),
     failing: new Set(),
@@ -238,7 +279,8 @@ const saleEvent = (
   subscriptionId: string | undefined,
   saleId = 'SALE-' + randomUUID(),
   id = 'WH-' + randomUUID(),
-  createTime = new Date().toISOString()
+  createTime = new Date().toISOString(),
+  totalCents?: number
 ): PaypalEvent => ({
   id,
   event_type: 'PAYMENT.SALE.COMPLETED',
@@ -247,6 +289,9 @@ const saleEvent = (
     id: saleId,
     state: 'completed',
     create_time: createTime,
+    ...(totalCents === undefined
+      ? {}
+      : { amount: { total: (totalCents / 100).toFixed(2), currency: 'USD' } }),
     ...(subscriptionId ? { billing_agreement_id: subscriptionId } : {}),
   },
   create_time: createTime,
@@ -274,9 +319,13 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
     'PAYPAL_WEBHOOK_ID',
     'FRONTEND_URL',
   ];
-  // The pricing file's tiers as they are before any test edits them: the objects, and a copy of their values.
-  const originalTiers = [...PRICING.tiers];
-  const savedTiers = JSON.stringify(PRICING.tiers);
+  // The pricing file's plans as they are before any test edits them: the objects, and a copy of their values.
+  const originalPlans = [...PRICING.plans];
+  const savedPlans = JSON.stringify(PRICING.plans);
+  // The plans that cost money, as the file has them now: the ones with a PayPal plan.
+  const paid = () => PRICING.plans.filter((plan) => plan.priceCents > 0);
+  // The credits one month of a plan grants: its videos at the Advanced rate.
+  const creditsOf = (plan: { videos: number }) => plan.videos * PRICING.levels.heavy;
 
   interface Wired {
     service: PaypalSubscriptionsService;
@@ -298,20 +347,32 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
       client,
       new PaypalEventsRepository(new PrismaTransaction(prisma), repo)
     );
+    const pricing = new PricingService(new PricingRepository(repo));
+    const grants = new CreditGrantsService(
+      creditsRepository,
+      new CreditGrantsRepository(moneyScope)
+    );
     const service = new PaypalSubscriptionsService(
       client,
       intake,
       new PaypalSubscriptionsRepository(repo, repo, repo),
-      new PricingService(
-        new PricingRepository(new PrismaTransaction(prisma), repo, repo),
-        credits,
-        accounts
+      pricing,
+      grants,
+      accounts,
+      new VideosPurchaseService(
+        new VideosPurchaseRepository(repo, moneyScope),
+        client,
+        grants,
+        pricing,
+        intake,
+        accounts,
+        new CreditBalanceService(
+          accounts,
+          pricing,
+          new CreditBalanceRepository(moneyScope, repo, repo)
+        )
       ),
-      new CreditGrantsService(
-        creditsRepository,
-        new CreditGrantsRepository(moneyScope)
-      ),
-      accounts
+      { lowerToPlatformLimit: async () => undefined } as any
     );
     return {
       service,
@@ -340,15 +401,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
     const repo = new PrismaRepository<any>(apiService);
     const accounts = new AccountsService(new AccountsRepository(repo, repo, repo));
     const moneyScope = new MoneyScope(new PrismaTransaction(apiService), accounts);
-    await new PricingService(
-      new PricingRepository(new PrismaTransaction(apiService), repo, repo),
-      new CreditsService(
-        new CreditsRepository(moneyScope, repo, repo, repo),
-        accounts,
-        moneyScope
-      ),
-      accounts
-    ).sync();
+    await new PricingService(new PricingRepository(repo)).sync();
   });
 
   afterAll(async () => {
@@ -371,8 +424,8 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
 
   beforeEach(async () => {
     resetFake();
-    PRICING.tiers.splice(0, PRICING.tiers.length, ...originalTiers);
-    originalTiers.forEach((t, i) => Object.assign(t, JSON.parse(savedTiers)[i]));
+    PRICING.plans.splice(0, PRICING.plans.length, ...originalPlans);
+    originalPlans.forEach((t, i) => Object.assign(t, JSON.parse(savedPlans)[i]));
     process.env.PAYPAL_API_BASE = baseUrl;
     process.env.PAYPAL_CLIENT_ID = 'client-id';
     process.env.PAYPAL_CLIENT_SECRET = 'client-secret';
@@ -421,8 +474,8 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
     return user.id;
   };
 
-  const tier = PRICING.tiers[0];
-  const otherTier = PRICING.tiers[1];
+  const tier = PRICING.plans.find((plan) => plan.key === 'EDIT_1W')!;
+  const otherTier = PRICING.plans.find((plan) => plan.key === 'EDIT_2W')!;
   const buckets = (accountId: string) =>
     worker.creditBucket.findMany({ where: { accountId } });
   const planKeyOf = async (accountId: string) =>
@@ -434,13 +487,13 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
   const subscribed = async (
     w: Wired,
     ws: Awaited<ReturnType<typeof workspace>>,
-    tierKey = tier.key,
+    planKey = tier.key,
     next = inDays(30)
   ) => {
     const { subscriptionId } = await w.service.subscribe(
       ws.organizationId,
       ws.ownerId,
-      tierKey
+      planKey
     );
     const stored = fake.subscriptions.get(subscriptionId)!;
     stored.status = 'ACTIVE';
@@ -467,21 +520,22 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
       it('creates one PayPal product and one monthly plan per tier of the pricing file, with its price, and stores their ids', async () => {
         await w().service.syncPlans();
 
-        expect(fake.products).toBe(PRICING.tiers.length);
-        expect(fake.plans.size).toBe(PRICING.tiers.length);
+        expect(fake.products).toBe(paid().length);
+        expect(fake.plans.size).toBe(paid().length);
         const rows = await worker.paypalPlan.findMany();
-        expect(rows.map((r) => r.tierKey).sort()).toEqual(
-          PRICING.tiers.map((t) => t.key).sort()
+        expect(rows.map((r) => r.planKey).sort()).toEqual(
+          paid().map((t) => t.key).sort()
         );
-        for (const t of PRICING.tiers) {
-          const row = rows.find((r) => r.tierKey === t.key)!;
-          expect(row.priceCents).toBe(t.monthlyPriceCents);
-          expect(row.currency).toBe(t.currency);
+        for (const t of paid()) {
+          const row = rows.find((r) => r.planKey === t.key)!;
+          expect(row.priceCents).toBe(t.priceCents);
+          expect(row.chargedCents).toBe(t.priceCents);
+          expect(row.currency).toBe('USD');
           const created = fake.plans.get(row.planId)!;
-          expect(created.price).toBe((t.monthlyPriceCents / 100).toFixed(2));
+          expect(created.price).toBe((t.priceCents / 100).toFixed(2));
           const cycle = created.body.billing_cycles[0];
           expect(cycle.frequency).toEqual({ interval_unit: 'MONTH', interval_count: 1 });
-          expect(cycle.pricing_scheme.fixed_price.currency_code).toBe(t.currency);
+          expect(cycle.pricing_scheme.fixed_price.currency_code).toBe('USD');
         }
       });
 
@@ -492,24 +546,88 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         await w().service.syncPlans();
 
         expect(fake.seen.length).toBe(before);
-        expect(await worker.paypalPlan.count()).toBe(PRICING.tiers.length);
+        expect(await worker.paypalPlan.count()).toBe(paid().length);
       });
 
-      it('updates the price of a tier whose price changed, keeping its plan and every other plan', async () => {
+      it('lowers the older, dearer plan of a tier to its new lower price (R16), creating no new plan for it', async () => {
         await w().service.syncPlans();
-        const before = await worker.paypalPlan.findFirst({ where: { tierKey: tier.key } });
-        PRICING.tiers[0].monthlyPriceCents += 100;
+        const before = await worker.paypalPlan.findFirst({ where: { planKey: tier.key } });
+        tier.priceCents -= 100;
 
         await w().service.syncPlans();
 
-        const after = await worker.paypalPlan.findFirst({ where: { tierKey: tier.key } });
-        expect(after!.planId).toBe(before!.planId);
-        expect(after!.priceCents).toBe(tier.monthlyPriceCents);
-        expect(fake.plans.get(after!.planId)!.price).toBe(
-          (tier.monthlyPriceCents / 100).toFixed(2)
-        );
+        const rows = await worker.paypalPlan.findMany({ where: { planKey: tier.key } });
+        const older = rows.find((r) => r.planId === before!.planId)!;
+        const current = rows.find((r) => r.priceCents === tier.priceCents)!;
+        expect(rows).toHaveLength(2);
+        // the older plan keeps its name (created price) and now charges the new price at PayPal
+        expect(older.priceCents).toBe(tier.priceCents + 100);
+        expect(older.chargedCents).toBe(tier.priceCents);
+        expect(fake.plans.get(older.planId)!.price).toBe((tier.priceCents / 100).toFixed(2));
+        expect(fake.plans.get(current.planId)!.price).toBe((tier.priceCents / 100).toFixed(2));
+        const updates = calls('POST', '/v1/billing/plans/');
+        expect(updates).toHaveLength(1);
+        expect(updates[0].url).toBe(`/v1/billing/plans/${older.planId}/update-pricing-schemes`);
+      });
+
+      it('touches no other plan when a price is lowered, and does not repeat the update on the next sync', async () => {
+        await w().service.syncPlans();
+        const others = (await worker.paypalPlan.findMany()).filter((r) => r.planKey !== tier.key);
+        tier.priceCents -= 100;
+        await w().service.syncPlans();
+        const seen = fake.seen.length;
+
+        await w().service.syncPlans();
+
+        expect(fake.seen.length).toBe(seen);
+        for (const other of others) {
+          expect(fake.plans.get(other.planId)!.price).toBe((other.priceCents / 100).toFixed(2));
+        }
         expect(calls('POST', '/v1/billing/plans/')).toHaveLength(1);
-        expect(fake.plans.size).toBe(PRICING.tiers.length);
+      });
+
+      it('creates a new plan for a higher price and touches the older plan not at all (R16)', async () => {
+        await w().service.syncPlans();
+        const before = await worker.paypalPlan.findFirst({ where: { planKey: tier.key } });
+        const older = tier.priceCents;
+        tier.priceCents += 100;
+
+        await w().service.syncPlans();
+
+        const rows = await worker.paypalPlan.findMany({ where: { planKey: tier.key } });
+        expect(rows.map((r) => r.priceCents).sort()).toEqual([older, tier.priceCents]);
+        expect(fake.plans.get(before!.planId)!.price).toBe((older / 100).toFixed(2));
+        expect(calls('POST', '/v1/billing/plans/')).toHaveLength(0);
+        expect(fake.plans.size).toBe(paid().length + 1);
+      });
+
+      it('leaves an older, cheaper plan alone when the price falls but stays above it', async () => {
+        await w().service.syncPlans();
+        const cheapest = tier.priceCents;
+        tier.priceCents += 200;
+        await w().service.syncPlans();
+        tier.priceCents -= 100;
+        fake.seen.length = 0;
+
+        await w().service.syncPlans();
+
+        const rows = await worker.paypalPlan.findMany({ where: { planKey: tier.key } });
+        const dearest = rows.find((r) => r.priceCents === cheapest + 200)!;
+        const cheap = rows.find((r) => r.priceCents === cheapest)!;
+        expect(dearest.chargedCents).toBe(cheapest + 100);
+        expect(cheap.chargedCents).toBe(cheapest);
+        expect(fake.plans.get(cheap.planId)!.price).toBe((cheapest / 100).toFixed(2));
+        expect(calls('POST', '/v1/billing/plans/')).toHaveLength(1);
+      });
+
+      it('refuses to sell a plan again at a price its own subscribers were lowered below, until a new price is set', async () => {
+        await w().service.syncPlans();
+        const first = tier.priceCents;
+        tier.priceCents -= 100;
+        await w().service.syncPlans();
+        tier.priceCents = first;
+
+        await expect(w().service.syncPlans()).rejects.toThrow(/does not charge/);
       });
 
       it('leaves one plan per tier when two processes sync at once', async () => {
@@ -517,8 +635,8 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
 
         await Promise.all([w().service.syncPlans(), other.service.syncPlans()]);
 
-        expect(await worker.paypalPlan.count()).toBe(PRICING.tiers.length);
-        expect(fake.plans.size).toBe(PRICING.tiers.length);
+        expect(await worker.paypalPlan.count()).toBe(paid().length);
+        expect(fake.plans.size).toBe(paid().length);
       });
 
       it('is refused with BILLING_NOT_CONFIGURED (503) while PayPal is not configured', async () => {
@@ -536,7 +654,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
       it('creates the plans at start-up when PayPal is configured', async () => {
         await w().service.onModuleInit();
 
-        expect(await worker.paypalPlan.count()).toBe(PRICING.tiers.length);
+        expect(await worker.paypalPlan.count()).toBe(paid().length);
       });
 
       it('does not call PayPal at start-up when it is not configured', async () => {
@@ -567,7 +685,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
 
         const result = await w().service.subscribe(ws.organizationId, ws.ownerId, tier.key);
 
-        const plan = await worker.paypalPlan.findFirst({ where: { tierKey: tier.key } });
+        const plan = await worker.paypalPlan.findFirst({ where: { planKey: tier.key } });
         const [call] = calls('POST', '/v1/billing/subscriptions');
         expect(call.body.plan_id).toBe(plan!.planId);
         expect(call.body.custom_id).toBe(ws.accountId);
@@ -581,10 +699,13 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         expect(row).toMatchObject({
           externalId: result.subscriptionId,
           provider: 'paypal',
-          tierKey: tier.key,
+          planKey: tier.key,
           status: 'APPROVAL_PENDING',
           currentPeriodEnd: null,
           cancelAtPeriodEnd: false,
+          // the price and videos of today's plan are locked for this subscriber (R16, R17)
+          lockedPriceCents: tier.priceCents,
+          lockedVideos: tier.videos,
         });
         expect(await planKeyOf(ws.accountId)).toBe('FREE');
       });
@@ -632,7 +753,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         expect(second.subscriptionId).not.toBe(first.subscriptionId);
         const row = await worker.billingSubscription.findMany({ where: { accountId: ws.accountId } });
         expect(row).toHaveLength(1);
-        expect(row[0]).toMatchObject({ externalId: second.subscriptionId, tierKey: otherTier.key });
+        expect(row[0]).toMatchObject({ externalId: second.subscriptionId, planKey: otherTier.key });
       });
 
       it('is refused with BILLING_NOT_CONFIGURED (503) while PayPal is not configured', async () => {
@@ -654,10 +775,10 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
 
         const view = await w().controller.plans(second as any);
 
-        expect(view.current).toMatchObject({ accountId: ws.accountId, tierKey: tier.key, status: 'ACTIVE' });
+        expect(view.current).toMatchObject({ accountId: ws.accountId, planKey: tier.key, status: 'ACTIVE' });
         // each tier of the file, plus the app features it grants (api.entitlements, E4)
         expect(view.tiers).toEqual(
-          PRICING.tiers.map((t) => ({ ...t, features: expect.any(Array) }))
+          paid().map((t) => ({ ...t, currency: 'USD', features: expect.any(Array) }))
         );
       });
     });
@@ -673,10 +794,11 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         expect(view).toEqual({
           accountId: ws.accountId,
           provider: 'paypal',
-          tierKey: tier.key,
+          planKey: tier.key,
           status: 'ACTIVE',
           currentPeriodEnd: next.toISOString(),
           cancelAtPeriodEnd: false,
+          pendingPlanKey: null,
         });
         expect((await worker.billingSubscription.findUnique({ where: { externalId: id } }))!.status).toBe('ACTIVE');
         expect(await planKeyOf(ws.accountId)).toBe(tier.key);
@@ -723,96 +845,225 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
       });
     });
 
-    describe('changeTier', () => {
-      it('asks PayPal to revise the subscription to the new tier\'s plan and returns the approve link, leaving the tier until PayPal reports the change', async () => {
+    describe('changing plan', () => {
+      const pending = (accountId: string) =>
+        worker.billingSubscription.findUnique({ where: { accountId } });
+      const reported = async (planKey: string) =>
+        (await worker.paypalPlan.findFirst({ where: { planKey } }))!.planId;
+
+      it('going down asks PayPal to bill the new plan from the next period and changes nothing else until the sale of that period (R10)', async () => {
         const ws = await workspace();
-        const id = await subscribed(w(), ws);
-
-        const result = await w().service.changeTier(ws.organizationId, ws.ownerId, otherTier.key);
-
-        const plan = await worker.paypalPlan.findFirst({ where: { tierKey: otherTier.key } });
-        const [call] = calls('POST', `/v1/billing/subscriptions/${id}/revise`);
-        expect(call.body.plan_id).toBe(plan!.planId);
-        expect(result).toEqual({ approveUrl: `https://paypal.test/revise/${id}` });
-        expect((await w().service.getForAccount(ws.accountId))!.tierKey).toBe(tier.key);
-        expect(await planKeyOf(ws.accountId)).toBe(tier.key);
-      });
-
-      it('returns no approve link when PayPal asks for none', async () => {
-        const ws = await workspace();
-        await subscribed(w(), ws);
+        const id = await subscribed(w(), ws, otherTier.key);
+        await w().service.onModuleInit();
         fake.approveOnRevise = false;
 
-        expect(await w().service.changeTier(ws.organizationId, ws.ownerId, otherTier.key)).toEqual({
+        const answer = await w().service.change(ws.organizationId, ws.ownerId, tier.key);
+
+        const [call] = calls('POST', `/v1/billing/subscriptions/${id}/revise`);
+        expect(call.body.plan_id).toBe(await reported(tier.key));
+        expect(answer).toMatchObject({
           approveUrl: null,
+          preview: { direction: 'down', payNowCents: 0, videosNow: 0 },
         });
+        expect(await planKeyOf(ws.accountId)).toBe(otherTier.key);
+        expect(await pending(ws.accountId)).toMatchObject({
+          planKey: otherTier.key,
+          pendingPlanKey: tier.key,
+          lockedPriceCents: otherTier.priceCents,
+        });
+        expect(calls('POST', '/v2/checkout/orders')).toEqual([]);
+
+        // PayPal still reports the old plan, then bills the new one
+        await w().service.syncFromPaypal(id);
+        expect(await planKeyOf(ws.accountId)).toBe(otherTier.key);
+        fake.subscriptions.get(id)!.plan_id = await reported(tier.key);
+        await w().service.syncFromPaypal(id);
+        expect(await planKeyOf(ws.accountId)).toBe(otherTier.key);
+
+        await w().intake.process(saleEvent(id, undefined, undefined, undefined, tier.priceCents));
+
+        expect(await planKeyOf(ws.accountId)).toBe(tier.key);
+        expect(await pending(ws.accountId)).toMatchObject({
+          planKey: tier.key,
+          pendingPlanKey: null,
+          lockedPriceCents: tier.priceCents,
+          lockedVideos: tier.videos,
+        });
+        const [bucket, ...rest] = await buckets(ws.accountId);
+        expect(rest).toEqual([]);
+        expect(bucket.initial).toBe(creditsOf(tier));
       });
 
-      it('does nothing for the tier the account is already on', async () => {
+      it('going up charges the price difference in one PayPal order and grants the extra videos once, when it is captured (R9)', async () => {
         const ws = await workspace();
-        await subscribed(w(), ws);
+        const next = inDays(20);
+        const id = await subscribed(w(), ws, tier.key, next);
+        await w().service.onModuleInit();
+        await w().intake.process(saleEvent(id, undefined, undefined, undefined, tier.priceCents));
+        const planBucket = (await buckets(ws.accountId))[0];
+        const payNow = otherTier.priceCents - tier.priceCents;
+        const videosNow = otherTier.videos - tier.videos;
 
-        expect(await w().service.changeTier(ws.organizationId, ws.ownerId, tier.key)).toEqual({
-          approveUrl: null,
+        const answer = await w().service.change(ws.organizationId, ws.ownerId, otherTier.key);
+
+        const [orderCall] = calls('POST', '/v2/checkout/orders');
+        expect(orderCall.body.purchase_units[0].amount).toEqual({
+          currency_code: 'USD',
+          value: (payNow / 100).toFixed(2),
         });
-        expect(calls('POST', '/v1/billing/subscriptions/').filter((c) => c.url.endsWith('/revise'))).toEqual([]);
-      });
+        expect(answer.preview).toMatchObject({ direction: 'up', payNowCents: payNow, videosNow });
+        expect(answer.approveUrl).toContain('https://paypal.test/pay/');
+        // nothing moves until the payment is captured
+        expect(await buckets(ws.accountId)).toHaveLength(1);
+        expect(await planKeyOf(ws.accountId)).toBe(tier.key);
+        expect(calls('POST', `/v1/billing/subscriptions/${id}/revise`)).toEqual([]);
 
-      it('follows the plan PayPal reports afterwards: the next sync stores the new tier', async () => {
-        const ws = await workspace();
-        const id = await subscribed(w(), ws);
-        await w().service.changeTier(ws.organizationId, ws.ownerId, otherTier.key);
-        const plan = await worker.paypalPlan.findFirst({ where: { tierKey: otherTier.key } });
-        fake.subscriptions.get(id)!.plan_id = plan!.planId;
+        const orderId = [...fake.orders.keys()][0];
+        const confirmed = await w().service.confirmChange(ws.organizationId, ws.ownerId, orderId);
+        // the notice of the same capture and a second return change nothing
+        const captureId = fake.orders.get(orderId)!.captureId!;
+        await w().intake.process({
+          id: 'WH-' + randomUUID(),
+          event_type: 'PAYMENT.CAPTURE.COMPLETED',
+          resource_type: 'capture',
+          resource: { id: captureId, custom_id: orderCall.body.purchase_units[0].custom_id },
+          create_time: new Date().toISOString(),
+        });
+        await w().service.confirmChange(ws.organizationId, ws.ownerId, orderId);
 
-        const view = await w().service.syncFromPaypal(id);
+        expect(confirmed).toEqual({ granted: videosNow, approveUrl: null });
+        const extra = (await buckets(ws.accountId)).filter((bucket) => bucket.type === 'EXTRA');
+        expect(extra).toHaveLength(1);
+        expect(extra[0]).toMatchObject({
+          initial: videosNow * PRICING.levels.heavy,
+          unitPriceCents: Math.floor(payNow / videosNow),
+          grantKey: expect.stringMatching(/^order:/),
+        });
+        expect(extra[0].expiresAt).toEqual(planBucket.expiresAt);
+        expect(await planKeyOf(ws.accountId)).toBe(otherTier.key);
+        expect(await pending(ws.accountId)).toMatchObject({
+          planKey: otherTier.key,
+          pendingPlanKey: otherTier.key,
+          lockedPriceCents: otherTier.priceCents,
+          lockedVideos: otherTier.videos,
+        });
+        expect(calls('POST', `/v1/billing/subscriptions/${id}/revise`)).toHaveLength(1);
+        expect(
+          (await worker.videoOrder.findFirst({ where: { paypalOrderId: orderId } }))!
+        ).toMatchObject({ kind: 'upgrade', status: 'CAPTURED', captureId, targetPlanKey: otherTier.key });
 
-        expect(view.tierKey).toBe(otherTier.key);
+        // PayPal bills the old plan until the next period: it must not put the account back
+        await w().service.syncFromPaypal(id);
         expect(await planKeyOf(ws.accountId)).toBe(otherTier.key);
       });
 
-      it('answers NO_SUBSCRIPTION (404), UNKNOWN_TIER (400) and NOT_ACCOUNT_OWNER (403) as declared', async () => {
+      it('the next sale, billed on the new plan, grants the new plan\'s videos and ends the wait', async () => {
         const ws = await workspace();
-        const none = await failure(w().service.changeTier(ws.organizationId, ws.ownerId, otherTier.key));
-        expect([none.getStatus(), bodyOf(none).code]).toEqual([404, 'NO_SUBSCRIPTION']);
+        const id = await subscribed(w(), ws, tier.key, inDays(20));
+        await w().service.onModuleInit();
+        await w().service.change(ws.organizationId, ws.ownerId, otherTier.key);
+        await w().service.confirmChange(ws.organizationId, ws.ownerId, [...fake.orders.keys()][0]);
+        fake.subscriptions.get(id)!.plan_id = await reported(otherTier.key);
+        fake.subscriptions.get(id)!.billing_info.next_billing_time = inDays(50).toISOString();
 
+        await w().intake.process(saleEvent(id, undefined, undefined, undefined, otherTier.priceCents));
+
+        expect(await pending(ws.accountId)).toMatchObject({ planKey: otherTier.key, pendingPlanKey: null });
+        const plan = (await buckets(ws.accountId)).filter((bucket) => bucket.type === 'PLAN');
+        expect(plan.map((bucket) => bucket.initial)).toEqual([creditsOf(otherTier)]);
+      });
+
+      it('from Free is the normal subscribe flow with the preview next to the approve link', async () => {
+        const ws = await workspace();
+
+        const answer = await w().service.change(ws.organizationId, ws.ownerId, tier.key);
+
+        expect(answer.approveUrl).toContain('https://paypal.test/approve/');
+        expect(answer.preview).toMatchObject({
+          direction: 'up',
+          payNowCents: tier.priceCents,
+          videosNow: tier.videos,
+        });
+        expect(calls('POST', '/v1/billing/subscriptions')).toHaveLength(1);
+        expect(calls('POST', '/v2/checkout/orders')).toEqual([]);
+      });
+
+      it('answers UNKNOWN_TIER (400), FREE_PLAN (400), SAME_PLAN (409) and NOT_ACCOUNT_OWNER (403) as declared', async () => {
+        const ws = await workspace();
         await subscribed(w(), ws);
-        const unknown = await failure(w().service.changeTier(ws.organizationId, ws.ownerId, 'GOLD'));
-        expect([unknown.getStatus(), bodyOf(unknown).code]).toEqual([400, 'UNKNOWN_TIER']);
 
+        const unknown = await failure(w().service.change(ws.organizationId, ws.ownerId, 'GOLD'));
+        expect([unknown.getStatus(), bodyOf(unknown).code]).toEqual([400, 'UNKNOWN_TIER']);
+        const free = await failure(w().service.change(ws.organizationId, ws.ownerId, 'FREE'));
+        expect([free.getStatus(), bodyOf(free).code]).toEqual([400, 'FREE_PLAN']);
+        const same = await failure(w().service.change(ws.organizationId, ws.ownerId, tier.key));
+        expect([same.getStatus(), bodyOf(same).code]).toEqual([409, 'SAME_PLAN']);
         const other = await member(ws.organizationId);
-        const notOwner = await failure(w().service.changeTier(ws.organizationId, other, otherTier.key));
+        const notOwner = await failure(w().service.change(ws.organizationId, other, otherTier.key));
         expect([notOwner.getStatus(), bodyOf(notOwner).code]).toEqual([403, 'NOT_ACCOUNT_OWNER']);
+      });
+
+      it('answers the preview of a move without changing anything', async () => {
+        const ws = await workspace();
+        await subscribed(w(), ws);
+
+        const answer = await w().service.preview(ws.organizationId, ws.ownerId, otherTier.key);
+
+        expect(answer).toMatchObject({
+          direction: 'up',
+          payNowCents: otherTier.priceCents - tier.priceCents,
+          videosNow: otherTier.videos - tier.videos,
+        });
+        expect(calls('POST', '/v2/checkout/orders')).toEqual([]);
+        expect(await planKeyOf(ws.accountId)).toBe(tier.key);
       });
     });
 
     describe('cancel', () => {
-      it('cancels at PayPal and keeps the tier until the paid period ends', async () => {
+      it('cancels at PayPal and answers the day the plan runs until, keeping the plan and every bucket (R14)', async () => {
         const ws = await workspace();
         const next = inDays(20);
         const id = await subscribed(w(), ws, tier.key, next);
+        await w().service.onModuleInit();
+        await w().intake.process(saleEvent(id));
+        const bucketsBefore = await buckets(ws.accountId);
 
-        const view = await w().service.cancel(ws.organizationId, ws.ownerId);
+        const answer = await w().service.cancel(ws.organizationId, ws.ownerId);
 
         expect(calls('POST', `/v1/billing/subscriptions/${id}/cancel`)).toHaveLength(1);
-        expect(view).toMatchObject({
+        expect(answer).toEqual({
+          runsUntil: next.toISOString().slice(0, 10),
+          sentence: expect.stringContaining(PRICING.billing.cancelText.split('{date}')[0]),
+        });
+        expect(await w().service.getForAccount(ws.accountId)).toMatchObject({
           status: 'CANCELLED',
           cancelAtPeriodEnd: true,
           currentPeriodEnd: next.toISOString(),
-          tierKey: tier.key,
+          planKey: tier.key,
         });
         expect(await planKeyOf(ws.accountId)).toBe(tier.key);
+        expect(await buckets(ws.accountId)).toEqual(bucketsBefore);
       });
 
-      it('answers a repeated cancel with the cancelled subscription and no second call to PayPal', async () => {
+      it('answers a repeated cancel with the same day and no second call to PayPal', async () => {
         const ws = await workspace();
         const id = await subscribed(w(), ws);
-        await w().service.cancel(ws.organizationId, ws.ownerId);
+        const first = await w().service.cancel(ws.organizationId, ws.ownerId);
 
         const again = await w().service.cancel(ws.organizationId, ws.ownerId);
 
-        expect(again.status).toBe('CANCELLED');
+        expect(again).toEqual(first);
         expect(calls('POST', `/v1/billing/subscriptions/${id}/cancel`)).toHaveLength(1);
+      });
+
+      it('answers NOT_ACTIVE (409) for a subscription that was never approved', async () => {
+        const ws = await workspace();
+        await w().service.subscribe(ws.organizationId, ws.ownerId, tier.key);
+
+        const err = await failure(w().service.cancel(ws.organizationId, ws.ownerId));
+
+        expect([err.getStatus(), bodyOf(err).code, typeof bodyOf(err).message]).toEqual([409, 'NOT_ACTIVE', 'string']);
+        expect(calls('POST', '/cancel')).toHaveLength(0);
       });
 
       it('answers NO_SUBSCRIPTION (404) without one and NOT_ACCOUNT_OWNER (403) for a member', async () => {
@@ -847,23 +1098,92 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         await w().service.onModuleInit();
       });
 
-      it('grants the tier\'s monthly credits once, as a GRANT that expires when the next period starts, under paypal:event:{id}', async () => {
+      it('grants the plan\'s videos once, as a PLAN bucket for the paid month that lasts one more month (R11), under plan:{subscription}:{period start}', async () => {
         const ws = await workspace();
         const next = inDays(30);
         const id = await subscribed(w(), ws, tier.key, next);
-        const event = saleEvent(id);
+        const saleTime = new Date().toISOString();
+        const event = saleEvent(id, undefined, undefined, saleTime, tier.priceCents);
 
         expect(await w().intake.process(event)).toBe('processed');
 
         const [bucket, ...rest] = await buckets(ws.accountId);
         expect(rest).toEqual([]);
         expect(bucket).toMatchObject({
-          type: 'GRANT',
-          initial: tier.monthlyCredits,
-          remaining: tier.monthlyCredits,
-          grantKey: `paypal:event:${event.id}`,
+          type: 'PLAN',
+          initial: creditsOf(tier),
+          remaining: creditsOf(tier),
+          grantKey: `plan:${id}:${saleTime}`,
+          unitPriceCents: Math.floor(tier.priceCents / tier.videos),
         });
-        expect(bucket.expiresAt!.toISOString()).toBe(next.toISOString());
+        expect(bucket.periodStart!.toISOString()).toBe(saleTime);
+        expect(bucket.expiresAt!.toISOString()).toBe(
+          dayjs(next).add(PRICING.video.carryOverPeriods, 'month').toDate().toISOString()
+        );
+        expect(planGrantKey(event)).toBe(bucket.grantKey);
+      });
+
+      it('stores the period start and the price paid on the subscription, the period start equal to the bucket\'s', async () => {
+        const ws = await workspace();
+        const id = await subscribed(w(), ws);
+        const saleTime = new Date().toISOString();
+
+        await w().intake.process(saleEvent(id, undefined, undefined, saleTime, 3650));
+
+        const row = await worker.billingSubscription.findUnique({ where: { accountId: ws.accountId } });
+        const [bucket] = await buckets(ws.accountId);
+        expect(row!.pricePaidCents).toBe(3650);
+        expect(row!.periodStart!.toISOString()).toBe(saleTime);
+        expect(row!.periodStart).toEqual(bucket.periodStart);
+        expect(bucket.unitPriceCents).toBe(Math.floor(3650 / tier.videos));
+      });
+
+      it('never moves the stored period back when an older sale is replayed', async () => {
+        const ws = await workspace();
+        const id = await subscribed(w(), ws);
+        const newer = new Date().toISOString();
+        const older = new Date(Date.now() - DAY).toISOString();
+        await w().intake.process(saleEvent(id, undefined, undefined, newer));
+
+        await w().intake.process(saleEvent(id, undefined, undefined, older));
+
+        const row = await worker.billingSubscription.findUnique({ where: { accountId: ws.accountId } });
+        expect(row!.periodStart!.toISOString()).toBe(newer);
+        expect(await buckets(ws.accountId)).toHaveLength(2);
+      });
+
+      it('grants once when the same paid period arrives under two event ids', async () => {
+        const ws = await workspace();
+        const id = await subscribed(w(), ws);
+        const saleTime = new Date().toISOString();
+
+        await w().intake.process(saleEvent(id, 'SALE-1', undefined, saleTime));
+        await w().intake.process(saleEvent(id, 'SALE-1', undefined, saleTime));
+
+        expect(await buckets(ws.accountId)).toHaveLength(1);
+      });
+
+      it('grants nothing for a post plan, which has no videos, but still records the period', async () => {
+        const ws = await workspace();
+        const post = PRICING.plans.find((plan) => plan.kind === 'post')!;
+        const id = await subscribed(w(), ws, post.key);
+
+        await w().intake.process(saleEvent(id, undefined, undefined, undefined, post.priceCents));
+
+        expect(await buckets(ws.accountId)).toEqual([]);
+        const row = await worker.billingSubscription.findUnique({ where: { accountId: ws.accountId } });
+        expect(row!.pricePaidCents).toBe(post.priceCents);
+        expect(row!.periodStart).not.toBeNull();
+        expect(await planKeyOf(ws.accountId)).toBe(post.key);
+      });
+
+      it('sets the account on the plan it paid for', async () => {
+        const ws = await workspace();
+        const id = await subscribed(w(), ws);
+
+        await w().intake.process(saleEvent(id));
+
+        expect(await planKeyOf(ws.accountId)).toBe(tier.key);
       });
 
       it('grants nothing more for a duplicate delivery of the event id', async () => {
@@ -890,8 +1210,8 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
       it('grants again for the next renewal, which is another event id', async () => {
         const ws = await workspace();
         const id = await subscribed(w(), ws);
-        await w().intake.process(saleEvent(id));
-        await w().intake.process(saleEvent(id));
+        await w().intake.process(saleEvent(id, undefined, undefined, new Date(Date.now() - 2000).toISOString()));
+        await w().intake.process(saleEvent(id, undefined, undefined, new Date(Date.now() - 1000).toISOString()));
 
         const all = await buckets(ws.accountId);
         expect(all).toHaveLength(2);
@@ -921,7 +1241,7 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         await w().intake.process(event);
 
         const [bucket] = await buckets(ws.accountId);
-        expect(bucket.initial).toBe(tier.monthlyCredits);
+        expect(bucket.initial).toBe(creditsOf(tier));
       });
 
       it('looks for the sale in the subscription\'s transactions around its time', async () => {
@@ -946,36 +1266,69 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         expect(await buckets(ws.accountId)).toHaveLength(1);
       });
 
-      it('uses the credits of the pricing file at the time of the sale, and never alters a grant already made', async () => {
+      it('gives the higher of the videos signed up for and today\'s (R17), and never alters a grant already made', async () => {
         const ws = await workspace();
         const id = await subscribed(w(), ws);
-        const first = saleEvent(id);
+        const first = saleEvent(id, undefined, undefined, new Date(Date.now() - 2000).toISOString());
         await w().intake.process(first);
-        PRICING.tiers[0].monthlyCredits += 50;
+        tier.videos += 1;
+
+        await w().intake.process(saleEvent(id, undefined, undefined, new Date(Date.now() - 1000).toISOString()));
+
+        const all = await buckets(ws.accountId);
+        expect(all.find((b) => b.grantKey === planGrantKey(first))!.initial).toBe(savedTierCredits());
+        expect(all.filter((b) => b.initial === savedTierCredits() + PRICING.levels.heavy)).toHaveLength(1);
+      });
+
+      it('keeps the videos signed up for when the file lists fewer today (R17)', async () => {
+        const ws = await workspace();
+        const id = await subscribed(w(), ws);
+        tier.videos -= 1;
 
         await w().intake.process(saleEvent(id));
 
-        const all = await buckets(ws.accountId);
-        expect(all.find((b) => b.grantKey === `paypal:event:${first.id}`)!.initial).toBe(
-          savedTierCredits()
-        );
-        expect(all.filter((b) => b.initial === savedTierCredits() + 50)).toHaveLength(1);
+        const [bucket] = await buckets(ws.accountId);
+        expect(bucket.initial).toBe(savedTierCredits());
+      });
+
+      it('stamps the unit price from what the subscriber paid, so a lowered price shows on the next bucket (R16)', async () => {
+        const ws = await workspace();
+        const id = await subscribed(w(), ws);
+        const signedAt = tier.priceCents;
+        tier.priceCents -= 400;
+        const paid = tier.priceCents;
+
+        await w().intake.process(saleEvent(id, undefined, undefined, undefined, paid));
+
+        const [bucket] = await buckets(ws.accountId);
+        expect(bucket.unitPriceCents).toBe(Math.floor(paid / tier.videos));
+        expect((await worker.billingSubscription.findUnique({ where: { accountId: ws.accountId } }))!.lockedPriceCents).toBe(signedAt);
+      });
+
+      it('falls back to the effective price when the sale carries no amount', async () => {
+        const ws = await workspace();
+        const id = await subscribed(w(), ws);
+
+        await w().intake.process(saleEvent(id));
+
+        const [bucket] = await buckets(ws.accountId);
+        expect(bucket.unitPriceCents).toBe(Math.floor(tier.priceCents / tier.videos));
       });
 
       it('grants the credits of the tier PayPal reports for the subscription now', async () => {
         const ws = await workspace();
         const id = await subscribed(w(), ws);
-        const plan = await worker.paypalPlan.findFirst({ where: { tierKey: otherTier.key } });
+        const plan = await worker.paypalPlan.findFirst({ where: { planKey: otherTier.key } });
         fake.subscriptions.get(id)!.plan_id = plan!.planId;
 
         await w().intake.process(saleEvent(id));
 
         const [bucket] = await buckets(ws.accountId);
-        expect(bucket.initial).toBe(otherTier.monthlyCredits);
+        expect(bucket.initial).toBe(creditsOf(otherTier));
         expect(await planKeyOf(ws.accountId)).toBe(otherTier.key);
       });
 
-      it('still grants when the cancellation was processed first, expiring one month after the sale', async () => {
+      it('still grants when the cancellation was processed first, expiring two months after the sale', async () => {
         const ws = await workspace();
         const id = await subscribed(w(), ws);
         await w().service.cancel(ws.organizationId, ws.ownerId);
@@ -985,9 +1338,9 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         await w().intake.process(event);
 
         const [bucket] = await buckets(ws.accountId);
-        expect(bucket.initial).toBe(tier.monthlyCredits);
+        expect(bucket.initial).toBe(creditsOf(tier));
         const expected = new Date(saleTime);
-        expected.setUTCMonth(expected.getUTCMonth() + 1);
+        expected.setUTCMonth(expected.getUTCMonth() + 1 + PRICING.video.carryOverPeriods);
         expect(Math.abs(bucket.expiresAt!.getTime() - expected.getTime())).toBeLessThan(2 * DAY);
       });
 
@@ -1044,11 +1397,11 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         expect(await buckets(ws.accountId)).toHaveLength(1);
       }, 30000);
 
-      it('fails the event, keeping it for a redelivery, when the tier left the pricing file', async () => {
+      it('fails the event, keeping it for a redelivery, when the plan left the pricing file', async () => {
         const ws = await workspace();
         const id = await subscribed(w(), ws);
         const event = saleEvent(id);
-        PRICING.tiers.splice(0, 1);
+        PRICING.plans.splice(PRICING.plans.indexOf(tier), 1);
 
         await expect(w().intake.process(event)).rejects.toThrow();
 
@@ -1268,13 +1621,13 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         const before = await w().controller.plans({ id: ws.organizationId } as any);
         // each tier of the file, plus the app features it grants (api.entitlements, E4)
         expect(before).toEqual({
-          tiers: PRICING.tiers.map((t) => ({ ...t, features: expect.any(Array) })),
+          tiers: paid().map((t) => ({ ...t, currency: 'USD', features: expect.any(Array) })),
           current: null,
         });
 
         await subscribed(w(), ws);
         const after = await w().controller.plans({ id: ws.organizationId } as any);
-        expect(after.current).toMatchObject({ tierKey: tier.key, status: 'ACTIVE' });
+        expect(after.current).toMatchObject({ planKey: tier.key, status: 'ACTIVE' });
       });
 
       it('runs subscribe, confirm, change and cancel for the signed-in owner', async () => {
@@ -1282,16 +1635,23 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         const org = { id: ws.organizationId } as any;
         const user = { id: ws.ownerId } as any;
 
-        const { subscriptionId, approveUrl } = await w().controller.subscribe(org, user, { tierKey: tier.key });
+        const { subscriptionId, approveUrl } = await w().controller.subscribe(org, user, { planKey: tier.key });
         expect(approveUrl).toContain(subscriptionId);
         fake.subscriptions.get(subscriptionId)!.status = 'ACTIVE';
         fake.subscriptions.get(subscriptionId)!.billing_info.next_billing_time = inDays(30).toISOString();
 
         expect((await w().controller.confirm(org, user, { subscriptionId })).status).toBe('ACTIVE');
-        expect(await w().controller.change(org, user, { tierKey: otherTier.key })).toEqual({
-          approveUrl: `https://paypal.test/revise/${subscriptionId}`,
+        const preview = await w().controller.preview(org, user, { planKey: otherTier.key });
+        expect(preview).toMatchObject({ direction: 'up', sentence: expect.any(String) });
+        const changed = await w().controller.change(org, user, { planKey: otherTier.key });
+        expect(changed).toEqual({ approveUrl: expect.stringContaining('https://paypal.test/pay/'), preview });
+        expect(
+          await w().controller.confirmChange(org, user, { orderId: [...fake.orders.keys()][0] })
+        ).toEqual({ granted: otherTier.videos - tier.videos, approveUrl: null });
+        expect(await w().controller.cancel(org, user)).toEqual({
+          runsUntil: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+          sentence: expect.any(String),
         });
-        expect((await w().controller.cancel(org, user)).status).toBe('CANCELLED');
       });
 
       it('refuses a member who is not the owner on every mutation with NOT_ACCOUNT_OWNER (403)', async () => {
@@ -1300,9 +1660,11 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         const user = { id: await member(ws.organizationId) } as any;
 
         for (const call of [
-          () => w().controller.subscribe(org, user, { tierKey: tier.key }),
+          () => w().controller.subscribe(org, user, { planKey: tier.key }),
           () => w().controller.confirm(org, user, { subscriptionId: 'I-1' }),
-          () => w().controller.change(org, user, { tierKey: tier.key }),
+          () => w().controller.preview(org, user, { planKey: tier.key }),
+          () => w().controller.change(org, user, { planKey: tier.key }),
+          () => w().controller.confirmChange(org, user, { orderId: 'ORD-1' }),
           () => w().controller.cancel(org, user),
         ]) {
           const err = await failure(call());
@@ -1315,11 +1677,17 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
   describe('request bodies', () => {
     const invalid = async (dto: object) => (await validate(dto)).length > 0;
 
-    it('needs a non-empty tierKey on subscribe and change', async () => {
-      expect(await invalid(Object.assign(new PlanTierDto(), { tierKey: 'STARTER' }))).toBe(false);
-      expect(await invalid(Object.assign(new PlanTierDto(), { tierKey: '' }))).toBe(true);
-      expect(await invalid(Object.assign(new PlanTierDto(), { tierKey: 7 }))).toBe(true);
-      expect(await invalid(new PlanTierDto())).toBe(true);
+    it('needs a non-empty planKey on subscribe, change and its preview', async () => {
+      expect(await invalid(Object.assign(new PlanKeyDto(), { planKey: 'POST_1' }))).toBe(false);
+      expect(await invalid(Object.assign(new PlanKeyDto(), { planKey: '' }))).toBe(true);
+      expect(await invalid(Object.assign(new PlanKeyDto(), { planKey: 7 }))).toBe(true);
+      expect(await invalid(new PlanKeyDto())).toBe(true);
+    });
+
+    it('needs a non-empty orderId to confirm a change', async () => {
+      expect(await invalid(Object.assign(new PlanChangeConfirmDto(), { orderId: 'ORD-1' }))).toBe(false);
+      expect(await invalid(Object.assign(new PlanChangeConfirmDto(), { orderId: '' }))).toBe(true);
+      expect(await invalid(new PlanChangeConfirmDto())).toBe(true);
     });
 
     it('needs a non-empty subscriptionId on confirm', async () => {
@@ -1329,8 +1697,12 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
     });
   });
 
-  // The first tier's monthly credits as the pricing file has them, before any test edits them.
+  // The credits of the first plan under test as the pricing file has them, before any test edits them.
   function savedTierCredits() {
-    return JSON.parse(savedTiers)[0].monthlyCredits as number;
+    return (
+      (JSON.parse(savedPlans) as { key: string; videos: number }[]).find(
+        (plan) => plan.key === 'EDIT_1W'
+      )!.videos * PRICING.levels.heavy
+    );
   }
 });

@@ -37,7 +37,6 @@ model Organization {
   submittedPost       Post[]               @relation("submittedForOrg")
   sets                Sets[]
   signatures          Signatures[]
-  subscription        Subscription?
   tags                Tags[]
   thirdParty          ThirdParty[]
   appCredentials      AppCredential[]
@@ -58,12 +57,15 @@ model Organization {
   planDays            PlanDay[]
   planInstantIdeas    PlanInstantIdea[]
   planSessions        PlanSession[]
+  missedSlots         MissedSlot[]
   slug                String?
   color               String?
   avatarUrl           String?
   timezone            String?
   locale              String?
   profile             Json?
+  // Whether a post is written for a slot nobody posted in (missed-slot posting, plans from the second post tier up)
+  missedSlotOn        Boolean              @default(true)
 
   @@unique([accountId, slug])
   @@index([profile], type: Gin)
@@ -337,7 +339,6 @@ model Clipping {
   maxClips       Int            @default(5)
   fit            String         @default("blur")
   integrations   String
-  creditsId      String?
   deletedAt      DateTime?
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
@@ -374,12 +375,8 @@ model ClippingClip {
 // foreign key (as MobileUpload.mediaId); one audio makes one caption. mode: auto | manual. status: PENDING | TRANSCRIBING |
 // GENERATING | READY | NO_SPEECH | FAILED (a String, as Clipping.status). userText is the plain caption typed on a manual
 // publish, integrationIds the channels the captions are written for, audioSeconds the length read from the audio's own
-// header (what the charge is worked out from). A transcript is plain text; segments are its timed pieces.
-// creditState: SETTLED (no hold waits: the default, and every job that ended without a held caption) | HELD (READY,
-// its credits held until the phone uses the caption) | COMMITTED (used) | RELEASED (thrown away unused) | INCLUDED
-// (an AI edit that reuses the transcript took it over). textCreditState is the same for the flat credit of the post text
-// (a separate hold): NONE (nothing held: the default, and a job that wrote no text) | HELD (the texts are written and
-// wait to be used) | COMMITTED (a post was made from them) | RELEASED (given back). Soft-deleted from the web page.
+// header. A transcript is plain text; segments are its timed pieces.
+// Soft-deleted from the web page. Captions cost nothing (R23): no credit is held for a caption.
 model AiCaption {
   id             String            @id @default(uuid())
   organizationId String
@@ -396,8 +393,6 @@ model AiCaption {
   segments       Json?
   language       String?
   audioSeconds   Int?
-  creditState    String            @default("SETTLED")
-  textCreditState String           @default("NONE")
   deletedAt      DateTime?
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
@@ -465,6 +460,9 @@ model AiVideoEdit {
   language       String?
   sourceSeconds  Int
   cost           Int
+  // the idempotency key of the credit charge that paid for this edit, when it is not the edit's own: a re-run of the
+  // same level on the same recording is free (R15) and points at the committed charge of the first run
+  creditKey      String?
   deletedAt      DateTime?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
@@ -803,25 +801,6 @@ model PlanDay {
   @@index([recordedById, recordedAt])
 }
 
-model Subscription {
-  id               String           @id @default(cuid())
-  organizationId   String           @unique
-  subscriptionTier SubscriptionTier
-  provider         String           @default("stripe")
-  identifier       String?
-  cancelAt         DateTime?
-  period           Period
-  totalChannels    Int
-  isLifetime       Boolean          @default(false)
-  createdAt        DateTime         @default(now())
-  updatedAt        DateTime         @updatedAt
-  deletedAt        DateTime?
-  organization     Organization     @relation(fields: [organizationId], references: [id])
-
-  @@index([organizationId])
-  @@index([deletedAt])
-}
-
 model Customer {
   id           String        @id @default(uuid())
   name         String
@@ -947,6 +926,12 @@ model Post {
   lastMessageId              String?
   intervalInDays             Int?
   error                      String?
+  // Where the post came from when it did not come from the calendar, e.g. 'missed_slot'
+  source                     String?
+  // The AI edit this post publishes, when it publishes one
+  aiEditId                   String?
+  // The rows one create request wrote share it (a post sent to several channels is one post for the daily limit)
+  batchId                    String?
   createdAt                  DateTime                  @default(now())
   updatedAt                  DateTime                  @updatedAt
   deletedAt                  DateTime?
@@ -977,6 +962,7 @@ model Post {
   @@index([updatedAt])
   @@index([releaseURL])
   @@index([integrationId])
+  @@index([aiEditId])
 }
 
 model Notifications {
@@ -1139,6 +1125,18 @@ model Webhooks {
 
   @@index([organizationId])
   @@index([deletedAt])
+}
+
+// One slot of a brand that missed-slot posting has handled: the slot's start. The unique pair is the claim that lets
+// only one tick write the slot's post, so a slot never gets more than one.
+model MissedSlot {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  slotAt         DateTime
+  createdAt      DateTime     @default(now())
+
+  @@unique([organizationId, slotAt])
 }
 
 model AutoPost {
@@ -2282,18 +2280,6 @@ enum State {
   DRAFT
 }
 
-enum SubscriptionTier {
-  STANDARD
-  PRO
-  TEAM
-  ULTIMATE
-}
-
-enum Period {
-  MONTHLY
-  YEARLY
-}
-
 enum Provider {
   LOCAL
   GITHUB
@@ -2366,45 +2352,13 @@ model Account {
 
 // Registry of every billable action. cost 0 means free but still logged.
 model CreditAction {
-  key           String               @id
-  cost          Int
-  unit          CreditUnit           @default(CALL)
-  version       Int                  @default(1)
-  description   String?
-  createdAt     DateTime             @default(now())
-  updatedAt     DateTime             @updatedAt
-  planOverrides CreditPlanOverride[]
-}
-
-model CreditPlanOverride {
-  id        String       @id @default(uuid())
-  planKey   String
-  actionKey String
-  cost      Int
-  action    CreditAction @relation(fields: [actionKey], references: [key])
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-
-  @@unique([planKey, actionKey])
-}
-
-// A period-scoped pricing value (free monthly grant, free AI cap) and the UTC
-// month it applies from. Written only by the pricing sync.
-model CreditSetting {
-  key           String
-  value         Int
-  effectiveFrom DateTime
-
-  @@id([key, effectiveFrom])
-}
-
-// The next occurrence of a repeating post and, when its credits could not be
-// reserved, since when it is flagged. Written only by recurring charging.
-model RecurringCharge {
-  postId     String    @id
-  occurrence Int
-  dueAt      DateTime
-  flaggedAt  DateTime?
+  key         String     @id
+  cost        Int
+  unit        CreditUnit @default(CALL)
+  version     Int        @default(1)
+  description String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
 }
 
 // A payment provider's webhook event, kept by the provider's event id so it is
@@ -2429,48 +2383,95 @@ model BillingSubscription {
   accountId         String    @unique
   provider          String
   externalId        String    @unique
-  tierKey           String
+  planKey           String
   status            String
   currentPeriodEnd  DateTime?
   cancelAtPeriodEnd Boolean   @default(false)
+  // The price and videos this subscriber was promised when they subscribed; a lower price
+  // reaches them later, a higher one never does.
+  lockedPriceCents  Int
+  lockedVideos      Int
+  periodStart       DateTime?
+  // The price paid for the current period, in cents.
+  pricePaidCents    Int?
+  // The plan PayPal bills from the next period after a change (R9, R10). While it is set `planKey`, the
+  // price and the videos stay as they are; the next sale PayPal bills on this plan makes it the plan.
+  pendingPlanKey    String?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 }
 
-// The PayPal product and monthly plan created for a pricing-file tier in one PayPal
+// The PayPal product and monthly plan created for a pricing-config plan and price in one PayPal
 // environment (sandbox and live ids mean nothing in the other). Written only by the PayPal
 // subscriptions service; plan ids are never configured by hand.
 model PaypalPlan {
   id          String   @id @default(uuid())
-  tierKey     String
+  planKey     String
   // The PayPal API host the plan was created on; null for plans stored before it was recorded.
   environment String?
   productId   String
   planId      String   @unique
+  // The price the plan was created at: with the plan key it names the plan, and it never changes
   priceCents  Int
+  // The price PayPal charges on it now: a lower config price is pushed to the plan (R16), a higher one never is
+  chargedCents Int
   currency    String
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  @@unique([tierKey, environment])
+  @@unique([planKey, priceCents, environment])
 }
 
-// A credit pack an account owner buys once with PayPal. The pack's credits and price are
-// snapshotted when the order is created. Written only by the PayPal top-ups service.
-model TopupOrder {
-  id            String    @id @default(uuid())
-  accountId     String
-  userId        String
-  paypalOrderId String    @unique
-  captureId     String?   @unique
-  packKey       String
-  credits       Int
-  priceCents    Int
-  currency      String
-  status        String
-  grantedAt     DateTime?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+// Videos an account owner buys once with PayPal: extras for the current month, single videos, or the
+// price difference of an upgrade. The unit price and total are snapshotted when the order is created.
+// Written only by the PayPal video orders service.
+model VideoOrder {
+  id             String    @id @default(uuid())
+  accountId      String
+  userId         String
+  // 'extra' | 'single' | 'upgrade'
+  kind           String
+  videos         Int
+  unitPriceCents Int
+  priceCents     Int
+  currency       String
+  planKey        String?
+  targetPlanKey  String?
+  periodStart    DateTime?
+  // The day the videos the order bought are usable until
+  validUntil     DateTime?
+  paypalOrderId  String    @unique
+  captureId      String?   @unique
+  status         String
+  grantedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([accountId])
+}
+
+// One free use of a tool (for example a caption or a clip) on one recording, counted per device until
+// the device is linked to an account, then per account. A released use no longer counts.
+model FreeToolUse {
+  id           String    @id @default(uuid())
+  deviceId     String?
+  accountId    String?
+  tool         String
+  recordingKey String
+  releasedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@unique([deviceId, tool, recordingKey])
+  @@index([deviceId])
+  @@index([accountId])
+}
+
+// The account a device was linked to, and whether that device already received its trial AI edits.
+model DeviceAccount {
+  deviceId     String   @id
+  accountId    String
+  linkedAt     DateTime @default(now())
+  trialGranted Boolean  @default(false)
 
   @@index([accountId])
 }
@@ -2484,6 +2485,7 @@ model DeviceSession {
   name                String?
   userAgent           String?
   ip                  String?
+  country             String?   // two-letter code of `ip`
   refreshHash         String
   previousRefreshHash String?
   rotatedAt           DateTime?
@@ -2532,6 +2534,11 @@ model TrackerDevice {
   manufacturer  String?
   model         String?
   locale        String?
+  deviceType    String?   // phone | tablet
+  screenWidth   Int?      // pixels
+  screenHeight  Int?      // pixels
+  densityDpi    Int?
+  timeZone      String?   // time zone name
   activityCount Int       @default(0)
   errorCount    Int       @default(0)
 
@@ -2554,6 +2561,9 @@ model TrackerSession {
   activityCount Int      @default(0)
   errorCount    Int      @default(0)
   appBuild      Int?
+  ip            String?                 // the caller of the session's first upload
+  country       String?                 // two-letter code of `ip`
+  userAgent     String?
 
   @@index([deviceId, startedAt])
   @@index([userId, startedAt])
@@ -2671,6 +2681,10 @@ model CreditBucket {
   initial   Int
   remaining Int
   expiresAt DateTime?
+  // The billing month a PLAN or EXTRA bucket belongs to
+  periodStart DateTime?
+  // What one video cost in this bucket, in cents (for the history)
+  unitPriceCents Int?
   // Makes a grant idempotent, e.g. "paypal:event:<id>" or "starter:<account>"
   grantKey  String?          @unique
   createdAt DateTime         @default(now())
@@ -2735,9 +2749,10 @@ enum CreditUnit {
 }
 
 enum CreditBucketType {
-  GRANT
-  TOPUP
-  PROMO
+  PLAN
+  EXTRA
+  SINGLE
+  TRIAL
   REFUND
   REVERSAL
 }

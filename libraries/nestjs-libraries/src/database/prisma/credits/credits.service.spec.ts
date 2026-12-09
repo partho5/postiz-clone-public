@@ -11,6 +11,7 @@ import {
 } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
 import { AccountsRepository } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.repository';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
+import { PRICING } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { PricingRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.repository';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { PrismaClient } from '@prisma/client';
@@ -21,6 +22,10 @@ import { randomUUID } from 'crypto';
 // fixtures that write credit rows directly use the worker role.
 const url = process.env.TEST_DATABASE_URL;
 const describeDb = url ? describe : describe.skip;
+
+// A priced action that still exists: one Basic AI edit. Amounts below are multiples of its real cost.
+const ACTION = 'ai.edit.basic';
+const COST = PRICING.actions.find((a) => a.key === ACTION)!.cost;
 
 describeDb('CreditsService (Postgres)', () => {
   let prisma: PrismaService;
@@ -41,11 +46,7 @@ describeDb('CreditsService (Postgres)', () => {
       accounts,
       scope
     );
-    await new PricingService(
-      new PricingRepository(new PrismaTransaction(prisma), repo, repo),
-      credits,
-      accounts
-    ).sync();
+    await new PricingService(new PricingRepository(repo)).sync();
   });
 
   afterAll(async () => {
@@ -117,14 +118,14 @@ describeDb('CreditsService (Postgres)', () => {
         actionKey: 'does.not.exist',
         idempotencyKey: key(),
       })
-    ).rejects.toThrow('Unknown credit action');
+    ).rejects.toThrow('Unknown billable action');
   });
 
   it('grants once per grant key', async () => {
     const { accountId, organizationId } = await workspace();
     const grantKey = 'starter:' + accountId;
-    await credits.grant(accountId, { type: 'PROMO', amount: 10, grantKey });
-    await credits.grant(accountId, { type: 'PROMO', amount: 10, grantKey });
+    await credits.grant(accountId, { type: 'TRIAL', amount: 10, grantKey });
+    await credits.grant(accountId, { type: 'TRIAL', amount: 10, grantKey });
     expect(await credits.balance(organizationId)).toEqual({
       available: 10,
       reserved: 0,
@@ -134,26 +135,26 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('reserves, commits and releases idempotently', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'GRANT', amount: 10 });
+    await credits.grant(accountId, { type: 'PLAN', amount: 10 * COST });
 
     const publish = key();
     const request = {
       organizationId,
-      actionKey: 'post.publish',
+      actionKey: ACTION,
       quantity: 3,
       idempotencyKey: publish,
     };
     await credits.reserve(request);
     await credits.reserve(request); // Temporal retry
     expect(await credits.balance(organizationId)).toEqual({
-      available: 7,
-      reserved: 3,
+      available: 7 * COST,
+      reserved: 3 * COST,
     });
 
     await credits.commit(publish, undefined, organizationId);
     await credits.commit(publish, undefined, organizationId);
     expect(await credits.balance(organizationId)).toEqual({
-      available: 7,
+      available: 7 * COST,
       reserved: 0,
     });
     await expect(credits.release(publish, organizationId)).rejects.toThrow(
@@ -170,7 +171,7 @@ describeDb('CreditsService (Postgres)', () => {
     expect(await credits.release(key(), organizationId)).toBeNull();
 
     expect(await credits.balance(organizationId)).toEqual({
-      available: 7,
+      available: 7 * COST,
       reserved: 0,
     });
     await expectConsistent(accountId);
@@ -178,17 +179,17 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('refuses a key reused for another action', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'GRANT', amount: 10 });
+    await credits.grant(accountId, { type: 'PLAN', amount: 10 * COST });
     const shared = key();
     await credits.reserve({
       organizationId,
-      actionKey: 'post.publish',
+      actionKey: ACTION,
       idempotencyKey: shared,
     });
     await expect(
       credits.reserve({
         organizationId,
-        actionKey: 'ai.text',
+        actionKey: 'ai.edit.standard',
         idempotencyKey: shared,
       })
     ).rejects.toThrow('different action');
@@ -196,25 +197,29 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('returns 402 with the numbers when credits run out', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'GRANT', amount: 4 });
+    await credits.grant(accountId, { type: 'PLAN', amount: COST - 1 });
     const err = await credits
-      .reserve({ organizationId, actionKey: 'ai.image', idempotencyKey: key() })
+      .reserve({ organizationId, actionKey: ACTION, idempotencyKey: key() })
       .catch((e) => e);
     expect(err).toBeInstanceOf(InsufficientCreditsException);
     expect(err.getStatus()).toBe(402);
-    expect(err.getResponse()).toMatchObject({ required: 5, available: 4 });
+    expect(err.getResponse()).toMatchObject({
+      required: COST,
+      available: COST - 1,
+      message: 'You do not have enough videos for this.',
+    });
     await expectConsistent(accountId);
   });
 
   it('never overspends under 50 parallel spends', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'GRANT', amount: 30 });
+    await credits.grant(accountId, { type: 'PLAN', amount: 30 * COST });
 
     const results = await Promise.allSettled(
       Array.from({ length: 50 }, () =>
         credits.reserve({
           organizationId,
-          actionKey: 'post.publish',
+          actionKey: ACTION,
           idempotencyKey: key(),
         })
       )
@@ -230,48 +235,48 @@ describeDb('CreditsService (Postgres)', () => {
     expect(refused).toBe(20);
     expect(await credits.balance(organizationId)).toEqual({
       available: 0,
-      reserved: 30,
+      reserved: 30 * COST,
     });
     await expectConsistent(accountId);
   });
 
   it('charges once when the same key races', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'GRANT', amount: 10 });
+    await credits.grant(accountId, { type: 'PLAN', amount: 10 * COST });
     const same = key();
     const ledgers = await Promise.all(
       Array.from({ length: 20 }, () =>
         credits.reserve({
           organizationId,
-          actionKey: 'post.publish',
+          actionKey: ACTION,
           idempotencyKey: same,
         })
       )
     );
     expect(new Set(ledgers.map((l) => l.id)).size).toBe(1);
-    expect((await credits.balance(organizationId)).available).toBe(9);
+    expect((await credits.balance(organizationId)).available).toBe(9 * COST);
     await expectConsistent(accountId);
   });
 
   it('spends the earliest expiring bucket first', async () => {
     const { accountId, organizationId } = await workspace();
     const { bucket: never } = await credits.grant(accountId, {
-      type: 'TOPUP',
-      amount: 10,
+      type: 'EXTRA',
+      amount: 10 * COST,
     });
     const { bucket: soon } = await credits.grant(accountId, {
-      type: 'GRANT',
-      amount: 2,
+      type: 'PLAN',
+      amount: 2 * COST,
       expiresInDays: 1,
     });
     const { bucket: later } = await credits.grant(accountId, {
-      type: 'GRANT',
-      amount: 2,
+      type: 'PLAN',
+      amount: 2 * COST,
       expiresInDays: 20,
     });
     await credits.reserve({
       organizationId,
-      actionKey: 'post.publish',
+      actionKey: ACTION,
       quantity: 5,
       idempotencyKey: key(),
     });
@@ -280,21 +285,21 @@ describeDb('CreditsService (Postgres)', () => {
         .remaining;
     expect(await remaining(soon.id)).toBe(0);
     expect(await remaining(later.id)).toBe(0);
-    expect(await remaining(never.id)).toBe(9);
+    expect(await remaining(never.id)).toBe(9 * COST);
     await expectConsistent(accountId);
   });
 
   it('refunds into a new bucket when the source bucket expired', async () => {
     const { accountId, organizationId } = await workspace();
     const { bucket } = await credits.grant(accountId, {
-      type: 'GRANT',
-      amount: 3,
+      type: 'PLAN',
+      amount: 3 * COST,
       expiresInDays: 1,
     });
     const scheduled = key();
     await credits.reserve({
       organizationId,
-      actionKey: 'post.publish',
+      actionKey: ACTION,
       quantity: 3,
       idempotencyKey: scheduled,
     });
@@ -308,29 +313,29 @@ describeDb('CreditsService (Postgres)', () => {
     const refund = await worker.creditBucket.findFirstOrThrow({
       where: { accountId, type: 'REFUND' },
     });
-    expect(refund.remaining).toBe(3);
+    expect(refund.remaining).toBe(3 * COST);
     expect(refund.expiresAt!.getTime()).toBeGreaterThan(
       Date.now() + 29 * 24 * 3600 * 1000
     );
-    expect((await credits.balance(organizationId)).available).toBe(3);
+    expect((await credits.balance(organizationId)).available).toBe(3 * COST);
     await expectConsistent(accountId);
   });
 
   it('commits the actual cost of a variable action and returns the rest', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'GRANT', amount: 100 });
+    await credits.grant(accountId, { type: 'PLAN', amount: 10 * COST });
     const video = key();
     await credits.reserve({
       organizationId,
-      actionKey: 'ai.video.per_second',
-      quantity: 30, // estimate: 30 s
+      actionKey: ACTION,
+      quantity: 3, // estimate: 3 blocks
       idempotencyKey: video,
     });
-    expect((await credits.balance(organizationId)).available).toBe(40);
+    expect((await credits.balance(organizationId)).available).toBe(7 * COST);
 
-    await credits.commit(video, 2 * 12, organizationId); // rendered 12 s
+    await credits.commit(video, 2 * COST, organizationId); // rendered 2 blocks
     expect(await credits.balance(organizationId)).toEqual({
-      available: 76,
+      available: 8 * COST,
       reserved: 0,
     });
     await expect(credits.commit(key(), 1, organizationId)).rejects.toThrow(
@@ -339,25 +344,26 @@ describeDb('CreditsService (Postgres)', () => {
     await expectConsistent(accountId);
   });
 
-  it('keeps the price snapshot and applies plan overrides', async () => {
+  it('keeps the price snapshot when the action is repriced', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'GRANT', amount: 100 });
-    const planKey = 'PRO-' + randomUUID();
-    await prisma.account.update({ where: { id: accountId }, data: { planKey } });
-    await prisma.creditPlanOverride.create({
-      data: { planKey, actionKey: 'ai.image', cost: 3 },
+    await credits.grant(accountId, { type: 'PLAN', amount: 100 });
+    // An action of its own, so no other spec sees this price; made just before it is read,
+    // because another spec's price sync removes actions that are not in the pricing file.
+    const actionKey = 'test.snapshot_' + randomUUID().replace(/-/g, '');
+    await prisma.creditAction.create({
+      data: { key: actionKey, cost: 3, unit: 'ITEM' },
     });
 
     const image = key();
     const ledger = await credits.reserve({
       organizationId,
-      actionKey: 'ai.image',
+      actionKey,
       idempotencyKey: image,
     });
     expect(ledger.unitCost).toBe(3);
 
-    await prisma.creditPlanOverride.update({
-      where: { planKey_actionKey: { planKey, actionKey: 'ai.image' } },
+    await prisma.creditAction.update({
+      where: { key: actionKey },
       data: { cost: 50 },
     });
     const committed = await credits.commit(image, undefined, organizationId);
@@ -367,15 +373,15 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('blocks new spends while the balance is negative', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'GRANT', amount: 5 });
+    await credits.grant(accountId, { type: 'PLAN', amount: 5 });
     // A reversed payment that was already partly spent
     await worker.creditBucket.create({
-      data: { accountId, type: 'TOPUP', initial: 0, remaining: -8 },
+      data: { accountId, type: 'EXTRA', initial: 0, remaining: -8 },
     });
     await expect(
       credits.reserve({
         organizationId,
-        actionKey: 'post.publish',
+        actionKey: ACTION,
         idempotencyKey: key(),
       })
     ).rejects.toBeInstanceOf(InsufficientCreditsException);
@@ -396,24 +402,24 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('spend() releases when the action throws', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'GRANT', amount: 2 });
+    await credits.grant(accountId, { type: 'PLAN', amount: 2 * COST });
     await expect(
       credits.spend(
-        { organizationId, actionKey: 'ai.text', idempotencyKey: key() },
+        { organizationId, actionKey: ACTION, idempotencyKey: key() },
         async () => {
           throw new Error('model down');
         }
       )
     ).rejects.toThrow('model down');
     expect(await credits.balance(organizationId)).toEqual({
-      available: 2,
+      available: 2 * COST,
       reserved: 0,
     });
     await credits.spend(
-      { organizationId, actionKey: 'ai.text', idempotencyKey: key() },
+      { organizationId, actionKey: ACTION, idempotencyKey: key() },
       async () => 'ok'
     );
-    expect((await credits.balance(organizationId)).available).toBe(1);
+    expect((await credits.balance(organizationId)).available).toBe(COST);
     await expectConsistent(accountId);
   });
 });

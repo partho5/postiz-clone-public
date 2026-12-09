@@ -1,6 +1,6 @@
 // Retried mutations on a bad network: in a browser on Slow 3G, a mutation whose response is
 // lost is sent again with the same Idempotency-Key and gets the first answer back, so the retry never
-// duplicates a brand, a post or a charge. The response is dropped after the backend has processed the
+// duplicates a brand or a post. The response is dropped after the backend has processed the
 // request, which is what a lost response is.
 import { CDPSession, Page, Route } from '@playwright/test';
 import { PrismaClient } from '@prisma/client';
@@ -16,9 +16,6 @@ const SLOW_3G = {
   downloadThroughput: (500 * 1024) / 8,
   uploadThroughput: (500 * 1024) / 8,
 };
-
-// Credits an account holds for the test, so a post can reserve its price
-const GRANTED_CREDITS = 10_000;
 
 // Puts the page's network on Slow 3G (or back to normal) through the browser's own throttling
 const throttle = async (cdp: CDPSession, on: boolean) => {
@@ -122,7 +119,7 @@ test.describe('a retried mutation on Slow 3G with a dropped response', () => {
     expect(owned).toBe(2);
   });
 
-  test('scheduling a post twice with one key makes one post and one charge', async ({
+  test('scheduling a post twice with one key makes one post', async ({
     page,
     request,
     db,
@@ -137,24 +134,13 @@ test.describe('a retried mutation on Slow 3G with a dropped response', () => {
     const channel = await db.integration.findFirstOrThrow({
       where: { organizationId: owner.workspace.id },
     });
+    // A paid post plan, so the account may schedule a post at all (the free plan cannot)
     await withWorkerDatabase((worker) =>
-      worker.creditBucket.create({
-        data: {
-          accountId,
-          type: 'GRANT',
-          initial: GRANTED_CREDITS,
-          remaining: GRANTED_CREDITS,
-          grantKey: `e2e:${randomUUID()}`,
-        },
+      worker.account.update({
+        where: { id: accountId },
+        data: { planKey: 'POST_1' },
       })
     );
-    const spent = () =>
-      withWorkerDatabase((worker) =>
-        worker.creditLedger.count({
-          where: { accountId, actionKey: 'post.publish' },
-        })
-      );
-    const before = await spent();
 
     await logIn(page, owner.person);
     await page.goto(`/w/${owner.workspace.id}/launches`);
@@ -231,6 +217,5 @@ test.describe('a retried mutation on Slow 3G with a dropped response', () => {
       },
     });
     expect(posts).toHaveLength(1);
-    expect((await spent()) - before).toBe(1);
   });
 });

@@ -10,7 +10,6 @@ import {
 } from '@gitroom/backend/services/auth/permissions/permissions.ability';
 import { Organization } from '@prisma/client';
 import { Request } from 'express';
-import { SubscriptionException } from './permission.exception.class';
 
 @Injectable()
 export class PoliciesGuard implements CanActivate {
@@ -54,10 +53,7 @@ export class PoliciesGuard implements CanActivate {
     );
 
     if (item) {
-      throw new SubscriptionException({
-        section: item[1],
-        action: item[0],
-      });
+      throw this._authorizationService.refusal(item);
     }
 
     return true;

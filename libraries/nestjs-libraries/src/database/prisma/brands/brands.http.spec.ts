@@ -127,11 +127,7 @@ describeDb('brands over HTTP (Postgres, Redis)', () => {
       workerAccounts,
       workerScope
     );
-    await new PricingService(
-      new PricingRepository(new PrismaTransaction(apiPrisma), repo, repo),
-      credits,
-      accounts
-    ).sync();
+    await new PricingService(new PricingRepository(repo)).sync();
     const brands = new BrandsService(
       new BrandsRepository(repo, repo),
       credits,
@@ -240,7 +236,7 @@ describeDb('brands over HTTP (Postgres, Redis)', () => {
     });
     const accountId = await accounts.getAccountIdForOrganization(org.id);
     if (granted > 0) {
-      await workerCredits.grant(accountId, { type: 'GRANT', amount: granted });
+      await workerCredits.grant(accountId, { type: 'PLAN', amount: granted });
     }
     return { user, orgId: org.id, accountId };
   };

@@ -14,6 +14,7 @@ import { CreditsRepository } from '@gitroom/nestjs-libraries/database/prisma/cre
 import { CreditsService } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
 import { AccountsRepository } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.repository';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
+import { PRICING } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { PricingRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.repository';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { CreditsReconcileRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/reconcile/credits.reconcile.repository';
@@ -31,6 +32,10 @@ jest.mock('@sentry/nestjs', () => ({
 const url = process.env.TEST_DATABASE_URL;
 const address = process.env.TEST_TEMPORAL_ADDRESS;
 const describeDb = url ? describe : describe.skip;
+
+// A priced action that still exists: one Basic AI edit. Held credits are multiples of its real cost.
+const ACTION = 'ai.edit.basic';
+const COST = PRICING.actions.find((a) => a.key === ACTION)!.cost;
 const describeTemporal = url && address ? describe : describe.skip;
 
 const HOUR = 60 * 60 * 1000;
@@ -116,11 +121,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
     roles.worker = servicesOn(workerService);
     const repo = new PrismaRepository<any>(api);
     accounts = new AccountsService(new AccountsRepository(repo, repo, repo));
-    await new PricingService(
-      new PricingRepository(new PrismaTransaction(api), repo, repo),
-      roles.api.credits,
-      accounts
-    ).sync();
+    await new PricingService(new PricingRepository(repo)).sync();
   });
 
   afterAll(async () => {
@@ -146,7 +147,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
   });
 
   // A workspace billed to its owner's account, holding credits, with one channel.
-  const workspace = async (credits = 20) => {
+  const workspace = async (credits = 20 * COST) => {
     const org = await worker.organization.create({
       data: {
         name: 'ws-' + randomUUID(),
@@ -166,7 +167,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
     });
     const accountId = await accounts.getAccountIdForOrganization(org.id);
     await roles.worker.credits.grant(accountId, {
-      type: 'GRANT',
+      type: 'PLAN',
       amount: credits,
     });
     const integration = await worker.integration.create({
@@ -198,7 +199,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
       },
     });
 
-  // Reserves `post.publish` for a post, held since `age` ms ago.
+  // Reserves one priced action for a post, held since `age` ms ago.
   const reservePublish = async (
     ws: Workspace,
     postId: string,
@@ -210,7 +211,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
     }`;
     await roles.worker.credits.reserve({
       organizationId: ws.organizationId,
-      actionKey: 'post.publish',
+      actionKey: ACTION,
       idempotencyKey: key,
       metadata: { postId, integrationId: ws.integrationId, occurrence },
     });
@@ -223,7 +224,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
     const key = `ai:${randomUUID()}`;
     await roles.worker.credits.reserve({
       organizationId: ws.organizationId,
-      actionKey: 'ai.text',
+      actionKey: ACTION,
       idempotencyKey: key,
       metadata: { kind: 'text' },
     });
@@ -275,7 +276,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
         const ws = await workspace();
         await s().credits.reserve({
           organizationId: ws.organizationId,
-          actionKey: 'ai.text',
+          actionKey: ACTION,
           idempotencyKey: `ai:${randomUUID()}`,
         });
 
@@ -298,7 +299,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
         const clean = await workspace();
         const ledger = await s().credits.reserve({
           organizationId: ws.organizationId,
-          actionKey: 'ai.text',
+          actionKey: ACTION,
           idempotencyKey: `ai:${randomUUID()}`,
         });
         const bucket = await worker.creditBucket.findFirstOrThrow({
@@ -409,7 +410,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
       const s = () => roles[role];
 
       it('releases a non-publish reservation older than 24 hours and returns its credits, and keeps a younger one', async () => {
-        const ws = await workspace(10);
+        const ws = await workspace(10 * COST);
         const old = await reserveAi(ws, 25 * HOUR);
         const young = await reserveAi(ws, 23 * HOUR);
         const afterReserve = await balance(ws);
@@ -421,12 +422,12 @@ describeDb('CreditsReconcileService (Postgres)', () => {
         expect(await statusOf(old)).toBe('RELEASED');
         expect(await statusOf(young)).toBe('RESERVED');
         const after = await balance(ws);
-        expect(after.reserved).toBe(afterReserve.reserved - 1);
-        expect(after.available).toBe(afterReserve.available + 1);
+        expect(after.reserved).toBe(afterReserve.reserved - COST);
+        expect(after.available).toBe(afterReserve.available + COST);
       });
 
       it('never touches committed or already released reservations, and a second run releases nothing', async () => {
-        const ws = await workspace(10);
+        const ws = await workspace(10 * COST);
         const committed = await reserveAi(ws, 30 * HOUR);
         await s().credits.commit(committed, undefined, ws.organizationId);
         const released = await reserveAi(ws, 30 * HOUR);
@@ -442,7 +443,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
       });
 
       it('releases a publish reservation nobody works on and keeps one under three days old', async () => {
-        const ws = await workspace(10);
+        const ws = await workspace(10 * COST);
         const dead = await post(ws);
         const recent = await post(ws);
         const deadKey = await reservePublish(ws, dead.id, 4 * DAY);
@@ -455,13 +456,13 @@ describeDb('CreditsReconcileService (Postgres)', () => {
         expect(released).not.toContain(recentKey);
         expect(await statusOf(deadKey)).toBe('RELEASED');
         expect(await statusOf(recentKey)).toBe('RESERVED');
-        expect((await balance(ws)).available).toBe(before.available + 1);
+        expect((await balance(ws)).available).toBe(before.available + COST);
       });
     }
   );
 
   it('keeps a reservation for a scheduled future post even when no workflow runs', async () => {
-    const ws = await workspace(10);
+    const ws = await workspace(10 * COST);
     const scheduled = await post(ws, {
       state: 'QUEUE',
       publishDate: new Date(Date.now() + 10 * DAY),
@@ -475,7 +476,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
   });
 
   it('releases the reservation of a deleted post or a post that no longer exists', async () => {
-    const ws = await workspace(10);
+    const ws = await workspace(10 * COST);
     const deleted = await post(ws, {
       state: 'QUEUE',
       publishDate: new Date(Date.now() + 10 * DAY),
@@ -491,7 +492,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
 
   it('releases nothing for a post when Temporal visibility cannot be read, and still releases the rest', async () => {
     const offline = servicesOn(workerService, false);
-    const ws = await workspace(10);
+    const ws = await workspace(10 * COST);
     const dead = await post(ws);
     const publishKey = await reservePublish(ws, dead.id, 4 * DAY);
     const aiKey = await reserveAi(ws, 30 * HOUR);
@@ -534,7 +535,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
     };
 
     it('keeps the reservation of a post whose workflow is running, however old', async () => {
-      const ws = await workspace(10);
+      const ws = await workspace(10 * COST);
       const live = await post(ws);
       const key = await reservePublish(ws, live.id, 30 * DAY);
       await startWorkflow(live.id);
@@ -546,7 +547,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
     });
 
     it('keeps the next occurrence of a repeating post whose workflow is running', async () => {
-      const ws = await workspace(10);
+      const ws = await workspace(10 * COST);
       const repeating = await post(ws, {
         state: 'PUBLISHED',
         intervalInDays: 1,
@@ -560,7 +561,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
     });
 
     it('waits three days after the workflow closed before it releases', async () => {
-      const ws = await workspace(10);
+      const ws = await workspace(10 * COST);
       const closed = await post(ws);
       const key = await reservePublish(ws, closed.id, 4 * DAY);
       const workflowId = await startWorkflow(closed.id);
@@ -576,6 +577,58 @@ describeDb('CreditsReconcileService (Postgres)', () => {
       );
       expect(later.released).toContain(key);
       expect(await statusOf(key)).toBe('RELEASED');
+    });
+  });
+
+  // R13/R14: what is left in a bucket that ran out is written off once, as an ADJUST entry the history shows as expired.
+  describe('expired buckets', () => {
+    // A bucket of the workspace's account with its GRANT entry, holding `remaining` credits.
+    const bucketOf = async (ws: Workspace, remaining: number, expiresAt: Date | null) => {
+      const bucket = await worker.creditBucket.create({
+        data: {
+          accountId: ws.accountId,
+          type: 'EXTRA',
+          initial: remaining,
+          remaining,
+          expiresAt,
+        },
+      });
+      await worker.creditEntry.create({
+        data: { accountId: ws.accountId, bucketId: bucket.id, kind: 'GRANT', delta: remaining },
+      });
+      return bucket;
+    };
+
+    it('writes off a bucket past its date with one ADJUST entry, and leaves the books in agreement', async () => {
+      const ws = await workspace(1);
+      const bucket = await bucketOf(ws, 3000, new Date(Date.now() - HOUR));
+
+      const result = await roles.worker.reconcile.reconcileAll();
+
+      expect(result.expired).toBeGreaterThanOrEqual(1);
+      expect(
+        (await worker.creditBucket.findUniqueOrThrow({ where: { id: bucket.id } })).remaining
+      ).toBe(0);
+      const entries = await worker.creditEntry.findMany({
+        where: { bucketId: bucket.id, kind: 'ADJUST' },
+      });
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({ delta: -3000, ledgerId: null });
+      expect(entries[0].createdAt.getTime()).toBeGreaterThanOrEqual(bucket.expiresAt!.getTime());
+      expect(result.drifted.map((d) => d.accountId)).not.toContain(ws.accountId);
+    });
+
+    it('does nothing the second time, and never touches a bucket that has not run out', async () => {
+      const ws = await workspace(1);
+      const live = await bucketOf(ws, 2000, new Date(Date.now() + DAY));
+      const forever = await bucketOf(ws, 1000, null);
+      await bucketOf(ws, 500, new Date(Date.now() - HOUR));
+
+      expect(await roles.worker.credits.expire(ws.accountId)).toBe(1);
+      expect(await roles.worker.credits.expire(ws.accountId)).toBe(0);
+
+      const rows = await worker.creditBucket.findMany({ where: { id: { in: [live.id, forever.id] } } });
+      expect(rows.map((r) => r.remaining).sort()).toEqual([1000, 2000]);
     });
   });
 });

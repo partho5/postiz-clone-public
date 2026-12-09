@@ -97,7 +97,7 @@ export class ClippingTool implements AgentToolInterface {
             console.error('clippingTool failed:', err);
           }
           return {
-            error: `Clipping could not start: ${message}. No credits were used.`,
+            error: `Clipping could not start: ${message}`,
           };
         }
       },

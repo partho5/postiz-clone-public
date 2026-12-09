@@ -13,6 +13,8 @@ import {
   TrackerRepository,
 } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.repository';
 import { TrackerService } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.service';
+import { DeviceSessionsRepository } from '@gitroom/nestjs-libraries/database/prisma/device-sessions/device.sessions.repository';
+import { ActivityLogRepository } from '@gitroom/nestjs-libraries/database/prisma/activity-log/activity.log.repository';
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.now();
@@ -63,17 +65,36 @@ const batch = (activities: unknown[]): TrackerBatchDto => ({
   activities,
 });
 
-// A hand-made repository that records what the service asks of it. `accepted` answers how many rows were new.
+// A hand-made repository of the activity batches that records what account deletion asks of it.
+const fakeActivityLog = () => ({
+  deleteOfUser: jest.fn(async () => undefined),
+});
+
+// A hand-made repository of the sign-in sessions that records what the retention run and account deletion ask of it.
+const fakeDeviceSessions = () => ({
+  clearAudienceBefore: jest.fn(async () => undefined),
+  clearAudienceOfUser: jest.fn(async () => undefined),
+});
+
+// A hand-made repository that records what the service asks of it. `accepted` answers how many rows were new,
+// `stored` is the session already in the database.
 const fakeRepository = (
-  options: { accepted?: (rows: NewTrackerActivity[]) => number; email?: string | null } = {}
+  options: {
+    accepted?: (rows: NewTrackerActivity[]) => number;
+    email?: string | null;
+    deleted?: boolean;
+    stored?: Record<string, unknown>;
+  } = {}
 ) => {
   const insertActivities = jest.fn(async (rows: NewTrackerActivity[]) =>
     options.accepted ? options.accepted(rows) : rows.length
   );
   const upsertDevice = jest.fn(async () => undefined);
-  const findSession = jest.fn(async () => null);
+  const findSession = jest.fn(async () => options.stored ?? null);
   const upsertSession = jest.fn(async () => undefined);
-  const userEmail = jest.fn(async () => options.email ?? null);
+  const findUser = jest.fn(async () =>
+    options.deleted ? null : { id: USER, email: options.email ?? null }
+  );
   const linkDevice = jest.fn(async () => undefined);
   const claimDevice = jest.fn(async () => undefined);
   const repo = {
@@ -81,12 +102,16 @@ const fakeRepository = (
     upsertDevice,
     findSession,
     upsertSession,
-    userEmail,
+    findUser,
     linkDevice,
     claimDevice,
   };
   return {
-    service: new TrackerService(repo as unknown as TrackerRepository),
+    service: new TrackerService(
+      repo as unknown as TrackerRepository,
+      fakeDeviceSessions() as unknown as DeviceSessionsRepository,
+      fakeActivityLog() as unknown as ActivityLogRepository
+    ),
     insertActivities,
     upsertDevice,
     upsertSession,
@@ -248,6 +273,19 @@ describe('api.activity-tracker: store', () => {
     expect(claimDevice).toHaveBeenCalledWith(DEVICE, USER);
   });
 
+  it('stores nothing from a token of a deleted account, and answers a success so the phone drops the batch', async () => {
+    const { service, insertActivities, upsertDevice, upsertSession, linkDevice, claimDevice } =
+      fakeRepository({ deleted: true });
+    await expect(service.store(batch([activity(1)]), USER)).resolves.toEqual({
+      accepted: 0,
+      duplicates: 0,
+      dropped: 1,
+    });
+    for (const write of [insertActivities, upsertDevice, upsertSession, linkDevice, claimDevice]) {
+      expect(write).not.toHaveBeenCalled();
+    }
+  });
+
   it('leaves the device unlinked for an anonymous batch', async () => {
     const { service, linkDevice, claimDevice } = fakeRepository();
     await service.store(batch([activity(1)]));
@@ -357,7 +395,12 @@ const readService = (
     } as unknown as PrismaRepository<'trackerActivity'>,
     { model: { user: emptyTable() } } as unknown as PrismaRepository<'user'>
   );
-  return { service: new TrackerService(repo), device, session, activity };
+  const service = new TrackerService(
+    repo,
+    fakeDeviceSessions() as unknown as DeviceSessionsRepository,
+    fakeActivityLog() as unknown as ActivityLogRepository
+  );
+  return { service, device, session, activity };
 };
 
 describe('api.activity-tracker: read API', () => {
@@ -579,7 +622,12 @@ const retentionRepository = (
     keys.filter((key) => (sessions.withActivities ?? []).includes(key))
   );
   const deleteSessions = jest.fn(async () => undefined);
+  const clearAudienceBefore = jest.fn(async () => undefined);
+  const deviceSessions = fakeDeviceSessions();
+  const deletedUsersWithRecords = jest.fn(async () => [] as string[]);
   const repo = {
+    deletedUsersWithRecords,
+    clearAudienceBefore,
     devicesWithRowsBefore,
     nthNewestStartedAt,
     deleteActivitiesBefore,
@@ -588,7 +636,14 @@ const retentionRepository = (
     deleteSessions,
   };
   return {
-    service: new TrackerService(repo as unknown as TrackerRepository),
+    service: new TrackerService(
+      repo as unknown as TrackerRepository,
+      deviceSessions as unknown as DeviceSessionsRepository,
+      fakeActivityLog() as unknown as ActivityLogRepository
+    ),
+    deletedUsersWithRecords,
+    clearAudienceBefore,
+    deviceSessions,
     devicesWithRowsBefore,
     nthNewestStartedAt,
     deleteActivitiesBefore,
@@ -672,5 +727,130 @@ describe('api.activity-tracker: retention', () => {
     );
     await service.deleteExpired(now);
     expect(deleteSessions).toHaveBeenCalledWith([`${DEVICE}:a`, `${DEVICE}:c`]);
+  });
+});
+
+describe('api.activity-tracker: audience info (TST-01)', () => {
+  // 8.8.8.8 is in the shipped database; no user is passed, so every upload here is anonymous.
+  const CALLER = { ip: '8.8.8.8', userAgent: 'Recorder/1.0 (Android 14; Pixel 7)' };
+
+  it('keeps the address, country and agent of an anonymous upload on each session it touches', async () => {
+    const { service, upsertSession } = fakeRepository();
+    await service.store(
+      batch([activity(1, { session: 'a' }), activity(2, { session: 'b' })]),
+      undefined,
+      CALLER
+    );
+    expect(upsertSession).toHaveBeenCalledTimes(2);
+    for (const [row] of upsertSession.mock.calls as any[]) {
+      expect(row).toMatchObject({
+        ip: CALLER.ip,
+        country: 'US',
+        userAgent: CALLER.userAgent,
+        userId: null,
+      });
+    }
+  });
+
+  it("keeps the first upload's values on a session that already has them, the country with its address", async () => {
+    const { service, upsertSession } = fakeRepository({
+      stored: {
+        startedAt: new Date(T),
+        endedAt: new Date(T),
+        activityCount: 1,
+        errorCount: 0,
+        ip: '10.0.0.4',
+        country: null,
+        userAgent: 'first-agent',
+      },
+    });
+    await service.store(batch([activity(1)]), undefined, CALLER);
+    expect(upsertSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ip: '10.0.0.4',
+        country: null,
+        userAgent: 'first-agent',
+      })
+    );
+  });
+
+  it("hands the device record the phone's type, screen and time zone, dropping what breaks the rules", async () => {
+    const { service, upsertDevice } = fakeRepository();
+    const body = batch([activity(1)]);
+    body.device = {
+      ...body.device,
+      deviceType: 'tablet',
+      screenWidth: 1600,
+      screenHeight: 2560,
+      densityDpi: 320,
+      timeZone: 'Etc/UTC',
+    };
+    await service.store(body);
+    body.device = {
+      deviceType: 'watch',
+      screenWidth: 0,
+      screenHeight: '2560',
+      densityDpi: 2.5,
+      timeZone: 'z'.repeat(100),
+    };
+    await service.store(body);
+    const envelopes = (upsertDevice.mock.calls as any[]).map((call) => call[1]);
+    expect(envelopes[0]).toMatchObject({
+      deviceType: 'tablet',
+      screenWidth: 1600,
+      screenHeight: 2560,
+      densityDpi: 320,
+      timeZone: 'Etc/UTC',
+    });
+    expect(envelopes[1]).toMatchObject({
+      deviceType: null,
+      screenWidth: null,
+      screenHeight: null,
+      densityDpi: null,
+      timeZone: 'z'.repeat(64),
+    });
+  });
+
+  it('empties what is older than 90 days in the retention run, on the tracker rows and the sign-in sessions', async () => {
+    const { service, clearAudienceBefore, deviceSessions } =
+      retentionRepository({});
+    const now = new Date();
+    await service.deleteExpired(now);
+    const before = new Date(now.getTime() - 90 * DAY);
+    expect(clearAudienceBefore).toHaveBeenCalledWith(before);
+    expect(deviceSessions.clearAudienceBefore).toHaveBeenCalledWith(before);
+  });
+
+  it('empties only the audience columns, of old sessions and quiet devices', async () => {
+    const sessionUpdate = jest.fn(async () => ({ count: 0 }));
+    const deviceUpdate = jest.fn(async () => ({ count: 0 }));
+    const repo = new TrackerRepository(
+      { model: { trackerDevice: { updateMany: deviceUpdate } } } as any,
+      { model: { trackerSession: { updateMany: sessionUpdate } } } as any,
+      {} as any,
+      {} as any
+    );
+    const before = new Date(T);
+    await repo.clearAudienceBefore(before);
+    const caller = { ip: null, country: null, userAgent: null };
+    const phone = {
+      deviceType: null,
+      screenWidth: null,
+      screenHeight: null,
+      densityDpi: null,
+      timeZone: null,
+    };
+    expect((sessionUpdate.mock.calls as any[]).map((c) => c[0])).toEqual([
+      {
+        where: expect.objectContaining({ startedAt: { lt: before } }),
+        data: caller,
+      },
+    ]);
+    expect((deviceUpdate.mock.calls as any[]).map((c) => c[0])).toEqual([
+      {
+        where: expect.objectContaining({ lastSeenAt: { lt: before } }),
+        data: phone,
+      },
+    ]);
   });
 });

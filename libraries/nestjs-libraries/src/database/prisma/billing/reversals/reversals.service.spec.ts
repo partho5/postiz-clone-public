@@ -3,7 +3,7 @@
 // longer paid for falls back to FREE; the daily poll catches what webhooks missed.
 //
 // Runs against a real Postgres (migrated and given the API role by the jest global setup), on both
-// database roles, with the real PayPal client, webhook intake, subscriptions, top-ups, pricing and
+// database roles, with the real PayPal client, webhook intake, subscriptions, pricing and
 // credit services; a local HTTP server stands in for PayPal.
 import { HttpException, Logger } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
@@ -22,6 +22,7 @@ import { CreditsRepository } from '@gitroom/nestjs-libraries/database/prisma/cre
 import { CreditsService } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
 import { AccountsRepository } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.repository';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
+import { PRICING } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { PricingRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.repository';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { CreditGrantsRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/grants/credit.grants.repository';
@@ -34,8 +35,10 @@ import {
 } from '@gitroom/nestjs-libraries/database/prisma/billing/paypal-events/paypal.webhook.intake';
 import { PaypalSubscriptionsRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/subscriptions/paypal.subscriptions.repository';
 import { PaypalSubscriptionsService } from '@gitroom/nestjs-libraries/database/prisma/billing/subscriptions/paypal.subscriptions.service';
-import { TopupsRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/topups/topups.repository';
-import { TopupsService } from '@gitroom/nestjs-libraries/database/prisma/billing/topups/topups.service';
+import { VideosPurchaseRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/videos/videos.purchase.repository';
+import { VideosPurchaseService } from '@gitroom/nestjs-libraries/database/prisma/billing/videos/videos.purchase.service';
+import { CreditBalanceRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.repository';
+import { CreditBalanceService } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.service';
 import { ReversalsRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/reversals/reversals.repository';
 import { ReversalsService } from '@gitroom/nestjs-libraries/database/prisma/billing/reversals/reversals.service';
 
@@ -56,7 +59,7 @@ interface FakeSubscription {
   billing_info: { next_billing_time?: string };
 }
 
-// A top-up's order as PayPal lists it: its capture and the refunds made on it so far.
+// An order as PayPal lists it: its capture and the refunds made on it so far.
 interface FakeOrder {
   purchase_units: {
     payments: {
@@ -77,7 +80,11 @@ let fake: {
   subscriptions: Map<string, FakeSubscription>;
   captures: Map<
     string,
-    { id: string; amount: { currency_code: string; value: string } }
+    {
+      id: string;
+      custom_id?: string;
+      amount: { currency_code: string; value: string };
+    }
   >;
   sales: Map<
     string,
@@ -185,48 +192,6 @@ const id = (name: string) => `${name}-${run}`;
 // The moment this many days from now.
 const inDays = (days: number) => new Date(Date.now() + days * DAY);
 
-// PayPal's webhook for a refund of a top-up capture: the refund links up to its capture.
-const captureRefund = (
-  captureId: string,
-  refundId: string,
-  value: string,
-  id = 'WH-' + randomUUID(),
-  createTime = new Date().toISOString()
-): PaypalEvent => ({
-  id,
-  event_type: 'PAYMENT.CAPTURE.REFUNDED',
-  resource_type: 'refund',
-  resource: {
-    id: refundId,
-    status: 'COMPLETED',
-    amount: { currency_code: 'USD', value },
-    links: [
-      {
-        rel: 'self',
-        href: `https://api.paypal.test/v2/payments/refunds/${refundId}`,
-      },
-      {
-        rel: 'up',
-        href: `https://api.paypal.test/v2/payments/captures/${captureId}`,
-      },
-    ],
-  },
-  create_time: createTime,
-});
-
-// PayPal's webhook for a reversed top-up capture: the resource is the capture itself.
-const captureReversed = (captureId: string, value: string): PaypalEvent => ({
-  id: 'WH-' + randomUUID(),
-  event_type: 'PAYMENT.CAPTURE.REVERSED',
-  resource_type: 'capture',
-  resource: {
-    id: captureId,
-    status: 'REVERSED',
-    amount: { currency_code: 'USD', value },
-  },
-  create_time: new Date().toISOString(),
-});
-
 // A PAYMENT.SALE.COMPLETED event for a subscription.
 const saleCompleted = (
   subscriptionId: string,
@@ -298,11 +263,7 @@ describeDb('ReversalsService (Postgres)', () => {
     const scope = new MoneyScope(new PrismaTransaction(prisma), accounts);
     const creditsRepository = new CreditsRepository(scope, repo, repo, repo);
     const credits = new CreditsService(creditsRepository, accounts, scope);
-    const pricing = new PricingService(
-      new PricingRepository(new PrismaTransaction(prisma), repo, repo),
-      credits,
-      accounts
-    );
+    const pricing = new PricingService(new PricingRepository(repo));
     const grants = new CreditGrantsService(
       creditsRepository,
       new CreditGrantsRepository(scope)
@@ -317,28 +278,35 @@ describeDb('ReversalsService (Postgres)', () => {
       repo,
       repo
     );
+    const orders = new VideosPurchaseService(
+      new VideosPurchaseRepository(repo, scope),
+      client,
+      grants,
+      pricing,
+      intake,
+      accounts,
+      new CreditBalanceService(
+        accounts,
+        pricing,
+        new CreditBalanceRepository(scope, repo, repo)
+      )
+    );
     const subscriptions = new PaypalSubscriptionsService(
       client,
       intake,
       subscriptionsRepository,
       pricing,
       grants,
-      accounts
-    );
-    const topups = new TopupsService(
-      new TopupsRepository(repo),
-      client,
-      intake,
-      credits,
-      pricing,
-      accounts
+      accounts,
+      orders,
+      { lowerToPlatformLimit: async () => undefined } as any
     );
     const reversals = new ReversalsService(
       new ReversalsRepository(repo),
       client,
       intake,
       subscriptions,
-      topups,
+      orders,
       grants,
       accounts
     );
@@ -377,15 +345,7 @@ describeDb('ReversalsService (Postgres)', () => {
       new AccountsRepository(repo, repo, repo)
     );
     const scope = new MoneyScope(new PrismaTransaction(apiService), accounts);
-    await new PricingService(
-      new PricingRepository(new PrismaTransaction(apiService), repo, repo),
-      new CreditsService(
-        new CreditsRepository(scope, repo, repo, repo),
-        accounts,
-        scope
-      ),
-      accounts
-    ).sync();
+    await new PricingService(new PricingRepository(repo)).sync();
   });
 
   afterAll(async () => {
@@ -422,10 +382,11 @@ describeDb('ReversalsService (Postgres)', () => {
     await db.paypalPlan.deleteMany();
     await db.paypalPlan.create({
       data: {
-        tierKey: 'STARTER',
+        planKey: 'POST_1',
         productId: 'PROD-1',
-        planId: 'P-STARTER',
+        planId: 'P-POST_1',
         priceCents: 900,
+        chargedCents: 900,
         currency: 'USD',
       },
     });
@@ -489,88 +450,13 @@ describeDb('ReversalsService (Postgres)', () => {
 
   type Wired = Awaited<ReturnType<typeof wire>>;
 
-  // An account with a paid top-up: `granted` of the order's `credits` granted under the capture's key
-  // (less than `credits` when a refund was already on the order), and PayPal says `paid` was captured.
-  const toppedUp = async (
-    wired: Wired,
-    credits = 100,
-    paid = '5.00',
-    granted = credits
-  ) => {
-    const ws = await workspace(wired.accounts);
-    const captureId = 'CAP-' + randomUUID();
-    const paypalOrderId = 'ORD-' + randomUUID();
-    fake.orders.set(paypalOrderId, {
-      purchase_units: [
-        {
-          payments: {
-            captures: [{ id: captureId, status: 'COMPLETED' }],
-            refunds: [],
-          },
-        },
-      ],
-    });
-    await db.topupOrder.create({
-      data: {
-        accountId: ws.accountId,
-        userId: ws.ownerId,
-        paypalOrderId,
-        captureId,
-        packKey: 'pack.100',
-        credits,
-        priceCents: 500,
-        currency: 'USD',
-        status: 'CAPTURED',
-        grantedAt: new Date(),
-      },
-    });
-    await wired.grants.grantUntil(ws.accountId, {
-      type: 'TOPUP',
-      amount: granted,
-      expiresAt: null,
-      grantKey: `paypal:capture:${captureId}`,
-    });
-    fake.captures.set(captureId, {
-      id: captureId,
-      amount: { currency_code: 'USD', value: paid },
-    });
-    return { ...ws, captureId, paypalOrderId };
-  };
-
-  type TopUp = Awaited<ReturnType<typeof toppedUp>>;
-
-  // PayPal lists a refund of the top-up's capture on its order, and answers the webhook announcing it.
-  const refundOf = (
-    t: TopUp,
-    refundId: string,
-    value: string,
-    createTime = new Date().toISOString(),
-    currency = 'USD'
-  ) => {
-    fake.orders.get(t.paypalOrderId)!.purchase_units[0].payments.refunds.push({
-      id: refundId,
-      status: 'COMPLETED',
-      create_time: createTime,
-      amount: { currency_code: currency, value },
-    });
-    const event = captureRefund(
-      t.captureId,
-      refundId,
-      value,
-      undefined,
-      createTime
-    );
-    event.resource.amount.currency_code = currency;
-    return event;
-  };
-
-  // An account on STARTER whose renewal of `sale` was processed: 300 credits granted, PayPal says $9.00 was paid.
+  // An account on POST_1 whose renewal of `sale` was processed: 300 credits granted, PayPal says $9.00 was paid.
   const subscribed = async (wired: Wired, nextBilling = inDays(30)) => {
     const ws = await workspace(wired.accounts);
     const subscriptionId = 'I-' + randomUUID();
     fake.subscriptions.set(subscriptionId, {
       id: subscriptionId,
-      plan_id: 'P-STARTER',
+      plan_id: 'P-POST_1',
       custom_id: ws.accountId,
       status: 'ACTIVE',
       billing_info: { next_billing_time: nextBilling.toISOString() },
@@ -588,341 +474,6 @@ describeDb('ReversalsService (Postgres)', () => {
 
   describe.each(['api', 'worker'] as const)('as the %s role', (role) => {
     const svc = () => wire(role === 'api' ? apiService : workerService);
-
-    describe('top-up refunds and reversals', () => {
-      it('takes back the share of the credits that the refunded money is of the money paid, rounded up', async () => {
-        const w = await svc();
-        const t = await toppedUp(w);
-
-        const outcome = await w.intake.process(
-          refundOf(t, id('REF-1'), '2.00')
-        );
-
-        expect(outcome).toBe('processed');
-        expect(await available(w.credits, t.organizationId)).toBe(60);
-        expect(await reversal(t.accountId, id('REF-1'))).toMatchObject({
-          type: 'REVERSAL',
-          initial: -40,
-          expiresAt: null,
-        });
-
-        const small = await toppedUp(w);
-        await w.intake.process(refundOf(small, id('REF-2'), '0.01'));
-        expect(await available(w.credits, small.organizationId)).toBe(99);
-      });
-
-      it('reads the money paid from PayPal, not from the stored order', async () => {
-        const w = await svc();
-        const t = await toppedUp(w, 100, '4.00');
-
-        await w.intake.process(refundOf(t, id('REF-1'), '2.00'));
-
-        expect(await available(w.credits, t.organizationId)).toBe(50);
-      });
-
-      it('takes back the whole grant on a full refund and never more than the grant when more is returned', async () => {
-        const w = await svc();
-        const full = await toppedUp(w);
-        const over = await toppedUp(w);
-
-        await w.intake.process(refundOf(full, id('REF-F'), '5.00'));
-        await w.intake.process(refundOf(over, id('REF-O'), '6.00'));
-
-        expect(await available(w.credits, full.organizationId)).toBe(0);
-        expect(await available(w.credits, over.organizationId)).toBe(0);
-      });
-
-      it('applies each refund once per refund id, whatever event delivers it', async () => {
-        const w = await svc();
-        const t = await toppedUp(w);
-        const first = refundOf(t, id('REF-1'), '2.00');
-
-        await w.intake.process(first);
-        expect(await w.intake.process(first)).toBe('duplicate');
-        await w.intake.process(refundOf(t, id('REF-1'), '2.00'));
-
-        expect(await available(w.credits, t.organizationId)).toBe(60);
-        expect(
-          await db.creditBucket.count({
-            where: { accountId: t.accountId, type: 'REVERSAL' },
-          })
-        ).toBe(1);
-      });
-
-      it('applies a second refund of the same capture on its own', async () => {
-        const w = await svc();
-        const t = await toppedUp(w);
-
-        await w.intake.process(refundOf(t, id('REF-1'), '2.00'));
-        await w.intake.process(refundOf(t, id('REF-2'), '3.00'));
-
-        expect(await available(w.credits, t.organizationId)).toBe(0);
-        expect(
-          await db.creditBucket.count({
-            where: { accountId: t.accountId, type: 'REVERSAL' },
-          })
-        ).toBe(2);
-      });
-
-      it('takes back the whole grant when a capture is reversed, once', async () => {
-        const w = await svc();
-        const t = await toppedUp(w);
-        const event = captureReversed(t.captureId, '5.00');
-
-        expect(await w.intake.process(event)).toBe('processed');
-        await w.intake.process({ ...event, id: 'WH-' + randomUUID() });
-
-        expect(await available(w.credits, t.organizationId)).toBe(0);
-        expect(await reversal(t.accountId, t.captureId)).toMatchObject({
-          type: 'REVERSAL',
-          initial: -100,
-        });
-        expect(
-          await db.creditBucket.count({
-            where: { accountId: t.accountId, type: 'REVERSAL' },
-          })
-        ).toBe(1);
-      });
-
-      it('lets the balance go negative, blocks new spends with 402, and leaves published work alone', async () => {
-        const w = await svc();
-        const t = await toppedUp(w);
-        await w.credits.spend(
-          {
-            organizationId: t.organizationId,
-            actionKey: 'post.publish',
-            quantity: 70,
-            idempotencyKey: 'pub:' + randomUUID(),
-          },
-          async () => undefined
-        );
-        const committed = await db.creditLedger.findMany({
-          where: { accountId: t.accountId },
-        });
-
-        await w.intake.process(refundOf(t, id('REF-1'), '5.00'));
-
-        expect(await available(w.credits, t.organizationId)).toBe(-70);
-        const refused = await failure(
-          w.credits.reserve({
-            organizationId: t.organizationId,
-            actionKey: 'post.publish',
-            idempotencyKey: 'new:' + randomUUID(),
-          })
-        );
-        expect(refused.status).toBe(402);
-        expect(refused.body.code).toBe('INSUFFICIENT_CREDITS');
-        expect(
-          await db.creditLedger.findMany({ where: { accountId: t.accountId } })
-        ).toEqual(committed);
-      });
-
-      it('lets a post that was reserved before the refund publish and commit', async () => {
-        const w = await svc();
-        const t = await toppedUp(w);
-        const key = 'post:' + randomUUID();
-        await w.credits.reserve({
-          organizationId: t.organizationId,
-          actionKey: 'post.publish',
-          idempotencyKey: key,
-        });
-
-        await w.intake.process(refundOf(t, id('REF-1'), '5.00'));
-        await w.credits.commit(key, undefined, t.organizationId);
-
-        expect(
-          (
-            await db.creditLedger.findUniqueOrThrow({
-              where: { idempotencyKey: key },
-            })
-          ).status
-        ).toBe('COMMITTED');
-        expect(await w.credits.reconcile(t.accountId)).toEqual({
-          buckets: [],
-          ledgers: [],
-        });
-      });
-
-      it('has nothing to take back for a capture that is no top-up, or a top-up that never granted', async () => {
-        const w = await svc();
-        const ws = await workspace(w.accounts);
-        const never = await toppedUp(w);
-        await db.creditEntry.deleteMany({
-          where: { accountId: never.accountId },
-        });
-        await db.creditBucket.deleteMany({
-          where: { accountId: never.accountId },
-        });
-
-        expect(
-          await w.intake.process(
-            captureRefund('CAP-unknown', id('REF-1'), '2.00')
-          )
-        ).toBe('processed');
-        expect(
-          await w.intake.process(refundOf(never, id('REF-2'), '2.00'))
-        ).toBe('processed');
-
-        expect(
-          await db.creditBucket.count({
-            where: { accountId: { in: [ws.accountId, never.accountId] } },
-          })
-        ).toBe(0);
-      });
-
-      it('leaves the event unprocessed while PayPal cannot be reached, and applies it once on redelivery', async () => {
-        const w = await svc();
-        const t = await toppedUp(w);
-        const event = refundOf(t, id('REF-1'), '2.00');
-        fake.failing.add('/v2/payments/captures');
-
-        await expect(w.intake.process(event)).rejects.toThrow();
-
-        expect(
-          (await db.paymentEvent.findUniqueOrThrow({ where: { id: event.id } }))
-            .processedAt
-        ).toBeNull();
-        expect(await available(w.credits, t.organizationId)).toBe(100);
-        fake.failing.clear();
-        expect(await w.intake.process(event)).toBe('processed');
-        expect(await available(w.credits, t.organizationId)).toBe(60);
-      });
-
-      it('fails, taking back nothing, when the refund is in another currency than the payment', async () => {
-        const w = await svc();
-        const t = await toppedUp(w);
-        const event = refundOf(t, id('REF-1'), '2.00', undefined, 'EUR');
-
-        await expect(w.intake.process(event)).rejects.toThrow();
-
-        expect(await available(w.credits, t.organizationId)).toBe(100);
-      });
-
-      // The credits taken back in total are credits × refunded to date ÷ paid, in any event order.
-      describe('whatever order the events are handled in', () => {
-        it('takes nothing again for a refund already on the order when the capture was granted net', async () => {
-          const w = await svc();
-          const t = await toppedUp(w, 100, '5.00', 50);
-          const event = refundOf(t, id('REF-1'), '2.50');
-
-          expect(await w.intake.process(event)).toBe('processed');
-
-          expect(await available(w.credits, t.organizationId)).toBe(50);
-          expect(
-            await db.creditBucket.count({
-              where: { accountId: t.accountId, type: 'REVERSAL' },
-            })
-          ).toBe(0);
-          expect(await w.intake.process(event)).toBe('duplicate');
-          expect(await available(w.credits, t.organizationId)).toBe(50);
-        });
-
-        it('takes only the later refund when the grant already left out the earlier one', async () => {
-          const w = await svc();
-          const t = await toppedUp(w, 100, '5.00', 80);
-          const early = refundOf(
-            t,
-            id('REF-1'),
-            '1.00',
-            '2026-10-01T10:00:00Z'
-          );
-          const late = refundOf(t, id('REF-2'), '2.00', '2026-10-02T10:00:00Z');
-
-          await w.intake.process(early);
-          await w.intake.process(late);
-
-          expect(await available(w.credits, t.organizationId)).toBe(40);
-        });
-
-        it('ends with the same balance whichever of two refunds is handled first', async () => {
-          const w = await svc();
-          const forward = await toppedUp(w);
-          const backward = await toppedUp(w);
-          const events = (t: TopUp) => [
-            refundOf(
-              t,
-              id(`REF-1-${t.captureId}`),
-              '1.00',
-              '2026-10-01T10:00:00Z'
-            ),
-            refundOf(
-              t,
-              id(`REF-2-${t.captureId}`),
-              '2.00',
-              '2026-10-02T10:00:00Z'
-            ),
-          ];
-
-          const [f1, f2] = events(forward);
-          await w.intake.process(f1);
-          await w.intake.process(f2);
-          const [b1, b2] = events(backward);
-          await w.intake.process(b2);
-          await w.intake.process(b1);
-
-          expect(await available(w.credits, forward.organizationId)).toBe(40);
-          expect(await available(w.credits, backward.organizationId)).toBe(40);
-        });
-
-        it('never takes more in total than credits × refunded ÷ paid rounded up, however many small refunds', async () => {
-          const w = await svc();
-          const t = await toppedUp(w);
-
-          for (const n of [1, 2, 3]) {
-            await w.intake.process(
-              refundOf(t, id(`REF-${n}`), '0.01', `2026-10-0${n}T10:00:00Z`)
-            );
-          }
-
-          expect(await available(w.credits, t.organizationId)).toBe(99);
-        });
-
-        it('takes only what the refunds left when the capture is then reversed, in either order', async () => {
-          const w = await svc();
-          const after = await toppedUp(w);
-          const before = await toppedUp(w);
-          const partial = refundOf(after, id('REF-A'), '2.00');
-          const reversed = captureReversed(after.captureId, '5.00');
-
-          await w.intake.process(partial);
-          await w.intake.process(reversed);
-          expect(await available(w.credits, after.organizationId)).toBe(0);
-
-          const late = refundOf(before, id('REF-B'), '2.00');
-          await w.intake.process(captureReversed(before.captureId, '5.00'));
-          await w.intake.process(late);
-          expect(await available(w.credits, before.organizationId)).toBe(0);
-        });
-
-        it('fails, taking nothing, for a refund the order does not list yet, and passes over a cancelled one', async () => {
-          const w = await svc();
-          const t = await toppedUp(w);
-          const unlisted = captureRefund(t.captureId, id('REF-X'), '2.00');
-          const cancelled = refundOf(t, id('REF-C'), '2.00');
-          fake.orders.get(
-            t.paypalOrderId
-          )!.purchase_units[0].payments.refunds[0].status = 'CANCELLED';
-
-          await expect(w.intake.process(unlisted)).rejects.toThrow();
-          expect(await w.intake.process(cancelled)).toBe('processed');
-
-          expect(await available(w.credits, t.organizationId)).toBe(100);
-        });
-
-        it('takes the whole grant once the capture shows as fully refunded', async () => {
-          const w = await svc();
-          const t = await toppedUp(w);
-          const first = refundOf(t, id('REF-1'), '2.00');
-          fake.orders.get(
-            t.paypalOrderId
-          )!.purchase_units[0].payments.captures[0].status = 'REFUNDED';
-
-          await w.intake.process(first);
-
-          expect(await available(w.credits, t.organizationId)).toBe(0);
-        });
-      });
-    });
 
     describe('plan payment refunds and reversals', () => {
       it('takes back the share of the renewal credits that the refunded money is of the sale', async () => {
@@ -978,7 +529,7 @@ describeDb('ReversalsService (Postgres)', () => {
         const subscriptionId = 'I-' + randomUUID();
         fake.subscriptions.set(subscriptionId, {
           id: subscriptionId,
-          plan_id: 'P-STARTER',
+          plan_id: 'P-POST_1',
           custom_id: ws.accountId,
           status: 'ACTIVE',
           billing_info: { next_billing_time: inDays(30).toISOString() },
@@ -1074,10 +625,116 @@ describeDb('ReversalsService (Postgres)', () => {
       });
     });
 
+    describe('bought videos refunds and reversals', () => {
+      // An order of 3 videos paid $30 by capture CAP-<run>, its videos granted under the order's key.
+      const bought = async (w: Wired, kind = 'extra') => {
+        const ws = await workspace(w.accounts);
+        const row = await db.videoOrder.create({
+          data: {
+            accountId: ws.accountId,
+            userId: ws.ownerId,
+            kind,
+            videos: 3,
+            unitPriceCents: 1000,
+            priceCents: 3000,
+            currency: 'USD',
+            paypalOrderId: id('ORD'),
+            captureId: id('CAP'),
+            status: 'CAPTURED',
+            grantedAt: new Date(),
+          },
+        });
+        await w.grants.grantUntil(ws.accountId, {
+          type: kind === 'single' ? 'SINGLE' : 'EXTRA',
+          amount: 3000,
+          expiresAt: inDays(30),
+          unitPriceCents: 1000,
+          grantKey: `order:${row.id}`,
+        });
+        fake.captures.set(id('CAP'), {
+          id: id('CAP'),
+          custom_id: row.id,
+          amount: { currency_code: 'USD', value: '30.00' },
+        });
+        return { ...ws, row };
+      };
+
+      // PayPal's webhook for a refund of a capture: the resource is the refund, linking up to its capture.
+      const captureRefunded = (refundId: string, value: string): PaypalEvent => ({
+        id: 'WH-' + randomUUID(),
+        event_type: 'PAYMENT.CAPTURE.REFUNDED',
+        resource_type: 'refund',
+        resource: {
+          id: refundId,
+          amount: { currency_code: 'USD', value },
+          links: [
+            { rel: 'up', href: `https://paypal.test/v2/payments/captures/${id('CAP')}` },
+          ],
+        },
+        create_time: new Date().toISOString(),
+      });
+
+      it('takes back the share of the videos that the refunded money is of the payment, once per refund id', async () => {
+        const w = await svc();
+        const b = await bought(w);
+
+        const event = captureRefunded(id('REF-1'), '10.00');
+        await w.intake.process(event);
+        await w.intake.process({ ...event, id: 'WH-' + randomUUID() });
+
+        expect(await reversal(b.accountId, id('REF-1'))).toMatchObject({
+          type: 'REVERSAL',
+          initial: -1000,
+        });
+        expect(await available(w.credits, b.organizationId)).toBe(2000);
+      });
+
+      it('takes back all of the videos of a single order on a reversal of its capture', async () => {
+        const w = await svc();
+        const b = await bought(w, 'single');
+
+        await w.intake.process({
+          id: 'WH-' + randomUUID(),
+          event_type: 'PAYMENT.CAPTURE.REVERSED',
+          resource_type: 'capture',
+          resource: { id: id('CAP') },
+          create_time: new Date().toISOString(),
+        });
+
+        expect(await available(w.credits, b.organizationId)).toBe(0);
+      });
+
+      it('takes back the videos an upgrade paid for the same way', async () => {
+        const w = await svc();
+        const b = await bought(w, 'upgrade');
+
+        await w.intake.process(captureRefunded(id('REF-1'), '30.00'));
+
+        expect(await available(w.credits, b.organizationId)).toBe(0);
+      });
+
+      it('leaves a capture that is not one of ours alone', async () => {
+        const w = await svc();
+        const b = await bought(w);
+        fake.captures.set(id('CAP'), {
+          id: id('CAP'),
+          amount: { currency_code: 'USD', value: '30.00' },
+        });
+        await db.videoOrder.update({
+          where: { id: b.row.id },
+          data: { captureId: null },
+        });
+
+        await w.intake.process(captureRefunded(id('REF-1'), '30.00'));
+
+        expect(await available(w.credits, b.organizationId)).toBe(3000);
+      });
+    });
+
     describe('disputes', () => {
       it('only logs them, moving no credits and changing no plan', async () => {
         const w = await svc();
-        const t = await toppedUp(w);
+        const t = await subscribed(w);
 
         expect(
           await w.intake.process(
@@ -1090,7 +747,7 @@ describeDb('ReversalsService (Postgres)', () => {
           )
         ).toBe('processed');
 
-        expect(await available(w.credits, t.organizationId)).toBe(100);
+        expect(await available(w.credits, t.organizationId)).toBe(300);
         expect(
           await db.creditBucket.count({
             where: { accountId: t.accountId, type: 'REVERSAL' },
@@ -1122,7 +779,7 @@ describeDb('ReversalsService (Postgres)', () => {
         async (status) => {
           const w = await svc();
           const s = await subscribed(w);
-          expect(await planKey(s.accountId)).toBe('STARTER');
+          expect(await planKey(s.accountId)).toBe('POST_1');
 
           expect(await ends(w, s, status)).toBe('processed');
 
@@ -1135,7 +792,7 @@ describeDb('ReversalsService (Postgres)', () => {
         const s = await subscribed(w);
 
         await ends(w, s, 'CANCELLED');
-        expect(await planKey(s.accountId)).toBe('STARTER');
+        expect(await planKey(s.accountId)).toBe('POST_1');
         await ends(w, s, 'CANCELLED', inDays(-1));
 
         expect(await planKey(s.accountId)).toBe('FREE');
@@ -1145,16 +802,19 @@ describeDb('ReversalsService (Postgres)', () => {
         const w = await svc();
         const s = await subscribed(w);
         const key = 'post:' + randomUUID();
+        // One Basic AI edit held (a priced action that still exists), paid by a grant of its own
+        const cost = PRICING.actions.find((x) => x.key === 'ai.edit.basic')!.cost;
+        await w.credits.grant(s.accountId, { type: 'EXTRA', amount: cost });
         await w.credits.reserve({
           organizationId: s.organizationId,
-          actionKey: 'post.publish',
+          actionKey: 'ai.edit.basic',
           idempotencyKey: key,
         });
 
         await ends(w, s, 'SUSPENDED');
 
         expect(await planKey(s.accountId)).toBe('FREE');
-        expect(await available(w.credits, s.organizationId)).toBe(299);
+        expect(await available(w.credits, s.organizationId)).toBe(300);
         expect(
           (
             await db.creditLedger.findUniqueOrThrow({
@@ -1174,25 +834,27 @@ describeDb('ReversalsService (Postgres)', () => {
           )
         ).toBe('processed');
 
-        expect(await planKey(s.accountId)).toBe('STARTER');
+        expect(await planKey(s.accountId)).toBe('POST_1');
       });
     });
 
     describe('enforceLapse', () => {
-      // An account on STARTER holding a stored subscription with this status and period end.
+      // An account on POST_1 holding a stored subscription with this status and period end.
       const holding = async (w: Wired, status: string, end: Date | null) => {
         const ws = await workspace(w.accounts);
         await db.account.update({
           where: { id: ws.accountId },
-          data: { planKey: 'STARTER' },
+          data: { planKey: 'POST_1' },
         });
         await w.subscriptionsRepository.save({
           accountId: ws.accountId,
           externalId: 'I-' + randomUUID(),
-          tierKey: 'STARTER',
+          planKey: 'POST_1',
           status,
           currentPeriodEnd: end,
           cancelAtPeriodEnd: status === 'CANCELLED',
+          lockedPriceCents: 900,
+          lockedVideos: 300,
         });
         return ws;
       };
@@ -1220,10 +882,10 @@ describeDb('ReversalsService (Postgres)', () => {
           const result = await w.reversals.enforceLapse(ws.accountId);
 
           expect(result).toEqual({
-            planKey: lapsed ? 'FREE' : 'STARTER',
+            planKey: lapsed ? 'FREE' : 'POST_1',
             changed: lapsed,
           });
-          expect(await planKey(ws.accountId)).toBe(lapsed ? 'FREE' : 'STARTER');
+          expect(await planKey(ws.accountId)).toBe(lapsed ? 'FREE' : 'POST_1');
         }
       );
 
@@ -1233,7 +895,7 @@ describeDb('ReversalsService (Postgres)', () => {
         const bare = await workspace(w.accounts);
         await db.account.update({
           where: { id: bare.accountId },
-          data: { planKey: 'STARTER' },
+          data: { planKey: 'POST_1' },
         });
 
         expect((await w.reversals.enforceLapse(ws.accountId)).changed).toBe(
@@ -1244,7 +906,7 @@ describeDb('ReversalsService (Postgres)', () => {
           changed: false,
         });
         expect(await w.reversals.enforceLapse(bare.accountId)).toEqual({
-          planKey: 'STARTER',
+          planKey: 'POST_1',
           changed: false,
         });
       });
@@ -1273,9 +935,11 @@ describeDb('ReversalsService (Postgres)', () => {
     describe('dailyPoll', () => {
       it('replays the last three days of PayPal events, applying a refund whose webhook was lost, once', async () => {
         const w = await svc();
-        const t = await toppedUp(w);
+        const t = await subscribed(w);
         const now = new Date();
-        fake.events = [refundOf(t, id('REF-1'), '2.00')];
+        fake.events = [
+          saleReturned('PAYMENT.SALE.REFUNDED', t.saleId, id('REF-1'), '3.00'),
+        ];
 
         const first = await w.reversals.dailyPoll(now);
         const second = await w.reversals.dailyPoll(now);
@@ -1288,7 +952,7 @@ describeDb('ReversalsService (Postgres)', () => {
         );
         expect(first.replayed).toBe(1);
         expect(second.replayed).toBe(0);
-        expect(await available(w.credits, t.organizationId)).toBe(60);
+        expect(await available(w.credits, t.organizationId)).toBe(200);
       });
 
       it('puts an account on FREE within one poll even though every webhook was lost', async () => {
@@ -1301,7 +965,7 @@ describeDb('ReversalsService (Postgres)', () => {
 
         expect(result).toEqual({ replayed: 0, checked: 2, lapsed: 1 });
         expect(await planKey(lost.accountId)).toBe('FREE');
-        expect(await planKey(kept.accountId)).toBe('STARTER');
+        expect(await planKey(kept.accountId)).toBe('POST_1');
       });
 
       it('syncs every PayPal subscription, a page at a time', async () => {
@@ -1326,7 +990,7 @@ describeDb('ReversalsService (Postgres)', () => {
           const externalId = 'I-' + account.id;
           fake.subscriptions.set(externalId, {
             id: externalId,
-            plan_id: 'P-STARTER',
+            plan_id: 'P-POST_1',
             custom_id: account.id,
             status: 'ACTIVE',
             billing_info: { next_billing_time: inDays(30).toISOString() },
@@ -1337,8 +1001,10 @@ describeDb('ReversalsService (Postgres)', () => {
             accountId: account.id,
             provider: 'paypal',
             externalId: 'I-' + account.id,
-            tierKey: 'STARTER',
+            planKey: 'POST_1',
             status: 'APPROVAL_PENDING',
+            lockedPriceCents: 900,
+            lockedVideos: 300,
           })),
         });
 
@@ -1347,7 +1013,7 @@ describeDb('ReversalsService (Postgres)', () => {
         expect(result).toEqual({ replayed: 0, checked: count, lapsed: 0 });
         expect(
           await db.account.count({
-            where: { ownerId: { in: ids }, planKey: 'STARTER' },
+            where: { ownerId: { in: ids }, planKey: 'POST_1' },
           })
         ).toBe(count);
       });

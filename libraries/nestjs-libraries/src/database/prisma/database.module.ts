@@ -4,13 +4,13 @@ import { OrganizationRepository } from '@gitroom/nestjs-libraries/database/prism
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
 import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
 import { UsersRepository } from '@gitroom/nestjs-libraries/database/prisma/users/users.repository';
-import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { SubscriptionRepository } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.repository';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { IntegrationRepository } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
 import { PostsRepository } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.repository';
+import { PostLimitRepository } from '@gitroom/nestjs-libraries/database/prisma/posts/post.limit.repository';
+import { PostLimitService } from '@gitroom/nestjs-libraries/database/prisma/posts/post.limit.service';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 import { MediaRepository } from '@gitroom/nestjs-libraries/database/prisma/media/media.repository';
@@ -18,7 +18,6 @@ import { NotificationsRepository } from '@gitroom/nestjs-libraries/database/pris
 import { EmailService } from '@gitroom/nestjs-libraries/services/email.service';
 import { PaymentService } from '@gitroom/nestjs-libraries/services/payment/payment.service';
 import { PaymentProviderManager } from '@gitroom/nestjs-libraries/services/payment/payment.provider.manager';
-import { RevenueCatProvider } from '@gitroom/nestjs-libraries/services/payment/providers/revenuecat.provider';
 import { ExtractContentService } from '@gitroom/nestjs-libraries/openai/extract.content.service';
 import { OpenaiService } from '@gitroom/nestjs-libraries/openai/openai.service';
 import { DeepgramService } from '@gitroom/nestjs-libraries/deepgram/deepgram.service';
@@ -37,6 +36,8 @@ import { SignatureRepository } from '@gitroom/nestjs-libraries/database/prisma/s
 import { SignatureService } from '@gitroom/nestjs-libraries/database/prisma/signatures/signature.service';
 import { AutopostRepository } from '@gitroom/nestjs-libraries/database/prisma/autopost/autopost.repository';
 import { AutopostService } from '@gitroom/nestjs-libraries/database/prisma/autopost/autopost.service';
+import { MissedSlotRepository } from '@gitroom/nestjs-libraries/database/prisma/autopost/missed.slot.repository';
+import { MissedSlotService } from '@gitroom/nestjs-libraries/database/prisma/autopost/missed.slot.service';
 import { SetsService } from '@gitroom/nestjs-libraries/database/prisma/sets/sets.service';
 import { SetsRepository } from '@gitroom/nestjs-libraries/database/prisma/sets/sets.repository';
 import { ThirdPartyRepository } from '@gitroom/nestjs-libraries/database/prisma/third-party/third-party.repository';
@@ -64,14 +65,10 @@ import { PricingRepository } from '@gitroom/nestjs-libraries/database/prisma/cre
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { CreditGrantsRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/grants/credit.grants.repository';
 import { CreditGrantsService } from '@gitroom/nestjs-libraries/database/prisma/credits/grants/credit.grants.service';
-import { PublishChargingRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/publish/publish.charging.repository';
-import { PublishChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/publish/publish.charging.service';
-import { RecurringChargingRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/recurring/recurring.charging.repository';
-import { RecurringChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/recurring/recurring.charging.service';
 import { CreditBalanceRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.repository';
 import { CreditBalanceService } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.service';
-import { FreeGrantRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/free-grant/free.grant.repository';
-import { FreeGrantService } from '@gitroom/nestjs-libraries/database/prisma/credits/free-grant/free.grant.service';
+import { FreeAllowanceRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.allowance.repository';
+import { FreeAllowanceService } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.allowance.service';
 import { CreditsReconcileRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/reconcile/credits.reconcile.repository';
 import { CreditsReconcileService } from '@gitroom/nestjs-libraries/database/prisma/credits/reconcile/credits.reconcile.service';
 import { AiChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
@@ -81,8 +78,8 @@ import { PaypalWebhookIntake } from '@gitroom/nestjs-libraries/database/prisma/b
 import { PaypalSubscriptionsRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/subscriptions/paypal.subscriptions.repository';
 import { PaypalSubscriptionsService } from '@gitroom/nestjs-libraries/database/prisma/billing/subscriptions/paypal.subscriptions.service';
 import { PaypalProvider } from '@gitroom/nestjs-libraries/services/payment/providers/paypal.provider';
-import { TopupsRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/topups/topups.repository';
-import { TopupsService } from '@gitroom/nestjs-libraries/database/prisma/billing/topups/topups.service';
+import { VideosPurchaseRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/videos/videos.purchase.repository';
+import { VideosPurchaseService } from '@gitroom/nestjs-libraries/database/prisma/billing/videos/videos.purchase.service';
 import { ReversalsRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/reversals/reversals.repository';
 import { ReversalsService } from '@gitroom/nestjs-libraries/database/prisma/billing/reversals/reversals.service';
 import { IdempotencyRepository } from '@gitroom/nestjs-libraries/database/prisma/idempotency/idempotency.repository';
@@ -156,8 +153,6 @@ import { TrackerPeopleService } from '@gitroom/nestjs-libraries/database/prisma/
     UsersRepository,
     OrganizationService,
     OrganizationRepository,
-    SubscriptionService,
-    SubscriptionRepository,
     NotificationService,
     NotificationsRepository,
     WebhooksRepository,
@@ -166,12 +161,15 @@ import { TrackerPeopleService } from '@gitroom/nestjs-libraries/database/prisma/
     IntegrationRepository,
     PostsService,
     PostsRepository,
+    PostLimitRepository,
+    PostLimitService,
     PaymentService,
     PaymentProviderManager,
-    RevenueCatProvider,
     SignatureRepository,
     AutopostRepository,
     AutopostService,
+    MissedSlotRepository,
+    MissedSlotService,
     SignatureService,
     MediaService,
     MediaRepository,
@@ -219,14 +217,10 @@ import { TrackerPeopleService } from '@gitroom/nestjs-libraries/database/prisma/
     PricingService,
     CreditGrantsRepository,
     CreditGrantsService,
-    PublishChargingRepository,
-    PublishChargingService,
-    RecurringChargingRepository,
-    RecurringChargingService,
     CreditBalanceRepository,
     CreditBalanceService,
-    FreeGrantRepository,
-    FreeGrantService,
+    FreeAllowanceRepository,
+    FreeAllowanceService,
     CreditsReconcileRepository,
     CreditsReconcileService,
     AiChargingService,
@@ -236,8 +230,8 @@ import { TrackerPeopleService } from '@gitroom/nestjs-libraries/database/prisma/
     PaypalSubscriptionsRepository,
     PaypalSubscriptionsService,
     PaypalProvider,
-    TopupsRepository,
-    TopupsService,
+    VideosPurchaseRepository,
+    VideosPurchaseService,
     ReversalsRepository,
     ReversalsService,
     IdempotencyRepository,

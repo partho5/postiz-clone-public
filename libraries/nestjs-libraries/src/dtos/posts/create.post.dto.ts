@@ -113,6 +113,11 @@ export class CreatePostDto {
   @IsBoolean()
   republish?: boolean;
 
+  // The AI edit this request publishes (R27): a paid or free edit posts without using a daily post
+  @IsOptional()
+  @IsString()
+  aiEditId?: string;
+
   @IsDefined()
   @IsDateString()
   date: string;

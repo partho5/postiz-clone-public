@@ -1,18 +1,16 @@
-// Pricing config: what the current workspace's account pays and gets.
+// Pricing config: the whole pricing file for the website's pricing page.
 import { Controller, Get } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { Organization } from '@prisma/client';
-import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 
-@ApiTags('Credits')
-@Controller('/credits')
+@ApiTags('Pricing')
+@Controller('/pricing')
 export class PricingController {
   constructor(private _pricingService: PricingService) {}
 
-  // Action prices for the account's plan, plan tiers, top-up packs and free-plan values.
-  @Get('/pricing')
-  getPricing(@GetOrgFromRequest() org: Organization) {
-    return this._pricingService.view(org.id);
+  // Plans, levels, video rules, free allowances, features and switches; no sign-in is needed.
+  @Get('/')
+  getPricing() {
+    return this._pricingService.view();
   }
 }

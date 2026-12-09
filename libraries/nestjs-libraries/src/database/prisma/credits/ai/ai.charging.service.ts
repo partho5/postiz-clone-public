@@ -1,12 +1,9 @@
 // AI charging: every user-initiated AI request reserves credits before anything is generated,
-// commits what it used, and gives the rest back; free-plan AI spend is capped per UTC month.
+// commits what it used, and gives the rest back.
 import { HttpException, Injectable } from '@nestjs/common';
 import { CreditLedger, Prisma } from '@prisma/client';
-import dayjs from 'dayjs';
-import utc from 'dayjs/plugin/utc';
 import { isPlainObject } from 'lodash';
 import {
-  CapReachedError,
   CreditsRepository,
   IdempotencyConflictError,
   InsufficientCreditsError,
@@ -15,38 +12,32 @@ import {
   CreditsService,
   InsufficientCreditsException,
 } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
-import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
-import { VideoManager } from '@gitroom/nestjs-libraries/videos/video.manager';
 import { editBlocks } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/edit.blocks';
 
-dayjs.extend(utc);
-
-export type AiKind =
-  | 'text'
-  | 'image'
-  | 'video'
-  | 'clip'
-  | 'captions'
-  | 'caption_post'
-  | 'edit';
+// What is charged: only an AI edit. AI text is free (gated by the plan's features), and AI pictures, AI videos and
+// clipping are off until the pricing file switches them on.
+export type AiKind = 'edit';
 
 // The levels of an AI video edit (ai.video-editing); each is its own action, ai.edit.<level>.
 export const AI_EDIT_LEVELS = ['basic', 'standard', 'heavy'] as const;
 export type AiEditLevel = (typeof AI_EDIT_LEVELS)[number];
 
+// The idempotency key of the credits held for an AI edit: its id, so the job holds them once.
+export const editCreditsKey = (editId: string) => `ai:edit:${editId}`;
+
+// The key of the charge an edit is paid by: its own, or the committed one of the run it repeats (R15).
+export const editChargeKey = (edit: { id: string; creditKey: string | null }) =>
+  edit.creditKey ?? editCreditsKey(edit.id);
+
 export interface AiChargeRequest {
   organizationId: string;
   userId?: string;
   kind: AiKind;
-  // images: how many; clip: source minutes (rounded up); captions: whole minutes of speech, which the caller
-  // works out with captionMinutes (rounded down, at least 1); edit: seconds of the recording, charged per started 3 minutes
+  // edit: seconds of the recording, charged per started 3 minutes (with the tolerance of the pricing file)
   quantity?: number;
   // edit: the level, which names the action
   editLevel?: AiEditLevel;
-  // video: the VideoManager type and its customParams
-  videoType?: string;
-  videoParams?: unknown;
   idempotencyKey: string;
   metadata?: Prisma.InputJsonValue;
 }
@@ -56,27 +47,22 @@ export interface AiEstimate {
   unitCost: number;
   units: number;
   amount: number;
-  // null when the plan has no cap
-  cap: { limit: number; used: number } | null;
 }
 
-// Every AI action key starts with this; the free-plan cap counts them all together.
-const AI_ACTION_PREFIX = 'ai.';
+// What an AI edit costs a workspace at one level (contract C2): credits for the whole edit, the same in videos
+// (1 video = the credits of an Advanced edit block), and whether the workspace can pay it now.
+export interface AiEditLevelQuote {
+  credits: number;
+  videos: number;
+  enough: boolean;
+}
 
-// The free plan's monthly AI cap is reached; nothing is generated or charged.
-export class AiCapReachedException extends HttpException {
-  constructor(cap: number, used: number) {
-    super(
-      {
-        statusCode: 402,
-        code: 'AI_CAP_REACHED',
-        message: `The free plan includes ${cap} AI credits a month and ${used} are used. Upgrade to keep generating.`,
-        cap,
-        used,
-      },
-      402
-    );
-  }
+// The answer of GET /public/v1/ai-edits/quote (contract C2).
+export interface AiEditQuote {
+  seconds: number;
+  blocks: number;
+  balance: { whole: number; trialLeft: number };
+  levels: Record<AiEditLevel, AiEditLevelQuote>;
 }
 
 @Injectable()
@@ -84,9 +70,7 @@ export class AiChargingService {
   constructor(
     private _creditsService: CreditsService,
     private _creditsRepository: CreditsRepository,
-    private _accountsService: AccountsService,
-    private _pricingService: PricingService,
-    private _videoManager: VideoManager
+    private _accountsService: AccountsService
   ) {}
 
   // Reserves the credits, runs the generation, then commits what it used (actualUnits of the
@@ -125,7 +109,7 @@ export class AiChargingService {
   }
 
   // Holds the credits of a request whose generation finishes elsewhere (a workflow); refused with
-  // 402 when they are not there or the free-plan cap would be passed. Safe to repeat with one key.
+  // 402 when they are not there. Safe to repeat with one key.
   async reserve(request: AiChargeRequest): Promise<CreditLedger> {
     const account = await this.account(request.organizationId);
     const { actionKey, units } = this.priced(request);
@@ -134,15 +118,6 @@ export class AiChargingService {
       units,
       account.planKey
     );
-    const cap =
-      account.planKey === 'FREE'
-        ? {
-            limit: await this._pricingService.freeMonthlyAiCap(),
-            actionKeyPrefix: AI_ACTION_PREFIX,
-            since: this.monthStart(),
-          }
-        : undefined;
-
     try {
       const { ledger } = await this._creditsRepository.reserve({
         accountId: account.id,
@@ -155,7 +130,6 @@ export class AiChargingService {
         idempotencyKey: request.idempotencyKey,
         metadata: {
           kind: request.kind,
-          ...(request.videoType ? { videoType: request.videoType } : {}),
           ...(request.editLevel ? { editLevel: request.editLevel } : {}),
           ...(isPlainObject(request.metadata)
             ? (request.metadata as object)
@@ -163,7 +137,6 @@ export class AiChargingService {
         },
         // a retry of a request whose earlier attempt was released holds the credits again
         reopenReleased: true,
-        cap,
       });
       return ledger;
     } catch (err) {
@@ -209,7 +182,7 @@ export class AiChargingService {
     await this._creditsService.commit(idempotencyKey, actual, organizationId);
   }
 
-  // What a request would cost this workspace's account now, and where the free-plan cap stands.
+  // What a request would cost this workspace's account now.
   async estimate(
     organizationId: string,
     request: Omit<AiChargeRequest, 'organizationId' | 'idempotencyKey'>
@@ -226,52 +199,63 @@ export class AiChargingService {
       unitCost: quote.unitCost,
       units,
       amount: quote.amount,
-      cap:
-        account.planKey === 'FREE'
-          ? {
-              limit: await this._pricingService.freeMonthlyAiCap(),
-              used: await this._creditsRepository.spentSince(account.id, {
-                actionKeyPrefix: AI_ACTION_PREFIX,
-                since: this.monthStart(),
-              }),
-            }
-          : null,
     };
+  }
+
+  // What an AI edit of a recording this many seconds long costs this workspace at every level, and what it can spend
+  // now: free AI edits (TRIAL buckets) count whole videos of the Advanced level, the unit of every count (R2).
+  async editQuote(organizationId: string, seconds: number): Promise<AiEditQuote> {
+    const [estimates, balance, trial] = await Promise.all([
+      Promise.all(
+        AI_EDIT_LEVELS.map((level) =>
+          this.estimate(organizationId, {
+            kind: 'edit',
+            editLevel: level,
+            quantity: seconds,
+          })
+        )
+      ),
+      this._creditsService.balance(organizationId),
+      this._creditsService.trialBalance(organizationId),
+    ]);
+    const video = estimates[AI_EDIT_LEVELS.indexOf('heavy')].unitCost;
+    return {
+      seconds,
+      blocks: estimates[0].units,
+      balance: {
+        whole: Math.floor(balance.available / video),
+        trialLeft: Math.floor(trial / video),
+      },
+      levels: Object.fromEntries(
+        AI_EDIT_LEVELS.map((level, index) => [
+          level,
+          {
+            credits: estimates[index].amount,
+            videos: estimates[index].amount / video,
+            enough: balance.available >= estimates[index].amount,
+          },
+        ])
+      ) as Record<AiEditLevel, AiEditLevelQuote>,
+    };
+  }
+
+  // Whether the charge held under this key is committed: an AI edit that ran to the end was paid for.
+  async isCommitted(organizationId: string, idempotencyKey: string) {
+    const accountId = await this._accountsService.getAccountIdForOrganization(
+      organizationId
+    );
+    const ledger = await this._creditsRepository.ledgerByKey(
+      idempotencyKey,
+      accountId
+    );
+    return ledger?.status === 'COMMITTED';
   }
 
   // The action a request is charged under and how many units of it.
   private priced(
-    request: Pick<
-      AiChargeRequest,
-      'kind' | 'quantity' | 'videoType' | 'videoParams' | 'editLevel'
-    >
+    request: Pick<AiChargeRequest, 'kind' | 'quantity' | 'editLevel'>
   ) {
     switch (request.kind) {
-      case 'text':
-        return { actionKey: 'ai.text', units: 1 };
-      case 'image':
-        return {
-          actionKey: 'ai.image',
-          units: this.wholeUnits(request.quantity ?? 1),
-        };
-      case 'clip':
-        return {
-          actionKey: 'ai.clip.per_minute',
-          units: this.wholeUnits(Math.ceil(request.quantity ?? 1)),
-        };
-      case 'captions':
-        return {
-          actionKey: 'ai.captions.per_minute',
-          units: this.wholeUnits(request.quantity ?? 1),
-        };
-      case 'caption_post':
-        // one recording, all its channels
-        return { actionKey: 'ai.captions.post', units: 1 };
-      case 'video':
-        return {
-          actionKey: 'ai.video.per_second',
-          units: this.videoSeconds(request.videoType, request.videoParams),
-        };
       case 'edit':
         return {
           actionKey: `ai.edit.${this.editLevel(request.editLevel)}`,
@@ -298,23 +282,6 @@ export class AiChargingService {
     return level as AiEditLevel;
   }
 
-  // The longest video the type can make for these params: what a video reserves.
-  private videoSeconds(videoType?: string, videoParams?: unknown) {
-    if (
-      !videoType ||
-      !this._videoManager.getAllVideos().some((v) => v.identifier === videoType)
-    ) {
-      throw new HttpException(`Video type ${videoType} not found`, 400);
-    }
-    const seconds = this._videoManager
-      .getVideoByName(videoType)!
-      .instance.maxSeconds(videoParams);
-    if (!Number.isInteger(seconds) || seconds < 1) {
-      throw new HttpException(`Video type ${videoType} has no length`, 500);
-    }
-    return seconds;
-  }
-
   // The account of a workspace, with its plan.
   private async account(organizationId: string) {
     const accountId = await this._accountsService.getAccountIdForOrganization(
@@ -323,18 +290,10 @@ export class AiChargingService {
     return (await this._accountsService.getAccountById(accountId))!;
   }
 
-  // The start of the current UTC month, when the free-plan cap begins counting.
-  private monthStart() {
-    return dayjs.utc().startOf('month').toDate();
-  }
-
-  // The HTTP answer for what the engine's reserve throws: 402 with the credits or the cap, 409 for a key held elsewhere.
+  // The HTTP answer for what the engine's reserve throws: 402 with the credits, 409 for a key held elsewhere.
   private toHttp(err: unknown) {
     if (err instanceof InsufficientCreditsError) {
       return new InsufficientCreditsException(err.required, err.available);
-    }
-    if (err instanceof CapReachedError) {
-      return new AiCapReachedException(err.limit, err.used);
     }
     if (err instanceof IdempotencyConflictError) {
       return new HttpException(err.message, 409);

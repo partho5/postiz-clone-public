@@ -59,7 +59,6 @@ import copy from 'copy-to-clipboard';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { workspacePath } from '@gitroom/helpers/utils/workspace.path';
 import { newDayjs } from '@gitroom/frontend/components/layout/set.timezone';
-import { CreditFlag } from '@gitroom/frontend/components/launches/credit.flag';
 import { Button } from '@gitroom/react/form/button';
 
 // Extend dayjs with necessary plugins
@@ -629,6 +628,7 @@ export const CalendarColumn: FC<{
   } = useCalendar();
   const modal = useModals();
   const fetch = useFetch();
+  const toaster = useToaster();
 
   // Use shared post actions hook
   const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease } = usePostActions();
@@ -762,7 +762,7 @@ export const CalendarColumn: FC<{
       if (!item.interval) {
         changeDate(item.id, getDate);
       }
-      const { status } = await fetch(`/posts/${item.id}/date`, {
+      const moved = await fetch(`/posts/${item.id}/date`, {
         method: 'PUT',
         body: JSON.stringify({
           date: getDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
@@ -772,7 +772,13 @@ export const CalendarColumn: FC<{
           ...(action === 'schedule' ? { republish: true } : {}),
         }),
       });
-      if (status !== 500) {
+      // the plan refused the new day: say why and put the post back where the server has it
+      if (moved.status === 402) {
+        toaster.show((await moved.json()).message, 'warning');
+        reloadCalendarView();
+        return;
+      }
+      if (moved.status !== 500) {
         if (item.interval || action === 'schedule') {
           reloadCalendarView();
           return;
@@ -1227,7 +1233,6 @@ const CalendarItem: FC<{
           </div>
         )}
       </div>
-      {!!post.intervalInDays && <CreditFlag postId={post.id} />}
     </div>
   );
 });

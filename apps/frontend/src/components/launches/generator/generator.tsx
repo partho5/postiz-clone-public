@@ -8,8 +8,6 @@ import { FormProvider, SubmitHandler, useForm } from 'react-hook-form';
 import { classValidatorResolver } from '@hookform/resolvers/class-validator';
 import { GeneratorDto } from '@gitroom/nestjs-libraries/dtos/generator/generator.dto';
 import { Button } from '@gitroom/react/form/button';
-import { AiCostLine } from '@gitroom/frontend/components/credits/cost/ai.cost.line';
-import { useAiCost } from '@gitroom/frontend/components/credits/cost/use.ai.cost';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { Textarea } from '@gitroom/react/form/textarea';
 import { Checkbox } from '@gitroom/react/form/checkbox';
@@ -48,9 +46,8 @@ const FirstStep: FC = (props) => {
       tone: 'personal',
     },
   });
-  const [research, isPicture] = form.watch(['research', 'isPicture']);
-  const textCost = useAiCost({ kind: 'text' });
-  const pictureCost = useAiCost({ kind: 'image' });
+  const research = form.watch('research');
+  const user = useUser();
   const generateStep = useCallback(
     async (reader: ReadableStreamDefaultReader) => {
       const decoder = new TextDecoder('utf-8');
@@ -291,37 +288,28 @@ const FirstStep: FC = (props) => {
                     )}
                   </option>
                 </Select>
-                <div
-                  className={clsx('flex items-center', loading && 'opacity-50')}
-                >
-                  <Checkbox
-                    disabled={loading}
-                    {...form.register('isPicture')}
-                    label={t('add_pictures', 'Add pictures?')}
-                  />
-                </div>
+                {!!user?.tier?.image_generator && (
+                  <div
+                    className={clsx(
+                      'flex items-center',
+                      loading && 'opacity-50'
+                    )}
+                  >
+                    <Checkbox
+                      disabled={loading}
+                      {...form.register('isPicture')}
+                      label={t('add_pictures', 'Add pictures?')}
+                    />
+                  </div>
+                )}
               </div>
             </div>
           </div>
         </div>
         <div className="mt-[20px] flex items-center justify-end gap-[12px]">
-          <AiCostLine estimate={textCost.data} error={textCost.error} />
-          {isPicture && (
-            <span className="flex items-center gap-[4px]">
-              {t('each_picture', 'Each picture')}:
-              <AiCostLine
-                estimate={pictureCost.data}
-                error={pictureCost.error}
-              />
-            </span>
-          )}
           <Button
             type="submit"
-            disabled={
-              research.length < 10 ||
-              !textCost.data ||
-              (isPicture && !pictureCost.data)
-            }
+            disabled={research.length < 10}
             loading={loading}
           >
             {t('generate', 'Generate')}

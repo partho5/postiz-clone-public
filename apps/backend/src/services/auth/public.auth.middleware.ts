@@ -8,6 +8,7 @@ import { OAuthService } from '@gitroom/nestjs-libraries/database/prisma/oauth/oa
 import { ApiKeysService } from '@gitroom/nestjs-libraries/database/prisma/api-keys/api-keys.service';
 import { HttpForbiddenException } from '@gitroom/nestjs-libraries/services/exception.filter';
 import { setSentryUserContext } from '@gitroom/nestjs-libraries/sentry/initialize.sentry';
+import { clientIpOf } from '@gitroom/nestjs-libraries/user/client.ip';
 import { WorkspaceForbiddenException } from '@gitroom/backend/services/auth/auth.middleware';
 import { TokenService } from '@gitroom/backend/services/auth/tokens/token.service';
 import {
@@ -26,15 +27,6 @@ import {
 // header, so a bare API key, an `nsk_` key and a `pos_` token are never taken for a device token.
 const bearerOf = (authorization: string) =>
   /^Bearer\s+(\S+)$/i.exec(authorization.trim())?.[1];
-
-// The address a request came from, read the way the public API's throttler reads it: the first
-// `x-forwarded-for` entry the proxy sets, else the socket address.
-const clientIpOf = (req: Request) => {
-  const forwarded = String(req.headers['x-forwarded-for'] || '')
-    .split(',')[0]
-    .trim();
-  return forwarded || req.ip || 'unknown';
-};
 
 // The trimmed value of a request header, or undefined when it is missing or empty.
 const header = (req: Request, name: string) => {
@@ -118,8 +110,9 @@ export class PublicAuthMiddleware implements NestMiddleware {
     res: Response,
     next: NextFunction
   ) {
-    const authenticated = await this.deviceUser(token, clientIpOf(req)).catch(
-      (err) => this.refuse(res, err)
+    const ip = clientIpOf(req) ?? 'unknown';
+    const authenticated = await this.deviceUser(token, ip).catch((err) =>
+      this.refuse(res, err)
     );
     if (!authenticated) {
       return;
@@ -184,7 +177,8 @@ export class PublicAuthMiddleware implements NestMiddleware {
     res: Response,
     next: NextFunction
   ) {
-    const authenticated = await this.keyOf(auth, clientIpOf(req)).catch((err) =>
+    const ip = clientIpOf(req) ?? 'unknown';
+    const authenticated = await this.keyOf(auth, ip).catch((err) =>
       this.refuse(res, err)
     );
     if (!authenticated) {

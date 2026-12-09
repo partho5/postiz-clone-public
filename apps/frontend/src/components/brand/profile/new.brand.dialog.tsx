@@ -10,28 +10,25 @@ import { Input } from '@gitroom/react/form/input';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useIdempotencyKey } from '@gitroom/frontend/components/layout/use.idempotency.key';
-import { ActionCostNote } from '@gitroom/frontend/components/credits/cost/action.cost.note';
-import { useActionCost } from '@gitroom/frontend/components/credits/cost/use.action.cost';
 import { BRAND_DEFAULT_COLOR } from '@gitroom/nestjs-libraries/dtos/brands/brand.profile.schema';
 
 // The time zone this browser reports, sent so the brand is created with it.
 const detectedTimezone = () =>
   Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
-// The dialog: name, color and detected time zone, and a Create control that shows its cost.
+// The dialog: name, color and detected time zone, and a Create control.
 export const NewBrandDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
   const fetch = useFetch();
   const toaster = useToaster();
   const t = useT();
   const idempotency = useIdempotencyKey();
-  const cost = useActionCost('brand.create');
   const [name, setName] = useState('');
   const [color, setColor] = useState<string>(BRAND_DEFAULT_COLOR);
   const [timezone, setTimezone] = useState(detectedTimezone);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
-  // Creates the brand and loads its calendar; a 402 says the credits are short, a 400 names the field.
+  // Creates the brand and loads its calendar; a 402 shows the server's sentence, a 400 names the field.
   const create = useCallback(async () => {
     setBusy(true);
     setError(undefined);
@@ -46,12 +43,7 @@ export const NewBrandDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
         idempotency.reset();
       }
       if (response.status === 402) {
-        setError(
-          t(
-            'brand_not_enough_credits',
-            'You do not have enough credits to create a brand.'
-          )
-        );
+        setError((await response.json()).message);
         return;
       }
       if (response.status === 400) {
@@ -109,16 +101,12 @@ export const NewBrandDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
         onChange={(e) => setTimezone(e.target.value)}
       />
       {!!error && <div className="text-red-400 text-[12px]">{error}</div>}
-      <ActionCostNote
-        actionKey="brand.create"
-        label={t('brand_create_cost', 'Creating a brand')}
-      />
       <div className="flex gap-[8px] mt-[8px]">
         <Button
           data-testid="brand-create"
           onClick={create}
           loading={busy}
-          disabled={!name.trim() || !cost.data}
+          disabled={!name.trim()}
         >
           {t('create_brand', 'Create brand')}
         </Button>

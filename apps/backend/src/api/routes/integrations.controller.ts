@@ -15,7 +15,6 @@ import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.reque
 import { Organization, User } from '@prisma/client';
 import { IntegrationFunctionDto } from '@gitroom/nestjs-libraries/dtos/integrations/integration.function.dto';
 import { CheckPolicies } from '@gitroom/backend/services/auth/permissions/permissions.ability';
-import { pricing } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { ApiTags } from '@nestjs/swagger';
 import { GetUserFromRequest } from '@gitroom/nestjs-libraries/user/user.from.request';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
@@ -90,6 +89,15 @@ export class IntegrationsController {
     @Body() body: { name: string }
   ) {
     return this._integrationService.updateOnCustomerName(org.id, id, body.name);
+  }
+
+  // Before '/:id', which would otherwise take this path
+  @Get('/platforms')
+  getPlatforms(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User
+  ) {
+    return this._integrationService.platforms(org.id, user.id);
   }
 
   @Get('/list')
@@ -446,12 +454,7 @@ export class IntegrationsController {
     @GetOrgFromRequest() org: Organization,
     @Body('id') id: string
   ) {
-    return this._integrationService.enableChannel(
-      org.id,
-      // @ts-ignore
-      org?.subscription?.totalChannels || pricing.FREE.channel,
-      id
-    );
+    return this._integrationService.enableChannel(org.id, id);
   }
 
   @Delete('/')
@@ -486,6 +489,7 @@ export class IntegrationsController {
   }
 
   @Post('/:id/plugs')
+  @CheckPolicies([AuthorizationActions.Create, Sections.PLUGS])
   async postPlugsByIntegrationId(
     @Param('id') id: string,
     @GetOrgFromRequest() org: Organization,
@@ -495,6 +499,7 @@ export class IntegrationsController {
   }
 
   @Put('/plugs/:id/activate')
+  @CheckPolicies([AuthorizationActions.Create, Sections.PLUGS])
   async changePlugActivation(
     @Param('id') id: string,
     @GetOrgFromRequest() org: Organization,

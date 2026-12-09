@@ -10,13 +10,21 @@ import {
   wipeSessionData,
 } from '@gitroom/frontend/components/layout/workspace.navigation';
 import { workspacePath } from '@gitroom/helpers/utils/workspace.path';
-import { useModals } from '@gitroom/frontend/components/layout/new-modal';
-import { mutateCreditBalance } from '@gitroom/frontend/components/credits/balance/use.credit.balance';
-import {
-  CreditRefusal,
-  isCreditRefusal,
-} from '@gitroom/frontend/components/credits/balance/credit.refusal';
+import { mutateVideoBalance } from '@gitroom/frontend/components/billing/videos/use.video.balance';
+import { mutatePostsToday } from '@gitroom/frontend/components/billing/use.posts.today';
 import i18next from 'i18next';
+
+// Requests whose own screen shows the server's refusal where it happened, so no dialog opens over it:
+// saving or moving a post, connecting or turning on a channel, creating a brand, and the billing screens.
+const SHOWS_ITS_OWN_REFUSAL = [
+  /^\/posts$/,
+  /^\/posts\/[^/]+\/date$/,
+  /^\/integrations\/enable$/,
+  /^\/integrations\/(social-connect|provider|public\/provider)\//,
+  /^\/brands$/,
+  /^\/billing\/plans\//,
+  /^\/videos\//,
+];
 export default function LayoutContext(params: { children: ReactNode }) {
   if (params?.children) {
     // eslint-disable-next-line react/no-children-prop
@@ -45,7 +53,6 @@ export function clearPageSessionCookies() {
 function LayoutContextInner(params: { children: ReactNode }) {
   const returnUrl = useReturnUrl();
   const { backendUrl, isSecured } = useVariables();
-  const { openModal } = useModals();
   const afterRequest = useCallback(
     async (url: string, options: RequestInit, response: Response) => {
       if (
@@ -131,37 +138,32 @@ function LayoutContextInner(params: { children: ReactNode }) {
         window.location.href = '/auth/logout';
       }
 
-      // A write that went through may have changed the balance (a post saved, moved or deleted, an
-      // AI generation, a top-up or plan change): the header asks the server again.
+      // A write that went through may have changed the videos left or today's posts (a post saved, moved
+      // or deleted, an AI edit, a purchase or plan change): the header asks the server again.
       if (
         response.ok &&
         (options?.method || 'GET').toUpperCase() !== 'GET'
       ) {
-        mutateCreditBalance();
+        mutateVideoBalance();
+        mutatePostsToday();
       }
 
       if (response.status === 402) {
-        const refusal = await response
-          .clone()
-          .json()
-          .catch(() => null);
-        if (isCreditRefusal(refusal)) {
-          mutateCreditBalance();
-          openModal({
-            title: i18next.t('not_enough_credits', 'Not enough credits'),
-            children: (close) => (
-              <CreditRefusal refusal={refusal} onClose={close} />
-            ),
-          });
+        mutateVideoBalance();
+        if (SHOWS_ITS_OWN_REFUSAL.some((path) => path.test(url))) {
           return true;
         }
+        // a copy is read, so the caller can still read the answer
+        const { message } = await response
+          .clone()
+          .json()
+          .catch(() => ({} as { message?: string }));
         if (
           await deleteDialog(
-            (
-              await response.json()
-            ).message,
-            'Move to billing',
-            'Payment Required'
+            message,
+            i18next.t('see_plans', 'See plans'),
+            i18next.t('your_plan', 'Your plan'),
+            i18next.t('close', 'Close')
           )
         ) {
           window.open(workspacePath('/billing'), '_blank');
@@ -171,7 +173,7 @@ function LayoutContextInner(params: { children: ReactNode }) {
       }
       return true;
     },
-    [openModal]
+    []
   );
   // The session can no longer be refreshed: sign this tab out and every other tab with it.
   const onSessionLost = useCallback(async () => {

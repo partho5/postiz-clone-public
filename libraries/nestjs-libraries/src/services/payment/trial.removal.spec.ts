@@ -1,21 +1,15 @@
 // Trial state removal: a newly created organization is not in
 // trial, and an existing one still marked as trial is not refused either, so video and clipping are
-// limited only by the credit check. Driven through the real organization repository, media service
-// and clipping service on a real Postgres, with the video types, storage and Temporal stubbed.
+// limited only by the server's switches (a 403 FEATURE_UNAVAILABLE while off, never a 406). Driven through the
+// real organization repository, media service and clipping service on a real Postgres, with the video types,
+// storage and Temporal stubbed.
 import {
   PrismaRepository,
   PrismaService,
-  PrismaTransaction,
   selectWorkerDatabase,
 } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
-import { MoneyScope } from '@gitroom/nestjs-libraries/database/prisma/credits/scope/money.scope';
-import { CreditsRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.repository';
-import { CreditsService } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
-import { AccountsRepository } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.repository';
-import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
 import { PricingRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.repository';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
-import { AiChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
 import { ClippingService } from '@gitroom/nestjs-libraries/database/prisma/clipping/clipping.service';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 import { OrganizationRepository } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.repository';
@@ -59,9 +53,7 @@ describeDb('A new organization is not in trial (Postgres)', () => {
     trial: false,
     instance: {
       processAndValidate: async () => true,
-      maxSeconds: () => 8,
       process: jest.fn(async () => 'https://video.test/out.mp4'),
-      takeRenderedSeconds: () => 8,
     },
   };
   const videoManager = {
@@ -93,40 +85,10 @@ describeDb('A new organization is not in trial (Postgres)', () => {
     }
   });
 
-  // The credits, pricing and AI services on the API role, wired as the database module wires them.
+  // The pricing service on the API role, wired as the database module wires it.
   const wired = () => {
     const repo = new PrismaRepository<any>(api);
-    const accountsService = new AccountsService(
-      new AccountsRepository(repo, repo, repo)
-    );
-    const moneyScope = new MoneyScope(
-      new PrismaTransaction(api),
-      accountsService
-    );
-    const creditsRepository = new CreditsRepository(
-      moneyScope,
-      repo,
-      repo,
-      repo
-    );
-    const credits = new CreditsService(
-      creditsRepository,
-      accountsService,
-      moneyScope
-    );
-    const pricing = new PricingService(
-      new PricingRepository(new PrismaTransaction(api), repo, repo),
-      credits,
-      accountsService
-    );
-    const ai = new AiChargingService(
-      credits,
-      creditsRepository,
-      accountsService,
-      pricing,
-      videoManager as any
-    );
-    return { credits, pricing, ai };
+    return { pricing: new PricingService(new PricingRepository(repo)) };
   };
 
   // An organization created by the sign-up repository path, read back as the services receive it.
@@ -166,11 +128,10 @@ describeDb('A new organization is not in trial (Postgres)', () => {
 
   // The real clipping service over stubbed storage and Temporal; `start` records a started workflow.
   const clippingService = (start: jest.Mock) => {
-    const { ai, credits } = wired();
+    const { pricing } = wired();
     const service = new ClippingService(
       { createClipping: jest.fn() } as any,
-      ai,
-      credits,
+      pricing,
       {} as any,
       {} as any,
       {} as any,
@@ -205,31 +166,13 @@ describeDb('A new organization is not in trial (Postgres)', () => {
   });
 
   it.each(organizations)(
-    'passes the video entry check for a type that is not a trial type: %s',
+    'reaches the AI video switch, never a trial refusal: %s',
     async (_name, make) => {
-      const { ai } = wired();
+      const { pricing } = wired();
       const media = new MediaService(
         {} as any,
         {} as any,
-        ai,
-        videoManager as any,
-        {} as any,
-        {} as any
-      );
-      const org = await make();
-
-      await expect(media.generateVideoAllowed(org, 'plain')).resolves.toBe(true);
-    }
-  );
-
-  it.each(organizations)(
-    'reaches the credit check on video generation: 402 INSUFFICIENT_CREDITS, never 406: %s',
-    async (_name, make) => {
-      const { ai } = wired();
-      const media = new MediaService(
-        {} as any,
-        {} as any,
-        ai,
+        pricing,
         videoManager as any,
         { client: { getRawClient: () => ({}) } } as any,
         {} as any
@@ -237,19 +180,49 @@ describeDb('A new organization is not in trial (Postgres)', () => {
       const org = await make();
       const body = { type: 'plain', output: 'vertical', customParams: {} } as any;
 
-      const direct = await media.generateVideo(org, body).catch((e) => e);
-      const job = await media.startGenerateVideo(org, body).catch((e) => e);
+      const refusals = [
+        await media.generateVideoAllowed(org, 'plain').catch((e) => e),
+        await media.generateVideo(org, body).catch((e) => e),
+        await media.startGenerateVideo(org, body).catch((e) => e),
+      ];
 
-      for (const err of [direct, job]) {
-        expect(err.getStatus()).toBe(402);
-        expect(err.getResponse()).toMatchObject({ code: 'INSUFFICIENT_CREDITS' });
+      for (const err of refusals) {
+        expect(err.getStatus()).toBe(403);
+        expect(err.getResponse()).toMatchObject({
+          code: 'FEATURE_UNAVAILABLE',
+          switch: 'aiVideo',
+        });
       }
       expect(plainVideo.instance.process).not.toHaveBeenCalled();
     }
   );
 
   it.each(organizations)(
-    'reaches the credit check on clipping: 402 INSUFFICIENT_CREDITS, never 406: %s',
+    'reaches the AI picture switch, never a trial refusal: %s',
+    async (_name, make) => {
+      const { pricing } = wired();
+      const media = new MediaService(
+        {} as any,
+        {} as any,
+        pricing,
+        videoManager as any,
+        {} as any,
+        {} as any
+      );
+      const org = await make();
+
+      const err = await media.generateImage('a lake', org).catch((e) => e);
+
+      expect(err.getStatus()).toBe(403);
+      expect(err.getResponse()).toMatchObject({
+        code: 'FEATURE_UNAVAILABLE',
+        switch: 'aiImage',
+      });
+    }
+  );
+
+  it.each(organizations)(
+    'reaches the clipping switch, never a trial refusal: %s',
     async (_name, make) => {
       const start = jest.fn(async () => ({}));
       const service = clippingService(start);
@@ -262,8 +235,11 @@ describeDb('A new organization is not in trial (Postgres)', () => {
         } as any)
         .catch((e) => e);
 
-      expect(err.getStatus()).toBe(402);
-      expect(err.getResponse()).toMatchObject({ code: 'INSUFFICIENT_CREDITS' });
+      expect(err.getStatus()).toBe(403);
+      expect(err.getResponse()).toMatchObject({
+        code: 'FEATURE_UNAVAILABLE',
+        switch: 'clipping',
+      });
       expect(start).not.toHaveBeenCalled();
     }
   );

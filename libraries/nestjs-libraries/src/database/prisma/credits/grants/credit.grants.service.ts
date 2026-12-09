@@ -14,7 +14,13 @@ import {
 } from '@gitroom/nestjs-libraries/database/prisma/credits/grants/credit.grants.repository';
 
 // Bucket types a grant may have; REVERSAL buckets are written only by a revoke.
-const GRANT_TYPES: CreditBucketType[] = ['GRANT', 'TOPUP', 'PROMO', 'REFUND'];
+const GRANT_TYPES: CreditBucketType[] = [
+  'PLAN',
+  'EXTRA',
+  'SINGLE',
+  'TRIAL',
+  'REFUND',
+];
 
 @Injectable()
 export class CreditGrantsService {
@@ -32,6 +38,8 @@ export class CreditGrantsService {
       amount: number;
       expiresAt: Date | null;
       grantKey: string;
+      periodStart?: Date;
+      unitPriceCents?: number;
     }
   ) {
     this.checkKey(params.grantKey);
@@ -57,12 +65,24 @@ export class CreditGrantsService {
       throw new HttpException(`Invalid grant expiry ${params.expiresAt}`, 400);
     }
 
+    if (
+      params.unitPriceCents !== undefined &&
+      (!Number.isInteger(params.unitPriceCents) || params.unitPriceCents < 0)
+    ) {
+      throw new HttpException(
+        `Invalid grant unit price ${params.unitPriceCents}`,
+        400
+      );
+    }
+
     try {
       return await this._creditsRepository.grant({
         accountId,
         type: params.type,
         amount: params.amount,
         expiresAt: params.expiresAt,
+        periodStart: params.periodStart,
+        unitPriceCents: params.unitPriceCents,
         grantKey: params.grantKey,
       });
     } catch (err) {

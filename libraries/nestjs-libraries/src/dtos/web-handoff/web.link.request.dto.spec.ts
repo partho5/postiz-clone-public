@@ -73,8 +73,8 @@ describe('api.web-handoff: web link request', () => {
   });
 
   describe('billing', () => {
-    it('takes each tier key of the pricing file as it is written there', async () => {
-      for (const key of FILE.tiers.map((tier) => tier.key)) {
+    it('takes each paid plan key of the pricing file as it is written there', async () => {
+      for (const key of FILE.plans.filter((plan) => plan.priceCents > 0).map((plan) => plan.key)) {
         await expect(check({ target: 'billing', identifier: key })).resolves.toMatchObject({
           target: 'billing',
           identifier: key,
@@ -82,18 +82,18 @@ describe('api.web-handoff: web link request', () => {
       }
     });
 
-    it('takes a tier key in any letter case and hands on the pricing file\'s own key', async () => {
-      const lower = await check({ target: 'billing', identifier: 'pro' });
-      const mixed = await check({ target: 'billing', identifier: 'StArTeR' });
-      const upper = await check({ target: 'billing', identifier: 'AGENCY' });
+    it('takes a plan key in any letter case and hands on the pricing file\'s own key', async () => {
+      const lower = await check({ target: 'billing', identifier: 'post_2' });
+      const mixed = await check({ target: 'billing', identifier: 'Post_1' });
+      const upper = await check({ target: 'billing', identifier: 'EDIT_2W' });
 
-      expect(lower.identifier).toBe('PRO');
-      expect(mixed.identifier).toBe('STARTER');
-      expect(upper.identifier).toBe('AGENCY');
+      expect(lower.identifier).toBe('POST_2');
+      expect(mixed.identifier).toBe('POST_1');
+      expect(upper.identifier).toBe('EDIT_2W');
     });
 
-    it('refuses FREE (no tier of the file), an unknown plan, an empty or padded text with a 400', async () => {
-      for (const identifier of ['FREE', 'free', 'platinum', '', ' PRO', 'PRO ', 'PR0']) {
+    it('refuses FREE (no paid plan of the file), an unknown plan, an empty or padded text with a 400', async () => {
+      for (const identifier of ['FREE', 'free', 'platinum', '', ' POST_2', 'POST_2 ', 'POST_0']) {
         expect(await refusal({ target: 'billing', identifier })).toContain('identifier');
       }
     });
@@ -104,30 +104,34 @@ describe('api.web-handoff: web link request', () => {
         { target: 'billing', identifier: 'facebook' },
         { target: 'billing' },
         { target: 'billing', identifier: 1 },
-        { target: 'billing', identifier: ['PRO'] },
+        { target: 'billing', identifier: ['POST_2'] },
         { target: 'billing', identifier: null },
       ]) {
         expect(await refusal(body)).toContain('identifier');
       }
     });
 
-    it('follows the file: a tier added to it is accepted, a tier taken out is refused', async () => {
-      PRICING.tiers.push({
+    it('follows the file: a plan added to it is accepted, a plan taken out is refused', async () => {
+      PRICING.plans.push({
         key: 'ENTERPRISE' as any,
         name: 'Enterprise',
-        monthlyPriceCents: 19900,
-        currency: 'USD',
-        monthlyCredits: 10000,
+        kind: 'edit',
+        priceCents: 199000,
+        platforms: null,
+        postsPerDay: 5,
+        postTier: 3,
+        videos: 400,
+        benefits: [],
       });
       expect((await check({ target: 'billing', identifier: 'enterprise' })).identifier).toBe(
         'ENTERPRISE'
       );
 
-      PRICING.tiers.splice(
-        PRICING.tiers.findIndex((tier) => tier.key === 'PRO'),
+      PRICING.plans.splice(
+        PRICING.plans.findIndex((plan) => plan.key === 'POST_2'),
         1
       );
-      expect(await refusal({ target: 'billing', identifier: 'PRO' })).toContain('identifier');
+      expect(await refusal({ target: 'billing', identifier: 'POST_2' })).toContain('identifier');
     });
   });
 
@@ -146,7 +150,7 @@ describe('api.web-handoff: web link request', () => {
     });
 
     it('is no provider and no tier: those names are just ids here', async () => {
-      for (const identifier of ['x', 'PRO']) {
+      for (const identifier of ['x', 'POST_2']) {
         await expect(check({ target: 'ai-caption', identifier })).resolves.toMatchObject({
           identifier,
         });
@@ -184,7 +188,7 @@ describe('api.web-handoff: web link request', () => {
     });
 
     it('refuses a tier key, in any letter case, with a 400', async () => {
-      for (const identifier of ['PRO', 'pro', 'STARTER', 'FREE']) {
+      for (const identifier of ['POST_2', 'pro', 'POST_1', 'FREE']) {
         expect(await refusal({ target, identifier })).toContain('identifier');
       }
     });
@@ -199,9 +203,9 @@ describe('api.web-handoff: web link request', () => {
   describe('target', () => {
     it('refuses an unknown or missing target with a 400', async () => {
       for (const body of [
-        { target: 'plans', identifier: 'PRO' },
-        { target: 'BILLING', identifier: 'PRO' },
-        { identifier: 'PRO' },
+        { target: 'plans', identifier: 'POST_2' },
+        { target: 'BILLING', identifier: 'POST_2' },
+        { identifier: 'POST_2' },
       ]) {
         expect(await refusal(body)).toContain('target');
       }

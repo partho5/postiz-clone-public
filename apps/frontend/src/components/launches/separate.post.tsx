@@ -3,8 +3,6 @@ import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { FC, useCallback } from 'react';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
-import { AiCostLine } from '@gitroom/frontend/components/credits/cost/ai.cost.line';
-import { useAiCost } from '@gitroom/frontend/components/credits/cost/use.ai.cost';
 export const SeparatePost: FC<{
   posts: string[];
   len: number;
@@ -14,7 +12,6 @@ export const SeparatePost: FC<{
   const { len, posts } = props;
   const t = useT();
   const fetch = useFetch();
-  const cost = useAiCost({ kind: 'text' });
 
   const notReversible = useCallback(async () => {
     if (
@@ -44,11 +41,9 @@ export const SeparatePost: FC<{
     <Button
       className="!h-[30px] !text-sm !bg-red-800"
       onClick={notReversible}
-      disabled={!cost.data}
     >
       <span className="flex items-center gap-[8px]">
         {t('separate_post', 'Separate post to multiple posts')}
-        <AiCostLine estimate={cost.data} error={cost.error} />
       </span>
     </Button>
   );

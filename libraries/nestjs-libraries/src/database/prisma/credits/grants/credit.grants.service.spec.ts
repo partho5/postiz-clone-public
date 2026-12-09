@@ -11,6 +11,7 @@ import { CreditsRepository } from '@gitroom/nestjs-libraries/database/prisma/cre
 import { CreditsService } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
 import { AccountsRepository } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.repository';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
+import { PRICING } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { PricingRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.repository';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { CreditGrantsRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/grants/credit.grants.repository';
@@ -25,6 +26,12 @@ const url = process.env.TEST_DATABASE_URL;
 const describeDb = url ? describe : describe.skip;
 
 const HOUR = 60 * 60 * 1000;
+
+// Spends and reservations are of a priced action that still exists: one Basic AI edit. `u(n)` is n of
+// them in credits, so amounts that meet a spend are written in units of it.
+const ACTION = 'ai.edit.basic';
+const COST = PRICING.actions.find((a) => a.key === ACTION)!.cost;
+const u = (n: number) => n * COST;
 
 // Only Date is faked: Prisma keeps its real timers.
 const atTime = (at: Date) =>
@@ -102,11 +109,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
     accounts = new AccountsService(new AccountsRepository(repo, repo, repo));
     roles.api = servicesOn(api);
     roles.worker = servicesOn(workerService);
-    await new PricingService(
-      new PricingRepository(new PrismaTransaction(api), repo, repo),
-      roles.api.credits,
-      accounts
-    ).sync();
+    await new PricingService(new PricingRepository(repo)).sync();
   });
 
   afterEach(() => {
@@ -178,24 +181,24 @@ describeDb('CreditGrantsService (Postgres)', () => {
     const grants = () => roles[role].grants;
     const credits = () => roles[role].credits;
 
-    // Spends quantity credits of post.publish (1 credit each) through the engine.
+    // Spends quantity units of one Basic AI edit through the engine.
     const spend = (organizationId: string, quantity: number) =>
       credits().spend(
         {
           organizationId,
-          actionKey: 'post.publish',
+          actionKey: ACTION,
           quantity,
           idempotencyKey: key('spend'),
         },
         async () => true
       );
 
-    // Reserves quantity credits of post.publish; returns the reservation key.
+    // Reserves quantity units of one Basic AI edit; returns the reservation key.
     const reserve = async (organizationId: string, quantity: number) => {
       const idempotencyKey = key('reserve');
       await credits().reserve({
         organizationId,
-        actionKey: 'post.publish',
+        actionKey: ACTION,
         quantity,
         idempotencyKey,
       });
@@ -207,7 +210,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
       const ws = await workspace();
       const grantKey = key('grant');
       await grants().grantUntil(ws.accountId, {
-        type: 'GRANT',
+        type: 'PLAN',
         amount,
         expiresAt,
         grantKey,
@@ -228,7 +231,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const expiresAt = inHours(24 * 30);
 
         const result = await grants().grantUntil(ws.accountId, {
-          type: 'GRANT',
+          type: 'PLAN',
           amount: 300,
           expiresAt,
           grantKey,
@@ -237,7 +240,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         expect(result.created).toBe(true);
         expect(result.bucket).toMatchObject({
           accountId: ws.accountId,
-          type: 'GRANT',
+          type: 'PLAN',
           initial: 300,
           remaining: 300,
           grantKey,
@@ -261,13 +264,13 @@ describeDb('CreditGrantsService (Postgres)', () => {
       it('creates a never-expiring bucket when expiresAt is null', async () => {
         const ws = await workspace();
         const { bucket, created } = await grants().grantUntil(ws.accountId, {
-          type: 'TOPUP',
+          type: 'EXTRA',
           amount: 100,
           expiresAt: null,
           grantKey: key('paypal:capture'),
         });
         expect(created).toBe(true);
-        expect(bucket.type).toBe('TOPUP');
+        expect(bucket.type).toBe('EXTRA');
         expect(bucket.expiresAt).toBeNull();
 
         atTime(new Date(Date.now() + 10 * 365 * 24 * HOUR));
@@ -278,7 +281,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const ws = await workspace();
         const expiresAt = inHours(1);
         await grants().grantUntil(ws.accountId, {
-          type: 'PROMO',
+          type: 'TRIAL',
           amount: 50,
           expiresAt,
           grantKey: key('free'),
@@ -295,14 +298,14 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const grantKey = key('free');
         const expiresAt = inHours(2);
         const first = await grants().grantUntil(ws.accountId, {
-          type: 'PROMO',
+          type: 'TRIAL',
           amount: 50,
           expiresAt,
           grantKey,
         });
 
         const again = await grants().grantUntil(ws.accountId, {
-          type: 'TOPUP',
+          type: 'EXTRA',
           amount: 999,
           expiresAt: null,
           grantKey,
@@ -313,7 +316,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         // Replayed after the grant's own expiry, with that (now past) expiry
         atTime(new Date(expiresAt.getTime() + HOUR));
         const late = await grants().grantUntil(ws.accountId, {
-          type: 'PROMO',
+          type: 'TRIAL',
           amount: 50,
           expiresAt,
           grantKey,
@@ -332,7 +335,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const results = await Promise.all(
           Array.from({ length: 10 }, () =>
             grants().grantUntil(ws.accountId, {
-              type: 'GRANT',
+              type: 'PLAN',
               amount: 300,
               expiresAt: inHours(24),
               grantKey,
@@ -351,7 +354,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
           const ws = await workspace();
           const err = await grants()
             .grantUntil(ws.accountId, {
-              type: 'GRANT',
+              type: 'PLAN',
               amount,
               expiresAt: inHours(1),
               grantKey: key(),
@@ -372,7 +375,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         atTime(new Date(Math.max(Date.now(), expiresAt.getTime() || 0)));
         const err = await grants()
           .grantUntil(ws.accountId, {
-            type: 'GRANT',
+            type: 'PLAN',
             amount: 10,
             expiresAt,
             grantKey: key(),
@@ -382,11 +385,45 @@ describeDb('CreditGrantsService (Postgres)', () => {
         expect((await rowsOf(ws.accountId)).buckets).toEqual([]);
       });
 
+      it('stores the billing month and the price of one video on the bucket, and refuses a bad unit price with 400', async () => {
+        const ws = await workspace();
+        const periodStart = new Date(Date.now() - 24 * HOUR);
+        const { bucket } = await grants().grantUntil(ws.accountId, {
+          type: 'PLAN',
+          amount: 4000,
+          expiresAt: new Date(Date.now() + 24 * HOUR),
+          grantKey: key('plan'),
+          periodStart,
+          unitPriceCents: 975,
+        });
+        expect(bucket.periodStart).toEqual(periodStart);
+        expect(bucket.unitPriceCents).toBe(975);
+
+        const plain = await grants().grantUntil(ws.accountId, {
+          type: 'EXTRA',
+          amount: 100,
+          expiresAt: null,
+          grantKey: key('extra'),
+        });
+        expect([plain.bucket.periodStart, plain.bucket.unitPriceCents]).toEqual([null, null]);
+
+        const bad = await grants()
+          .grantUntil(ws.accountId, {
+            type: 'PLAN',
+            amount: 10,
+            expiresAt: null,
+            grantKey: key(),
+            unitPriceCents: 9.5,
+          })
+          .catch((e) => e);
+        expect(statusOf(bad)).toBe(400);
+      });
+
       it('rejects an empty grantKey and a REVERSAL type with 400', async () => {
         const ws = await workspace();
         const empty = await grants()
           .grantUntil(ws.accountId, {
-            type: 'GRANT',
+            type: 'PLAN',
             amount: 10,
             expiresAt: null,
             grantKey: '',
@@ -412,7 +449,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
 
         const err = await grants()
           .grantUntil(mine.accountId, {
-            type: 'GRANT',
+            type: 'PLAN',
             amount: 10,
             expiresAt: null,
             grantKey: other.grantKey,
@@ -479,7 +516,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
       });
 
       it('turns what was already spent into debt and blocks new spends with 402', async () => {
-        const ws = await granted(10);
+        const ws = await granted(u(10));
         const spent = await spend(ws.organizationId, 7);
         const ledgersBefore = (await rowsOf(ws.accountId)).ledgers;
         const reversalKey = key('paypal:reversal');
@@ -491,12 +528,12 @@ describeDb('CreditGrantsService (Postgres)', () => {
         );
 
         expect(spent).toBe(true);
-        expect(result).toEqual({ removed: 3, debt: 7, created: true });
-        expect(result.removed + result.debt).toBe(10);
+        expect(result).toEqual({ removed: u(3), debt: u(7), created: true });
+        expect(result.removed + result.debt).toBe(u(10));
         expect(await bucketOf(reversalKey)).toMatchObject({
           type: 'REVERSAL',
-          initial: -10,
-          remaining: -7,
+          initial: -u(10),
+          remaining: -u(7),
           expiresAt: null,
         });
         const reversal = (await bucketOf(reversalKey))!;
@@ -504,38 +541,38 @@ describeDb('CreditGrantsService (Postgres)', () => {
           (await rowsOf(ws.accountId)).entries.filter(
             (e) => e.bucketId === reversal.id
           )
-        ).toEqual([expect.objectContaining({ kind: 'ADJUST', delta: -7 })]);
+        ).toEqual([expect.objectContaining({ kind: 'ADJUST', delta: -u(7) })]);
         // Nothing committed is clawed back
         expect((await rowsOf(ws.accountId)).ledgers).toEqual(ledgersBefore);
-        expect((await credits().balance(ws.organizationId)).available).toBe(-7);
+        expect((await credits().balance(ws.organizationId)).available).toBe(-u(7));
 
         const err = await spend(ws.organizationId, 1).catch((e) => e);
         expect(statusOf(err)).toBe(402);
         expect(err.getResponse()).toMatchObject({
           code: 'INSUFFICIENT_CREDITS',
-          available: -7,
+          available: -u(7),
         });
         await expectReconciled(ws.accountId);
       });
 
       it('revokes a given part of the grant', async () => {
-        const ws = await granted(10);
+        const ws = await granted(u(10));
         expect(
-          await grants().revokeGrant(ws.accountId, ws.grantKey, key(), 4)
-        ).toEqual({ removed: 4, debt: 0, created: true });
-        expect((await credits().balance(ws.organizationId)).available).toBe(6);
+          await grants().revokeGrant(ws.accountId, ws.grantKey, key(), u(4))
+        ).toEqual({ removed: u(4), debt: 0, created: true });
+        expect((await credits().balance(ws.organizationId)).available).toBe(u(6));
 
         await spend(ws.organizationId, 5);
         expect(
-          await grants().revokeGrant(ws.accountId, ws.grantKey, key(), 3)
-        ).toEqual({ removed: 1, debt: 2, created: true });
-        expect((await credits().balance(ws.organizationId)).available).toBe(-2);
+          await grants().revokeGrant(ws.accountId, ws.grantKey, key(), u(3))
+        ).toEqual({ removed: u(1), debt: u(2), created: true });
+        expect((await credits().balance(ws.organizationId)).available).toBe(-u(2));
         await expectReconciled(ws.accountId);
       });
 
       it('takes from what is left in an expired grant first; only what was used becomes debt', async () => {
         const expiresAt = inHours(1);
-        const ws = await granted(10, expiresAt);
+        const ws = await granted(u(10), expiresAt);
         await spend(ws.organizationId, 3);
 
         atTime(new Date(expiresAt.getTime() + HOUR));
@@ -546,21 +583,21 @@ describeDb('CreditGrantsService (Postgres)', () => {
           key('paypal:reversal')
         );
 
-        expect(result).toEqual({ removed: 7, debt: 3, created: true });
-        expect((await credits().balance(ws.organizationId)).available).toBe(-3);
+        expect(result).toEqual({ removed: u(7), debt: u(3), created: true });
+        expect((await credits().balance(ws.organizationId)).available).toBe(-u(3));
         await expectReconciled(ws.accountId);
       });
 
       it('lets reserved work commit after a revoke', async () => {
-        const ws = await granted(10);
+        const ws = await granted(u(10));
         const reservation = await reserve(ws.organizationId, 6);
 
         expect(
           await grants().revokeGrant(ws.accountId, ws.grantKey, key())
-        ).toEqual({ removed: 4, debt: 6, created: true });
+        ).toEqual({ removed: u(4), debt: u(6), created: true });
         expect(await credits().balance(ws.organizationId)).toEqual({
-          available: -6,
-          reserved: 6,
+          available: -u(6),
+          reserved: u(6),
         });
 
         const ledger = await credits().commit(
@@ -568,23 +605,23 @@ describeDb('CreditGrantsService (Postgres)', () => {
           undefined,
           ws.organizationId
         );
-        expect(ledger).toMatchObject({ status: 'COMMITTED', committed: 6 });
+        expect(ledger).toMatchObject({ status: 'COMMITTED', committed: u(6) });
         expect(await credits().balance(ws.organizationId)).toEqual({
-          available: -6,
+          available: -u(6),
           reserved: 0,
         });
         await expectReconciled(ws.accountId);
       });
 
       it("returns released credits to the grant's bucket, offsetting the debt", async () => {
-        const ws = await granted(10);
+        const ws = await granted(u(10));
         const reservation = await reserve(ws.organizationId, 6);
         await grants().revokeGrant(ws.accountId, ws.grantKey, key());
-        expect((await credits().balance(ws.organizationId)).available).toBe(-6);
+        expect((await credits().balance(ws.organizationId)).available).toBe(-u(6));
 
         await credits().release(reservation, ws.organizationId);
 
-        expect((await bucketOf(ws.grantKey))!.remaining).toBe(6);
+        expect((await bucketOf(ws.grantKey))!.remaining).toBe(u(6));
         expect(await credits().balance(ws.organizationId)).toEqual({
           available: 0,
           reserved: 0,
@@ -593,24 +630,24 @@ describeDb('CreditGrantsService (Postgres)', () => {
       });
 
       it('replays a reversalKey with the first result and changes nothing', async () => {
-        const ws = await granted(10);
+        const ws = await granted(u(10));
         await spend(ws.organizationId, 4);
         const reversalKey = key('paypal:reversal');
         const first = await grants().revokeGrant(
           ws.accountId,
           ws.grantKey,
           reversalKey,
-          8
+          u(8)
         );
-        expect(first).toEqual({ removed: 6, debt: 2, created: true });
+        expect(first).toEqual({ removed: u(6), debt: u(2), created: true });
         const after = await rowsOf(ws.accountId);
 
         expect(
-          await grants().revokeGrant(ws.accountId, ws.grantKey, reversalKey, 8)
-        ).toEqual({ removed: 6, debt: 2, created: false });
+          await grants().revokeGrant(ws.accountId, ws.grantKey, reversalKey, u(8))
+        ).toEqual({ removed: u(6), debt: u(2), created: false });
         expect(
           await grants().revokeGrant(ws.accountId, ws.grantKey, reversalKey)
-        ).toEqual({ removed: 6, debt: 2, created: false });
+        ).toEqual({ removed: u(6), debt: u(2), created: false });
         expect(await rowsOf(ws.accountId)).toEqual(after);
       });
 
@@ -627,7 +664,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
       });
 
       it('revokes once under concurrent calls with one reversalKey', async () => {
-        const ws = await granted(10);
+        const ws = await granted(u(10));
         await spend(ws.organizationId, 2);
         const reversalKey = key('paypal:reversal');
         const results = await Promise.all(
@@ -638,20 +675,20 @@ describeDb('CreditGrantsService (Postgres)', () => {
         expect(results.filter((r) => r.created)).toHaveLength(1);
         for (const r of results) {
           expect({ removed: r.removed, debt: r.debt }).toEqual({
-            removed: 8,
-            debt: 2,
+            removed: u(8),
+            debt: u(2),
           });
         }
-        expect((await credits().balance(ws.organizationId)).available).toBe(-2);
+        expect((await credits().balance(ws.organizationId)).available).toBe(-u(2));
         await expectReconciled(ws.accountId);
       });
 
       it('keeps ledger and buckets consistent through interleaved grants, spends, revokes and releases', async () => {
-        const ws = await granted(20);
+        const ws = await granted(u(20));
         const second = key('paypal:capture');
         await grants().grantUntil(ws.accountId, {
-          type: 'TOPUP',
-          amount: 15,
+          type: 'EXTRA',
+          amount: u(15),
           expiresAt: null,
           grantKey: second,
         });
@@ -660,17 +697,17 @@ describeDb('CreditGrantsService (Postgres)', () => {
           Array.from({ length: 5 }, () => reserve(ws.organizationId, 3))
         );
         await Promise.all([
-          grants().revokeGrant(ws.accountId, ws.grantKey, key(), 12),
+          grants().revokeGrant(ws.accountId, ws.grantKey, key(), u(12)),
           grants().revokeGrant(ws.accountId, second, key()),
           credits().release(reservations[0], ws.organizationId),
-          credits().commit(reservations[1], 1, ws.organizationId),
+          credits().commit(reservations[1], u(1), ws.organizationId),
         ]);
         await credits().release(reservations[2], ws.organizationId);
 
         // 35 granted, 27 revoked, 2 spent, 1 committed, 2 reservations of 3 still held
         expect(await credits().balance(ws.organizationId)).toEqual({
-          available: 35 - 27 - 2 - 1 - 6,
-          reserved: 6,
+          available: u(35 - 27 - 2 - 1 - 6),
+          reserved: u(6),
         });
         await expectReconciled(ws.accountId);
       });
@@ -742,7 +779,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const ws = await granted(10);
         const otherGrant = key('grant');
         await grants().grantUntil(ws.accountId, {
-          type: 'GRANT',
+          type: 'PLAN',
           amount: 5,
           expiresAt: null,
           grantKey: otherGrant,
@@ -758,13 +795,13 @@ describeDb('CreditGrantsService (Postgres)', () => {
       });
 
       it("answers 400 for an amount above the grant's initial and writes nothing", async () => {
-        const ws = await granted(10);
+        const ws = await granted(u(10));
         await spend(ws.organizationId, 10);
         const before = await rowsOf(ws.accountId);
         const reversalKey = key();
 
         const err = await grants()
-          .revokeGrant(ws.accountId, ws.grantKey, reversalKey, 11)
+          .revokeGrant(ws.accountId, ws.grantKey, reversalKey, u(11))
           .catch((e) => e);
 
         expect(statusOf(err)).toBe(400);
@@ -772,8 +809,8 @@ describeDb('CreditGrantsService (Postgres)', () => {
         expect(await bucketOf(reversalKey)).toBeNull();
         // The whole grant is still allowed
         expect(
-          await grants().revokeGrant(ws.accountId, ws.grantKey, reversalKey, 10)
-        ).toEqual({ removed: 0, debt: 10, created: true });
+          await grants().revokeGrant(ws.accountId, ws.grantKey, reversalKey, u(10))
+        ).toEqual({ removed: 0, debt: u(10), created: true });
       });
 
       it.each([0, -1, 2.5, Number.NaN])(

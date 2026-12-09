@@ -11,6 +11,7 @@ import {
   Res,
 } from '@nestjs/common';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
+import { PostLimitService } from '@gitroom/nestjs-libraries/database/prisma/posts/post.limit.service';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
 import { Organization, User } from '@prisma/client';
 import { GetPostsDto } from '@gitroom/nestjs-libraries/dtos/posts/get.posts.dto';
@@ -34,17 +35,17 @@ import {
   ResolveCommentDto,
 } from '@gitroom/nestjs-libraries/dtos/comments/add.comment.dto';
 import { RealIP } from 'nestjs-real-ip';
-import { AiChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
-import { v4 as uuidv4 } from 'uuid';
+import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 
 @ApiTags('Posts')
 @Controller('/posts')
 export class PostsController {
   constructor(
     private _postsService: PostsService,
+    private _postLimitService: PostLimitService,
     private _agentGraphService: AgentGraphService,
     private _shortLinkService: ShortLinkService,
-    private _aiChargingService: AiChargingService
+    private _pricingService: PricingService
   ) {}
 
   @Get('/:id/statistics')
@@ -147,6 +148,12 @@ export class PostsController {
     return { date: await this._postsService.findFreeDateTime(org.id, id) };
   }
 
+  // The daily post counter: posts used today, the plan's limit and when the day ends (C9).
+  @Get('/today')
+  today(@GetOrgFromRequest() org: Organization) {
+    return this._postLimitService.today(org.id);
+  }
+
   @Get('/list')
   async getPostsList(
     @GetOrgFromRequest() org: Organization,
@@ -197,7 +204,6 @@ export class PostsController {
   }
 
   @Post('/')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
   async createPost(
     @GetOrgFromRequest() org: Organization,
     @Body() rawBody: any
@@ -244,7 +250,6 @@ export class PostsController {
   }
 
   @Post('/generator/draft')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
   generatePostsDraft(
     @GetOrgFromRequest() org: Organization,
     @Body() body: CreateGeneratedPostsDto
@@ -252,35 +257,25 @@ export class PostsController {
     return this._postsService.generatePostsDraft(org.id, body);
   }
 
-  // Generates posts as a stream, charged as one ai.text (plus one ai.image per picture, inside the
-  // generator): a request that cannot be paid for is refused with 402 before the stream opens.
+  // Generates posts as a stream; post text comes with the plan (`ai_post_text`) and pictures are refused while the
+  // server keeps them switched off, both before the stream opens.
   @Post('/generator')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI_POST_TEXT])
   async generatePosts(
     @GetOrgFromRequest() org: Organization,
     @Body() body: GeneratorDto,
     @Res({ passthrough: false }) res: Response
   ) {
-    const creditsKey = `ai:${uuidv4()}`;
-    await this._aiChargingService.reserve({
-      organizationId: org.id,
-      kind: 'text',
-      idempotencyKey: creditsKey,
-      metadata: { route: 'posts.generator' },
-    });
+    if (body.isPicture) {
+      this._pricingService.assertSwitch('aiImage');
+    }
 
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    let generated = true;
     try {
-      for await (const event of this._agentGraphService.start(
-        org.id,
-        body,
-        creditsKey
-      )) {
+      for await (const event of this._agentGraphService.start(org.id, body)) {
         res.write(JSON.stringify(event) + '\n');
       }
     } catch (err) {
-      generated = false;
       // The stream has already started, so we cannot surface a normal HTTP
       // error here. Emit a final error event on the open stream instead, so the
       // client can stop and show the message rather than hang on a truncated
@@ -292,14 +287,6 @@ export class PostsController {
           : 'Something went wrong while generating your posts, please try again.';
       res.write(JSON.stringify({ name: 'error', error: true, message }) + '\n');
     }
-
-    // The stream is already open, so a failed commit or release cannot change the answer: it is
-    // logged and the reservation stays visible as reserved for the reconciliation job
-    await this._aiChargingService
-      .finish(creditsKey, { ok: generated }, org.id)
-      .catch((err) =>
-        console.error('posts.generator: credits not finished', creditsKey, err)
-      );
 
     res.end();
   }
@@ -326,18 +313,8 @@ export class PostsController {
   }
 
   @Post('/separate-posts')
-  async separatePosts(
-    @GetOrgFromRequest() org: Organization,
-    @Body() body: { content: string; len: number }
-  ) {
-    return this._aiChargingService.charge(
-      {
-        organizationId: org.id,
-        kind: 'text',
-        idempotencyKey: `ai:${uuidv4()}`,
-        metadata: { route: 'posts.separate-posts' },
-      },
-      () => this._postsService.separatePosts(body.content, body.len)
-    );
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI_POST_TEXT])
+  async separatePosts(@Body() body: { content: string; len: number }) {
+    return this._postsService.separatePosts(body.content, body.len);
   }
 }

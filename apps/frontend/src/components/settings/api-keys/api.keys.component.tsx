@@ -30,7 +30,7 @@ const scopeLabels: Record<ApiScope, [string, string]> = {
   'media:write': ['scope_media_write', 'Upload media'],
   'channels:read': ['scope_channels_read', 'See connected channels'],
   'channels:write': ['scope_channels_write', 'Disconnect channels and start connects'],
-  'ai:use': ['scope_ai_use', 'Generate videos and clips (uses credits)'],
+  'ai:use': ['scope_ai_use', 'Generate videos and clips'],
   'account:read': ['scope_account_read', 'Read notifications and account details'],
 };
 

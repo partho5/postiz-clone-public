@@ -6,8 +6,7 @@ import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { Input } from '@gitroom/react/form/input';
 import { FieldValues, FormProvider, useForm } from 'react-hook-form';
 import { Button } from '@gitroom/react/form/button';
-import { ActionCostNote } from '@gitroom/frontend/components/credits/cost/action.cost.note';
-import { useActionCost } from '@gitroom/frontend/components/credits/cost/use.action.cost';
+import { PlatformStatus } from '@gitroom/frontend/components/billing/platforms/platform.status';
 import { classValidatorResolver } from '@hookform/resolvers/class-validator';
 import { ApiKeyDto } from '@gitroom/nestjs-libraries/dtos/integrations/api.key.dto';
 import { useWorkspaceRouter } from '@gitroom/frontend/components/layout/workspace.navigation';
@@ -435,8 +434,6 @@ export const AddProviderComponent: FC<{
   const router = useWorkspaceRouter();
   const fetch = useFetch();
   const modal = useModals();
-  // Connecting a channel may carry a price; a channel is chosen only once the server has stated it.
-  const connectCost = useActionCost('channel.connect');
   // A platform whose app keys this workspace has not entered cannot be connected yet.
   const appCredentialsMissing = useAppCredentialsMissing();
   const getSocialLink = useCallback(
@@ -711,10 +708,10 @@ export const AddProviderComponent: FC<{
     [onboarding]
   );
 
-  // Clicks the `connect` provider once, as soon as its tile would be clickable (price known).
+  // Clicks the `connect` provider once, as soon as the dialog is shown.
   const connectStarted = useRef(false);
   useEffect(() => {
-    if (!connect || connectStarted.current || !connectCost.data) {
+    if (!connect || connectStarted.current) {
       return;
     }
     const item = social.find((p) => p.identifier === connect);
@@ -730,19 +727,14 @@ export const AddProviderComponent: FC<{
       item.isChromeExtension,
       item.customFields
     )();
-  }, [connect, connectCost.data]);
+  }, [connect]);
 
   const t = useT();
 
   return (
     <div className="w-full flex flex-col gap-[20px] rounded-[4px] relative]">
       <div className="flex flex-col">
-        <div className="mb-[10px] text-textItemBlur">
-          <ActionCostNote
-            actionKey="channel.connect"
-            label={t('connecting_a_channel_costs', 'Connecting a channel costs')}
-          />
-        </div>
+        <PlatformStatus className="mb-[10px]" />
         <div
           className={clsx(
             isMobile && 'gap-[20px] flex flex-col',
@@ -767,18 +759,14 @@ export const AddProviderComponent: FC<{
             .map((item) => (
               <div
                 key={item.identifier}
-                onClick={
-                  connectCost.data
-                    ? getSocialLink(
-                        props.invite,
-                        item.identifier,
-                        item.isExternal,
-                        item.isWeb3,
-                        item.isChromeExtension,
-                        item.customFields
-                      )
-                    : undefined
-                }
+                onClick={getSocialLink(
+                  props.invite,
+                  item.identifier,
+                  item.isExternal,
+                  item.isWeb3,
+                  item.isChromeExtension,
+                  item.customFields
+                )}
                 {...(!!item.toolTip
                   ? {
                       'data-tooltip-id': 'tooltip',
@@ -789,8 +777,7 @@ export const AddProviderComponent: FC<{
                   isMobile
                     ? 'flex-row h-[72px] p-[16px]'
                     : 'flex-col p-[10px] h-[100px] justify-center',
-                  'w-full text-[14px] rounded-[8px] bg-newTableHeader text-textColor relative items-center flex gap-[10px] cursor-pointer',
-                  !connectCost.data && 'opacity-50 pointer-events-none'
+                  'w-full text-[14px] rounded-[8px] bg-newTableHeader text-textColor relative items-center flex gap-[10px] cursor-pointer'
                 )}
               >
                 <div>

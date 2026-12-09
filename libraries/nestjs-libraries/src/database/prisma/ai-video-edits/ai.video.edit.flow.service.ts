@@ -1,4 +1,4 @@
-// AI video editing (ai.video-editing), flow v2: the steps of `aiVideoEditWorkflowV200` (guide V7). The workflow keeps the order and
+// AI video editing (ai.video-editing), flow v2: the steps of `aiVideoEditWorkflowV201` (guide V7). The workflow keeps the order and
 // the waits for the phone; each step here is one activity: it reads the phone's stored hand-overs, does the server's work, writes
 // the rows the poll answers from, and traces what it did under its stage name (Q30). A step that cannot do its work for a reason retrying cannot
 // change fails without a retry: the edit fails and the credits are given back (Q15).

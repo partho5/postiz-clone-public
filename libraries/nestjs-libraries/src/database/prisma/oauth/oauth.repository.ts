@@ -240,17 +240,7 @@ export class OAuthRepository {
             redirectUris: true,
           },
         },
-        organization: {
-          include: {
-            subscription: {
-              select: {
-                subscriptionTier: true,
-                totalChannels: true,
-                isLifetime: true,
-              },
-            },
-          },
-        },
+        organization: true,
         user: {
           select: {
             id: true,

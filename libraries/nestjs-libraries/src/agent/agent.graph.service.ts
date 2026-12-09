@@ -1,4 +1,4 @@
-import { HttpException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import {
   BaseMessage,
   HumanMessage,
@@ -16,7 +16,6 @@ import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/me
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
 import { GeneratorDto } from '@gitroom/nestjs-libraries/dtos/generator/generator.dto';
 import { generationError } from '@gitroom/nestjs-libraries/openai/generation.error';
-import { AiChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
 
 const tools = !process.env.TAVILY_API_KEY
   ? []
@@ -37,10 +36,6 @@ const dalle = new DallEAPIWrapper({
 interface WorkflowChannelsState {
   messages: BaseMessage[];
   orgId: string;
-  // idempotency key of the request's ai.text; each picture's key is built from it
-  requestKey: string;
-  // pictures left out because they could not be paid for
-  picturesSkipped?: number;
   question: string;
   hook?: string;
   fresearch?: string;
@@ -112,8 +107,7 @@ export class AgentGraphService {
   private storage = UploadFactory.createStorage();
   constructor(
     private _postsService: PostsService,
-    private _mediaService: MediaService,
-    private _aiChargingService: AiChargingService
+    private _mediaService: MediaService
   ) {}
   static state = () =>
     new StateGraph<WorkflowChannelsState>({
@@ -128,8 +122,6 @@ export class AgentGraphService {
         tone: null,
         question: null,
         orgId: null,
-        requestKey: null,
-        picturesSkipped: null,
         hook: null,
         content: null,
         date: null,
@@ -322,44 +314,22 @@ export class AgentGraphService {
     return {};
   }
 
-  // Makes one picture per post, each charged as one ai.image when it is generated; a picture that
-  // cannot be paid for (402) is left out and counted in picturesSkipped, the rest are made.
+  // Makes one picture per post; the generator route refuses pictures while the server keeps them switched off.
   async generatePictures(state: WorkflowChannelsState) {
     if (!state.isPicture) {
       return {};
     }
 
-    let picturesSkipped = 0;
     try {
       const newContent = await Promise.all(
-        (state.content || []).map(async (p, index) => {
-          try {
-            const image = await this._aiChargingService.charge(
-              {
-                organizationId: state.orgId,
-                kind: 'image',
-                idempotencyKey: `${state.requestKey}:image:${index}`,
-                metadata: { route: 'posts.generator' },
-              },
-              () => dalle.invoke(p.prompt!)
-            );
-            return {
-              ...p,
-              image,
-            };
-          } catch (err) {
-            if (err instanceof HttpException && err.getStatus() === 402) {
-              picturesSkipped++;
-              return p;
-            }
-            throw err;
-          }
-        })
+        (state.content || []).map(async (p) => ({
+          ...p,
+          image: await dalle.invoke(p.prompt!),
+        }))
       );
 
       return {
         content: newContent,
-        picturesSkipped,
       };
     } catch (err) {
       throw generationError(err);
@@ -403,7 +373,7 @@ export class AgentGraphService {
     return { date: await this._postsService.findFreeDateTime(state.orgId) };
   }
 
-  start(orgId: string, body: GeneratorDto, requestKey: string) {
+  start(orgId: string, body: GeneratorDto) {
     const state = AgentGraphService.state();
     const workflow = state
       .addNode('agent', this.startCall.bind(this))
@@ -444,7 +414,6 @@ export class AgentGraphService {
         format: body.format,
         tone: body.tone,
         orgId,
-        requestKey,
       },
       {
         streamMode: 'values',

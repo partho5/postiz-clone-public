@@ -80,11 +80,11 @@ export class GenerateVideoTool implements AgentToolInterface {
             jobId: value.jobId,
           };
         } catch (err) {
-          // a 402 carries a message written for the user (credits or the free-plan cap)
+          // a refusal carries a message written for the user (the generator is switched off)
           const message =
             err instanceof Error ? err.message : String(err);
           return {
-            error: `Video generation failed: ${message}. No credits were used.`,
+            error: `Video generation failed: ${message}`,
           };
         }
       },

@@ -1,584 +1,658 @@
-// Balance header: the server's available and reserved credits, the low-balance mark, who may
-// top up, and the list of reserved posts of one workspace, read from a real Postgres on both database roles.
-import {
-  PrismaRepository,
-  PrismaService,
-  PrismaTransaction,
-  selectWorkerDatabase,
-} from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
-import { MoneyScope } from '@gitroom/nestjs-libraries/database/prisma/credits/scope/money.scope';
-import { CreditsRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.repository';
-import { CreditsService } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
-import { AccountsRepository } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.repository';
-import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
-import { PricingRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.repository';
+// Videos balance and history (contracts C3 and C4), read through a fake repository: the buckets, the
+// subscription and the money movements are given, so what is checked is how they become videos.
+import { CreditBalanceService } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.service';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { PRICING } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
-import { CreditBalanceRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.repository';
-import { CreditBalanceService } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.service';
-import { CreditsController } from '@gitroom/backend/api/routes/credits.controller';
+import { VideosController } from '@gitroom/backend/api/routes/videos.controller';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
-import { PrismaClient } from '@prisma/client';
-import { randomUUID } from 'crypto';
 
-// Runs against a real Postgres, migrated and given the API role by the jest global setup.
-// Direct reads and writes of the money tables use the worker role.
-const url = process.env.TEST_DATABASE_URL;
-const describeDb = url ? describe : describe.skip;
+const VIDEO = PRICING.levels.heavy;
+const DAY = 24 * 60 * 60 * 1000;
+const at = (offsetDays: number) => new Date(Date.now() + offsetDays * DAY);
 
-interface Services {
-  credits: CreditsService;
-  balance: CreditBalanceService;
-  pricing: PricingService;
+interface BucketRow {
+  type: 'PLAN' | 'EXTRA' | 'SINGLE' | 'TRIAL' | 'REFUND' | 'REVERSAL';
+  remaining: number;
+  expiresAt: Date | null;
+  periodStart: Date | null;
+  createdAt: Date;
 }
+const bucket = (
+  b: Partial<BucketRow> & Pick<BucketRow, 'type' | 'remaining'>
+): BucketRow => ({
+  expiresAt: null,
+  periodStart: null,
+  createdAt: at(-1),
+  ...b,
+});
 
-describeDb('CreditBalanceService (Postgres)', () => {
-  let api: PrismaService;
-  let workerService: PrismaService;
-  let worker: PrismaClient;
-  let accounts: AccountsService;
-  let unit: number;
-  const roles: Record<'api' | 'worker', Services> = {} as any;
-  const savedWorkerUrl = process.env.DATABASE_WORKER_URL;
-
-  // The balance, credits and pricing services on a given client, wired as the database module wires them.
-  const servicesOn = (prisma: PrismaService): Services => {
-    const repo = new PrismaRepository<any>(prisma);
-    const accountsService = new AccountsService(
-      new AccountsRepository(repo, repo, repo)
-    );
-    const moneyScope = new MoneyScope(
-      new PrismaTransaction(prisma),
-      accountsService
-    );
-    const credits = new CreditsService(
-      new CreditsRepository(moneyScope, repo, repo, repo),
-      accountsService,
-      moneyScope
-    );
-    const pricing = new PricingService(
-      new PricingRepository(new PrismaTransaction(prisma), repo, repo),
-      credits,
-      accountsService
-    );
-    const balance = new CreditBalanceService(
-      credits,
-      accountsService,
-      pricing,
-      new CreditBalanceRepository(moneyScope, repo)
-    );
-    return { credits, balance, pricing };
+interface EntryRow {
+  id: string;
+  kind: 'GRANT' | 'RESERVE' | 'RELEASE' | 'ADJUST';
+  delta: number;
+  createdAt: Date;
+  ledgerId: string | null;
+  ledger: { status: string; metadata: unknown } | null;
+  bucket: {
+    type: BucketRow['type'];
+    expiresAt: Date | null;
+    unitPriceCents: number | null;
   };
+}
+let counter = 0;
+const entry = (
+  e: Partial<EntryRow> & Pick<EntryRow, 'kind' | 'delta'>
+): EntryRow => ({
+  id: `entry-${String(++counter).padStart(4, '0')}`,
+  createdAt: at(-1),
+  ledgerId: null,
+  ledger: null,
+  bucket: { type: 'PLAN', expiresAt: null, unitPriceCents: null },
+  ...e,
+});
 
-  beforeAll(async () => {
-    process.env.DATABASE_URL = process.env.TEST_DATABASE_API_URL;
-    api = new PrismaService();
-    await api.$connect();
-    process.env.DATABASE_WORKER_URL = url;
-    selectWorkerDatabase();
-    workerService = new PrismaService();
-    expect(api.role).toBe('api');
-    expect(workerService.role).toBe('worker');
-    await workerService.$connect();
-    worker = new PrismaClient({ datasourceUrl: url });
+const subscription = (s: Record<string, unknown> = {}) => ({
+  planKey: 'EDIT_2W',
+  pricePaidCents: null as number | null,
+  status: 'ACTIVE',
+  currentPeriodEnd: at(20),
+  cancelAtPeriodEnd: false,
+  lockedPriceCents: 6900,
+  lockedVideos: 8,
+  periodStart: at(-10),
+  ...s,
+});
 
-    const repo = new PrismaRepository<any>(api);
-    accounts = new AccountsService(new AccountsRepository(repo, repo, repo));
-    roles.api = servicesOn(api);
-    roles.worker = servicesOn(workerService);
-    await roles.api.pricing.sync();
-    unit = (await roles.api.credits.quote('post.publish', 1, 'FREE')).unitCost;
-    expect(unit).toBeGreaterThan(0);
+// A service over a fake repository; `entries` answers the page the cursor asks for, newest first.
+const build = (data: {
+  planKey?: string;
+  buckets?: BucketRow[];
+  subscription?: ReturnType<typeof subscription> | null;
+  entries?: EntryRow[];
+  edits?: { id: string; sourceSeconds: number; aiCaptionId: string | null }[];
+  titles?: { id: string; title: string }[];
+}) => {
+  const calls: { entries: unknown[][] } = { entries: [] };
+  const repository = {
+    buckets: jest.fn(async () => data.buckets ?? []),
+    subscription: jest.fn(async () => data.subscription ?? null),
+    entries: jest.fn(async (...args: unknown[]) => {
+      calls.entries.push(args);
+      const [, , cursor, take] = args as [
+        string,
+        string,
+        string | undefined,
+        number
+      ];
+      const all = data.entries ?? [];
+      const from = cursor ? all.findIndex((e) => e.id === cursor) + 1 : 0;
+      return all.slice(from, from + take);
+    }),
+    edits: jest.fn(async () => data.edits ?? []),
+    captionTitles: jest.fn(async () => data.titles ?? []),
+  };
+  const accounts = {
+    getAccountIdForOrganization: jest.fn(async () => 'account-1'),
+    getAccountById: jest.fn(async () => ({
+      id: 'account-1',
+      planKey: data.planKey ?? 'FREE',
+    })),
+  };
+  const service = new CreditBalanceService(
+    accounts as any,
+    new PricingService({} as any),
+    repository as any
+  );
+  return { service, repository, calls };
+};
+
+describe('CreditBalanceService.view (C3)', () => {
+  it('shows an account with 11,300 credits as 11 whole videos and 11.3 exact', async () => {
+    const { service } = build({
+      planKey: 'EDIT_2W',
+      buckets: [bucket({ type: 'EXTRA', remaining: 11300, expiresAt: at(40) })],
+    });
+
+    const view = await service.view('org-1');
+
+    expect(view.whole).toBe(11);
+    expect(view.exact).toBe(11.3);
   });
 
-  afterAll(async () => {
-    await api.$disconnect();
-    await workerService.$disconnect();
-    await worker.$disconnect();
-    if (savedWorkerUrl === undefined) {
-      delete process.env.DATABASE_WORKER_URL;
-    } else {
-      process.env.DATABASE_WORKER_URL = savedWorkerUrl;
+  it('never rounds up: 11,990 credits are 11.9 videos', async () => {
+    const { service } = build({
+      buckets: [bucket({ type: 'EXTRA', remaining: 11 * VIDEO + 990 })],
+    });
+
+    expect((await service.view('org-1')).exact).toBe(11.9);
+  });
+
+  it('counts only what the repository calls spendable and answers zero for nothing', async () => {
+    const { service, repository } = build({});
+
+    const view = await service.view('org-1');
+
+    expect(view).toMatchObject({
+      whole: 0,
+      exact: 0,
+      groups: [],
+      trialLeft: 0,
+      nextCharge: null,
+    });
+    expect(repository.buckets).toHaveBeenCalledWith(
+      'account-1',
+      expect.any(Date)
+    );
+  });
+
+  it('names the plan from the pricing file', async () => {
+    const { service } = build({ planKey: 'EDIT_2W' });
+
+    expect(await service.view('org-1')).toMatchObject({
+      plan: 'EDIT_2W',
+      planName: 'Twice a week',
+      postTier: 3,
+    });
+  });
+
+  it('groups the plan bucket of this period as this_month and the one before as carry_over, earliest end first', async () => {
+    const start = at(-10);
+    const sub = subscription({ periodStart: start });
+    const { service } = build({
+      planKey: 'EDIT_2W',
+      subscription: sub,
+      buckets: [
+        bucket({
+          type: 'PLAN',
+          remaining: 4 * VIDEO,
+          expiresAt: at(20),
+          periodStart: at(-40),
+        }),
+        bucket({
+          type: 'PLAN',
+          remaining: 7 * VIDEO,
+          expiresAt: at(50),
+          periodStart: start,
+        }),
+      ],
+    });
+
+    const view = await service.view('org-1');
+
+    expect(view.groups).toEqual([
+      {
+        whole: 4,
+        until: at(20).toISOString().slice(0, 10),
+        kind: 'carry_over',
+      },
+      {
+        whole: 7,
+        until: at(50).toISOString().slice(0, 10),
+        kind: 'this_month',
+      },
+    ]);
+  });
+
+  it('calls every plan bucket a carry-over once the subscription has ended', async () => {
+    const { service } = build({
+      subscription: subscription({
+        status: 'CANCELLED',
+        currentPeriodEnd: at(-2),
+      }),
+      buckets: [
+        bucket({
+          type: 'PLAN',
+          remaining: 3 * VIDEO,
+          expiresAt: at(20),
+          periodStart: at(-5),
+        }),
+      ],
+    });
+
+    expect((await service.view('org-1')).groups.map((g) => g.kind)).toEqual([
+      'carry_over',
+    ]);
+  });
+
+  it('groups extras, single videos, free edits and refunds, and adds buckets of the same kind and date', async () => {
+    const until = at(30);
+    const { service } = build({
+      buckets: [
+        bucket({ type: 'EXTRA', remaining: 2 * VIDEO, expiresAt: until }),
+        bucket({ type: 'REFUND', remaining: 1 * VIDEO, expiresAt: until }),
+        bucket({ type: 'SINGLE', remaining: 1 * VIDEO, expiresAt: at(80) }),
+        bucket({ type: 'TRIAL', remaining: 2 * VIDEO }),
+      ],
+    });
+
+    const view = await service.view('org-1');
+
+    expect(view.groups).toEqual([
+      { whole: 3, until: until.toISOString().slice(0, 10), kind: 'extra' },
+      { whole: 1, until: at(80).toISOString().slice(0, 10), kind: 'single' },
+      { whole: 2, until: null, kind: 'trial' },
+    ]);
+    expect(view.trialLeft).toBe(2);
+    expect(view.whole).toBe(6);
+  });
+
+  it('does not list a group of less than one whole video, but the exact total counts it', async () => {
+    const { service } = build({
+      buckets: [
+        bucket({ type: 'TRIAL', remaining: 700 }),
+        bucket({ type: 'EXTRA', remaining: 2 * VIDEO, expiresAt: at(9) }),
+      ],
+    });
+
+    const view = await service.view('org-1');
+
+    expect(view.groups.map((g) => g.kind)).toEqual(['extra']);
+    expect(view.exact).toBe(2.7);
+    expect(view.trialLeft).toBe(0);
+  });
+
+  it('gives a subscriber the price they signed up at for an extra video, floored (69 / 8 = 8.62)', async () => {
+    const { service } = build({
+      planKey: 'EDIT_2W',
+      subscription: subscription(),
+    });
+
+    expect((await service.view('org-1')).extraUnitPriceCents).toBe(862);
+  });
+
+  it('prices an extra video at what this month cost: a discounted month 5900 over 8 videos is 737', async () => {
+    const { service } = build({
+      planKey: 'EDIT_2W',
+      subscription: subscription({ pricePaidCents: 5900 }),
+    });
+
+    expect((await service.view('org-1')).extraUnitPriceCents).toBe(737);
+  });
+
+  it('never prices an extra video above the plan\'s price today, so a lower price reaches the same month', async () => {
+    const { service } = build({
+      planKey: 'EDIT_2W',
+      subscription: subscription({ pricePaidCents: 6900, lockedPriceCents: 4000 }),
+    });
+
+    // effective price = min(4000, 6900) = 4000; 4000 / 8 = 500
+    expect((await service.view('org-1')).extraUnitPriceCents).toBe(500);
+  });
+
+  it('prices an extra video by the new plan after an upgrade: sale and upgrade paid 3900 + 3000 over 8 videos', async () => {
+    const { service } = build({
+      planKey: 'EDIT_2W',
+      subscription: subscription({
+        lockedPriceCents: 6900,
+        lockedVideos: 8,
+        pricePaidCents: 6900,
+      }),
+    });
+
+    expect((await service.view('org-1')).extraUnitPriceCents).toBe(862);
+  });
+
+  it('prices an extra video at the single price for a post plan, and for a plan whose period is over', async () => {
+    const post = await build({
+      planKey: 'POST_2',
+      subscription: subscription({ planKey: 'POST_2', lockedVideos: 0 }),
+    }).service.view('org-1');
+    const over = await build({
+      planKey: 'FREE',
+      subscription: subscription({ status: 'CANCELLED', currentPeriodEnd: at(-1) }),
+    }).service.view('org-1');
+
+    expect(post.extraUnitPriceCents).toBe(PRICING.video.singlePriceCents);
+    expect(over.extraUnitPriceCents).toBe(PRICING.video.singlePriceCents);
+  });
+
+  it('prices an extra video for an account without a subscription by its plan, or at the single price', async () => {
+    const free = await build({ planKey: 'FREE' }).service.view('org-1');
+    const post = await build({ planKey: 'POST_2' }).service.view('org-1');
+
+    expect(free.extraUnitPriceCents).toBe(PRICING.video.singlePriceCents);
+    expect(post.extraUnitPriceCents).toBe(PRICING.video.singlePriceCents);
+  });
+
+  it('states the next charge and its day, and none once the plan is ending or there is no plan', async () => {
+    const renewing = await build({
+      planKey: 'EDIT_2W',
+      subscription: subscription(),
+    }).service.view('org-1');
+    const ending = await build({
+      planKey: 'EDIT_2W',
+      subscription: subscription({ cancelAtPeriodEnd: true }),
+    }).service.view('org-1');
+    const none = await build({}).service.view('org-1');
+
+    expect(renewing.nextCharge).toEqual({
+      cents: 6900,
+      at: at(20).toISOString().slice(0, 10),
+    });
+    expect(renewing.cancelAtPeriodEnd).toBe(false);
+    expect(ending.nextCharge).toBeNull();
+    expect(ending.cancelAtPeriodEnd).toBe(true);
+    expect(none.nextCharge).toBeNull();
+    expect(none.cancelAtPeriodEnd).toBe(false);
+  });
+
+  it('charges the price of the plan a scheduled downgrade moves to, and the locked price after an upgrade', async () => {
+    const down = await build({
+      planKey: 'EDIT_2W',
+      subscription: subscription({ planKey: 'EDIT_2W', pendingPlanKey: 'EDIT_1W' }),
+    }).service.view('org-1');
+    const up = await build({
+      planKey: 'EDIT_DAILY',
+      subscription: subscription({
+        planKey: 'EDIT_DAILY',
+        pendingPlanKey: 'EDIT_DAILY',
+        lockedPriceCents: 21000,
+        lockedVideos: 30,
+      }),
+    }).service.view('org-1');
+
+    expect(down.nextCharge?.cents).toBe(3900);
+    expect(up.nextCharge?.cents).toBe(21000);
+  });
+
+  it('carries no field the contract does not list, and no credits', async () => {
+    const view = await build({
+      planKey: 'EDIT_2W',
+      subscription: subscription(),
+    }).service.view('org-1');
+
+    expect(Object.keys(view).sort()).toEqual(
+      [
+        'cancelAtPeriodEnd',
+        'exact',
+        'extraUnitPriceCents',
+        'groups',
+        'nextCharge',
+        'plan',
+        'planName',
+        'postTier',
+        'trialLeft',
+        'whole',
+      ].sort()
+    );
+  });
+});
+
+describe('CreditBalanceService.history (C4)', () => {
+  const edit = { id: 'edit-1', sourceSeconds: 130, aiCaptionId: 'caption-1' };
+  const title = { id: 'caption-1', title: '3 mistakes new coaches make' };
+
+  it('shows a failed edit as used and then given back, newest first, with its title and length', async () => {
+    const ledger = {
+      status: 'RELEASED',
+      metadata: { route: 'ai-edits', editId: 'edit-1' },
+    };
+    const { service, repository } = build({
+      edits: [edit],
+      titles: [title],
+      entries: [
+        entry({
+          kind: 'RELEASE',
+          delta: 700,
+          createdAt: at(-0.5),
+          ledgerId: 'l1',
+          ledger,
+        }),
+        entry({
+          kind: 'RESERVE',
+          delta: -700,
+          createdAt: at(-1),
+          ledgerId: 'l1',
+          ledger,
+        }),
+      ],
+    });
+
+    const page = await service.history('org-1');
+
+    expect(page.items.map((i) => i.kind)).toEqual(['given_back', 'used']);
+    expect(page.items[1]).toMatchObject({
+      kind: 'used',
+      videos: 0.7,
+      title: '3 mistakes new coaches make',
+      length: '2:10',
+      pending: false,
+    });
+    expect(page.items[0]).toMatchObject({
+      kind: 'given_back',
+      videos: 0.7,
+      title: title.title,
+    });
+    expect(page.nextCursor).toBeNull();
+    expect(repository.edits).toHaveBeenCalledWith('org-1', ['edit-1']);
+  });
+
+  it('marks a charge that is still held as used and pending', async () => {
+    const { service } = build({
+      edits: [edit],
+      entries: [
+        entry({
+          kind: 'RESERVE',
+          delta: -VIDEO,
+          ledgerId: 'l1',
+          ledger: { status: 'RESERVED', metadata: { editId: 'edit-1' } },
+        }),
+      ],
+    });
+
+    const [item] = (await service.history('org-1')).items;
+
+    expect(item).toMatchObject({
+      kind: 'used',
+      videos: 1,
+      pending: true,
+      length: '2:10',
+    });
+    expect(item.title).toBeUndefined();
+  });
+
+  it('makes one item of a charge that took from two buckets', async () => {
+    const ledger = { status: 'COMMITTED', metadata: { editId: 'edit-1' } };
+    const { service } = build({
+      entries: [
+        entry({ kind: 'RESERVE', delta: -300, ledgerId: 'l1', ledger }),
+        entry({ kind: 'RESERVE', delta: -400, ledgerId: 'l1', ledger }),
+      ],
+    });
+
+    const { items } = await service.history('org-1');
+
+    expect(items).toHaveLength(1);
+    expect(items[0].videos).toBe(0.7);
+  });
+
+  it('names grants plan, bought and trial, with the price paid on plan and bought', async () => {
+    const { service } = build({
+      entries: [
+        entry({
+          kind: 'GRANT',
+          delta: 3 * VIDEO,
+          bucket: { type: 'EXTRA', expiresAt: at(30), unitPriceCents: 862 },
+        }),
+        entry({
+          kind: 'GRANT',
+          delta: 8 * VIDEO,
+          bucket: { type: 'PLAN', expiresAt: at(30), unitPriceCents: 862 },
+        }),
+        entry({
+          kind: 'GRANT',
+          delta: 3 * VIDEO,
+          bucket: { type: 'TRIAL', expiresAt: null, unitPriceCents: null },
+        }),
+        entry({
+          kind: 'GRANT',
+          delta: VIDEO,
+          bucket: { type: 'SINGLE', expiresAt: at(90), unitPriceCents: 1000 },
+        }),
+      ],
+    });
+
+    const { items } = await service.history('org-1');
+
+    expect(items.map((i) => [i.kind, i.videos, i.priceCents])).toEqual([
+      ['bought', 3, 2586],
+      ['plan', 8, 6896],
+      ['trial', 3, undefined],
+      ['bought', 1, 1000],
+    ]);
+  });
+
+  it('shows the write-off of a bucket that ran out as expired, and hides a removal made before its date', async () => {
+    const end = at(-3);
+    const { service } = build({
+      entries: [
+        entry({
+          kind: 'ADJUST',
+          delta: -2 * VIDEO,
+          createdAt: at(-2),
+          bucket: { type: 'EXTRA', expiresAt: end, unitPriceCents: null },
+        }),
+        entry({
+          kind: 'ADJUST',
+          delta: -VIDEO,
+          createdAt: at(-20),
+          bucket: { type: 'PLAN', expiresAt: end, unitPriceCents: null },
+        }),
+      ],
+    });
+
+    const { items } = await service.history('org-1');
+
+    expect(items.map((i) => [i.kind, i.videos])).toEqual([['expired', 2]]);
+  });
+
+  it('writes no credits and no field the contract does not list', async () => {
+    const { service } = build({
+      edits: [edit],
+      titles: [title],
+      entries: [
+        entry({
+          kind: 'RESERVE',
+          delta: -VIDEO,
+          ledgerId: 'l1',
+          ledger: { status: 'COMMITTED', metadata: { editId: 'edit-1' } },
+        }),
+      ],
+    });
+
+    const [item] = (await service.history('org-1')).items;
+
+    expect(Object.keys(item).sort()).toEqual([
+      'at',
+      'kind',
+      'length',
+      'pending',
+      'title',
+      'videos',
+    ]);
+  });
+
+  it('gives 30 items a page and a cursor, and the next page continues after it', async () => {
+    const entries = Array.from({ length: 45 }, (_, i) =>
+      entry({
+        kind: 'GRANT',
+        delta: VIDEO,
+        createdAt: new Date(Date.now() - i * 1000),
+        bucket: { type: 'EXTRA', expiresAt: at(30), unitPriceCents: null },
+      })
+    );
+    const { service } = build({ entries });
+
+    const first = await service.history('org-1');
+    const second = await service.history('org-1', first.nextCursor!);
+
+    expect(first.items).toHaveLength(30);
+    expect(first.nextCursor).toBe(entries[29].id);
+    expect(second.items).toHaveLength(15);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it('reads the history of the workspace of the account asked for', async () => {
+    const { service, calls } = build({});
+
+    await service.history('org-1');
+
+    expect(calls.entries[0].slice(0, 2)).toEqual(['account-1', 'org-1']);
+  });
+});
+
+describe('VideosController', () => {
+  // The route path and HTTP method Nest registers for a controller method.
+  const routeOf = (
+    name: 'balance' | 'history' | 'quote' | 'buy' | 'confirm'
+  ) => ({
+    path: Reflect.getMetadata(PATH_METADATA, VideosController.prototype[name]),
+    method: Reflect.getMetadata(
+      METHOD_METADATA,
+      VideosController.prototype[name]
+    ),
+  });
+
+  it('serves POST /videos/quote, /videos/buy and /videos/confirm', () => {
+    for (const name of ['quote', 'buy', 'confirm'] as const) {
+      expect(routeOf(name)).toEqual({
+        path: `/${name}`,
+        method: RequestMethod.POST,
+      });
     }
   });
 
-  // A workspace billed to its owner's account, holding credits; ownerId is the account owner.
-  const workspace = async (credits: number) => {
-    const org = await worker.organization.create({
-      data: {
-        name: 'ws-' + randomUUID(),
-        users: {
-          create: {
-            role: 'SUPERADMIN',
-            user: {
-              create: {
-                email: randomUUID() + '@test.local',
-                providerName: 'LOCAL',
-                timezone: 0,
-              },
-            },
-          },
-        },
-      },
+  it('prices, buys and confirms for the request\'s workspace and the signed-in user', async () => {
+    const purchases = {
+      quote: jest.fn(async () => ({ kind: 'extra' })),
+      buy: jest.fn(async () => ({ orderId: 'O-1', approveUrl: 'https://p' })),
+      confirm: jest.fn(async () => ({ granted: 3 })),
+    };
+    const controller = new VideosController({} as any, purchases as any);
+    const org = { id: 'org-1' } as any;
+    const user = { id: 'user-1' } as any;
+
+    await controller.quote(org, { count: 3 });
+    await controller.buy(org, user, { count: 3 });
+    await controller.confirm(org, user, { orderId: 'O-1' });
+
+    expect(purchases.quote).toHaveBeenCalledWith('org-1', 3);
+    expect(purchases.buy).toHaveBeenCalledWith('org-1', 'user-1', 3);
+    expect(purchases.confirm).toHaveBeenCalledWith('org-1', 'user-1', 'O-1');
+  });
+
+  it('serves GET /videos/balance and GET /videos/history', () => {
+    expect(Reflect.getMetadata(PATH_METADATA, VideosController)).toBe(
+      '/videos'
+    );
+    expect(routeOf('balance')).toEqual({
+      path: '/balance',
+      method: RequestMethod.GET,
     });
-    const accountId = await accounts.getAccountIdForOrganization(org.id);
-    const account = await worker.account.findUniqueOrThrow({
-      where: { id: accountId },
-    });
-    if (credits > 0) {
-      await roles.worker.credits.grant(accountId, {
-        type: 'GRANT',
-        amount: credits,
-      });
-    }
-    return { organizationId: org.id, accountId, ownerId: account.ownerId };
-  };
-
-  // A second workspace of the same account.
-  const secondWorkspace = async (ws: Awaited<ReturnType<typeof workspace>>) => {
-    const org = await worker.organization.create({
-      data: { name: 'ws2-' + randomUUID() },
-    });
-    await accounts.attachOrganizationToOwner(org.id, ws.ownerId);
-    return org.id;
-  };
-
-  // A channel and a post of the workspace, for a publish reservation to name.
-  const postOf = async (
-    organizationId: string,
-    data: Record<string, unknown> = {}
-  ) => {
-    const integration = await worker.integration.create({
-      data: {
-        organizationId,
-        internalId: randomUUID(),
-        name: 'channel-' + randomUUID(),
-        picture: '/no-picture.jpg',
-        providerIdentifier: 'bluesky',
-        type: 'social',
-        token: 'token',
-      },
-    });
-    const post = await worker.post.create({
-      data: {
-        organizationId,
-        integrationId: integration.id,
-        group: randomUUID(),
-        content: '<p>hello</p>',
-        publishDate: new Date(Date.now() + 24 * 60 * 60 * 1000),
-        state: 'QUEUE',
-        ...data,
-      },
-    });
-    return { post, integrationId: integration.id };
-  };
-
-  // Reserves `amount` credits for the workspace under a fresh key, created at `at`.
-  const reserve = async (
-    s: Services,
-    organizationId: string,
-    at: Date,
-    metadata?: Record<string, unknown>,
-    actionKey = 'post.publish',
-    quantity = 1
-  ) => {
-    const idempotencyKey = 'test:' + randomUUID();
-    const ledger = await s.credits.reserve({
-      organizationId,
-      actionKey,
-      quantity,
-      idempotencyKey,
-      metadata: metadata as any,
-    });
-    await worker.creditLedger.update({
-      where: { id: ledger.id },
-      data: { createdAt: at },
-    });
-    return { ...ledger, idempotencyKey };
-  };
-
-  // The instant n minutes before now.
-  const minutesAgo = (n: number) => new Date(Date.now() - n * 60 * 1000);
-
-  describe.each(['api', 'worker'] as const)('on the %s role', (role) => {
-    // The services of the role under test.
-    const s = () => roles[role];
-
-    describe('view', () => {
-      it('answers the account balance, plan, allotment and ownership', async () => {
-        const ws = await workspace(5 * unit);
-        await reserve(s(), ws.organizationId, minutesAgo(1));
-
-        const view = await s().balance.view(ws.organizationId, ws.ownerId);
-
-        expect(view).toEqual({
-          available: 4 * unit,
-          reserved: unit,
-          plan: 'FREE',
-          allotment: await s().pricing.monthlyAllotment('FREE'),
-          low: expect.any(Boolean),
-          canTopUp: true,
-        });
-      });
-
-      it('canTopUp is false for a user who does not own the account', async () => {
-        const ws = await workspace(unit);
-
-        const view = await s().balance.view(ws.organizationId, randomUUID());
-
-        expect(view.canTopUp).toBe(false);
-      });
-
-      it('low is true below allotment x ratio and false at or above it', async () => {
-        const allotment = await s().pricing.monthlyAllotment('FREE');
-        const mark = Math.ceil(allotment * s().pricing.lowBalanceRatio());
-        expect(mark).toBeGreaterThan(1);
-        const below = await workspace(mark - 1);
-        const at = await workspace(mark);
-        const above = await workspace(mark + 1);
-
-        expect(
-          (await s().balance.view(below.organizationId, below.ownerId)).low
-        ).toBe(true);
-        expect(
-          (await s().balance.view(at.organizationId, at.ownerId)).low
-        ).toBe(false);
-        expect(
-          (await s().balance.view(above.organizationId, above.ownerId)).low
-        ).toBe(false);
-      });
-
-      it('an empty balance is low', async () => {
-        const ws = await workspace(0);
-
-        const view = await s().balance.view(ws.organizationId, ws.ownerId);
-
-        expect(view).toMatchObject({ available: 0, reserved: 0, low: true });
-      });
-
-      it('a negative balance is shown as the server holds it, and is low', async () => {
-        const ws = await workspace(0);
-        await worker.creditBucket.create({
-          data: {
-            accountId: ws.accountId,
-            type: 'REVERSAL',
-            initial: 0,
-            remaining: -7,
-          },
-        });
-
-        const view = await s().balance.view(ws.organizationId, ws.ownerId);
-
-        expect(view).toMatchObject({ available: -7, low: true });
-      });
-
-      it('a paid plan reports its tier plan key and monthly credits as the allotment', async () => {
-        const ws = await workspace(0);
-        const tier = PRICING.tiers[0];
-        await worker.account.update({
-          where: { id: ws.accountId },
-          data: { planKey: tier.key },
-        });
-
-        const view = await s().balance.view(ws.organizationId, ws.ownerId);
-
-        expect(view).toMatchObject({
-          plan: tier.key,
-          allotment: tier.monthlyCredits,
-        });
-      });
-
-      it('the reserved figure counts every workspace of the account', async () => {
-        const ws = await workspace(10 * unit);
-        const other = await secondWorkspace(ws);
-        await reserve(s(), ws.organizationId, minutesAgo(2));
-        await reserve(s(), other, minutesAgo(1));
-
-        const view = await s().balance.view(ws.organizationId, ws.ownerId);
-
-        expect(view.reserved).toBe(2 * unit);
-        expect(view.available).toBe(8 * unit);
-      });
-    });
-
-    describe('reservations', () => {
-      it('lists the RESERVED rows of the workspace newest first with their publish fields', async () => {
-        const ws = await workspace(10 * unit);
-        const a = await postOf(ws.organizationId);
-        const b = await postOf(ws.organizationId);
-        // The metadata a publish reservation carries for this post and occurrence.
-        const meta = (p: typeof a, occurrence: number) => ({
-          postId: p.post.id,
-          integrationId: p.integrationId,
-          group: p.post.group,
-          occurrence,
-          publishDate: p.post.publishDate.toISOString(),
-        });
-        const firstAt = minutesAgo(5);
-        const secondAt = minutesAgo(1);
-        const first = await reserve(s(), ws.organizationId, firstAt, meta(a, 1));
-        const second = await reserve(s(), ws.organizationId, secondAt, meta(b, 2));
-
-        const page = await s().balance.reservations(ws.organizationId, {});
-
-        expect(page.nextCursor).toBeNull();
-        expect(page.otherWorkspacesReserved).toBe(0);
-        expect(page.items).toEqual([
-          {
-            ledgerId: second.id,
-            actionKey: 'post.publish',
-            amount: unit,
-            createdAt: secondAt.toISOString(),
-            postId: b.post.id,
-            integrationId: b.integrationId,
-            group: b.post.group,
-            occurrence: 2,
-            publishDate: b.post.publishDate.toISOString(),
-          },
-          {
-            ledgerId: first.id,
-            actionKey: 'post.publish',
-            amount: unit,
-            createdAt: firstAt.toISOString(),
-            postId: a.post.id,
-            integrationId: a.integrationId,
-            group: a.post.group,
-            occurrence: 1,
-            publishDate: a.post.publishDate.toISOString(),
-          },
-        ]);
-      });
-
-      it('omits committed and released reservations', async () => {
-        const ws = await workspace(10 * unit);
-        const kept = await reserve(s(), ws.organizationId, minutesAgo(3));
-        const committed = await reserve(s(), ws.organizationId, minutesAgo(2));
-        const released = await reserve(s(), ws.organizationId, minutesAgo(1));
-        await s().credits.commit(committed.idempotencyKey, undefined, ws.organizationId);
-        await s().credits.release(released.idempotencyKey, ws.organizationId);
-
-        const page = await s().balance.reservations(ws.organizationId, {});
-
-        expect(page.items.map((i) => i.ledgerId)).toEqual([kept.id]);
-      });
-
-      it('a reservation without publish metadata has only the common fields', async () => {
-        const ws = await workspace(10 * unit);
-        const at = minutesAgo(1);
-        const held = await reserve(s(), ws.organizationId, at, undefined, 'ai.image', 2);
-        const price = await s().credits.quote('ai.image', 2, 'FREE');
-
-        const page = await s().balance.reservations(ws.organizationId, {});
-
-        expect(page.items).toEqual([
-          {
-            ledgerId: held.id,
-            actionKey: 'ai.image',
-            amount: price.amount,
-            createdAt: at.toISOString(),
-          },
-        ]);
-      });
-
-      it('another workspace of the account is only totalled in credits, never listed', async () => {
-        const ws = await workspace(10 * unit);
-        const otherOrg = await secondWorkspace(ws);
-        const theirs = await postOf(otherOrg);
-        const mine = await reserve(s(), ws.organizationId, minutesAgo(2));
-        await reserve(s(), otherOrg, minutesAgo(1), {
-          postId: theirs.post.id,
-          integrationId: theirs.integrationId,
-          group: theirs.post.group,
-          occurrence: 1,
-          publishDate: theirs.post.publishDate.toISOString(),
-        });
-
-        const page = await s().balance.reservations(ws.organizationId, {});
-
-        expect(page.items.map((i) => i.ledgerId)).toEqual([mine.id]);
-        expect(page.otherWorkspacesReserved).toBe(unit);
-        expect(JSON.stringify(page)).not.toContain(theirs.post.id);
-        expect(JSON.stringify(page)).not.toContain(theirs.post.group);
-      });
-
-      it('pages through the list once, in order, with a cursor until the last page', async () => {
-        const ws = await workspace(20 * unit);
-        const made = [];
-        for (let i = 5; i >= 1; i--) {
-          made.push(await reserve(s(), ws.organizationId, minutesAgo(i)));
-        }
-        const expected = made.map((m) => m.id).reverse();
-
-        const first = await s().balance.reservations(ws.organizationId, { limit: 2 });
-        const second = await s().balance.reservations(ws.organizationId, {
-          limit: 2,
-          cursor: first.nextCursor!,
-        });
-        const third = await s().balance.reservations(ws.organizationId, {
-          limit: 2,
-          cursor: second.nextCursor!,
-        });
-
-        expect(first.items).toHaveLength(2);
-        expect(first.nextCursor).not.toBeNull();
-        expect(second.items).toHaveLength(2);
-        expect(second.nextCursor).not.toBeNull();
-        expect(third.items).toHaveLength(1);
-        expect(third.nextCursor).toBeNull();
-        expect(
-          [...first.items, ...second.items, ...third.items].map((i) => i.ledgerId)
-        ).toEqual(expected);
-      });
-
-      it('a page that ends exactly at the last row has no next cursor', async () => {
-        const ws = await workspace(10 * unit);
-        await reserve(s(), ws.organizationId, minutesAgo(2));
-        await reserve(s(), ws.organizationId, minutesAgo(1));
-
-        const page = await s().balance.reservations(ws.organizationId, { limit: 2 });
-
-        expect(page.items).toHaveLength(2);
-        expect(page.nextCursor).toBeNull();
-      });
-
-      it('defaults to 20 rows and accepts up to 50', async () => {
-        const ws = await workspace(60 * unit);
-        for (let i = 0; i < 21; i++) {
-          await reserve(s(), ws.organizationId, minutesAgo(30 - i));
-        }
-
-        const byDefault = await s().balance.reservations(ws.organizationId, {});
-        const wide = await s().balance.reservations(ws.organizationId, { limit: 50 });
-
-        expect(byDefault.items).toHaveLength(20);
-        expect(byDefault.nextCursor).not.toBeNull();
-        expect(wide.items).toHaveLength(21);
-        expect(wide.nextCursor).toBeNull();
-      });
-
-      it.each([0, 51, -1, 1.5])('rejects limit %s with 400', async (limit) => {
-        const ws = await workspace(unit);
-
-        await expect(
-          s().balance.reservations(ws.organizationId, { limit })
-        ).rejects.toMatchObject({ status: 400 });
-      });
-
-      it('reads group and publish date from the live post, not the reservation snapshot', async () => {
-        const ws = await workspace(10 * unit);
-        const p = await postOf(ws.organizationId);
-        await reserve(s(), ws.organizationId, minutesAgo(1), {
-          postId: p.post.id,
-          integrationId: p.integrationId,
-          group: p.post.group,
-          occurrence: 1,
-          publishDate: p.post.publishDate.toISOString(),
-        });
-        const movedGroup = randomUUID();
-        const movedDate = new Date(p.post.publishDate.getTime() + 3 * 60 * 60 * 1000);
-        await worker.post.update({
-          where: { id: p.post.id },
-          data: { group: movedGroup, publishDate: movedDate },
-        });
-
-        const page = await s().balance.reservations(ws.organizationId, {});
-
-        expect(page.items[0]).toMatchObject({
-          postId: p.post.id,
-          group: movedGroup,
-          publishDate: movedDate.toISOString(),
-        });
-      });
-
-      it('falls back to the snapshot when the post was deleted', async () => {
-        const ws = await workspace(10 * unit);
-        const p = await postOf(ws.organizationId);
-        await reserve(s(), ws.organizationId, minutesAgo(1), {
-          postId: p.post.id,
-          integrationId: p.integrationId,
-          group: p.post.group,
-          occurrence: 1,
-          publishDate: p.post.publishDate.toISOString(),
-        });
-        await worker.post.update({
-          where: { id: p.post.id },
-          data: { group: randomUUID(), deletedAt: new Date() },
-        });
-
-        const page = await s().balance.reservations(ws.organizationId, {});
-
-        expect(page.items[0]).toMatchObject({
-          postId: p.post.id,
-          group: p.post.group,
-          publishDate: p.post.publishDate.toISOString(),
-        });
-      });
-
-      it('never takes a group from a post of another workspace', async () => {
-        const ws = await workspace(10 * unit);
-        const stranger = await workspace(0);
-        const foreign = await postOf(stranger.organizationId);
-        await reserve(s(), ws.organizationId, minutesAgo(1), {
-          postId: foreign.post.id,
-          integrationId: foreign.integrationId,
-          group: 'snapshot-group',
-          occurrence: 1,
-          publishDate: '2026-01-01T00:00:00.000Z',
-        });
-
-        const page = await s().balance.reservations(ws.organizationId, {});
-
-        expect(page.items[0]).toMatchObject({
-          group: 'snapshot-group',
-          publishDate: '2026-01-01T00:00:00.000Z',
-        });
-      });
+    expect(routeOf('history')).toEqual({
+      path: '/history',
+      method: RequestMethod.GET,
     });
   });
 
-  describe('CreditsController', () => {
-    // The route path and HTTP method Nest registers for a controller method.
-    const routeOf = (name: 'balance' | 'reservations') => ({
-      path: Reflect.getMetadata(
-        PATH_METADATA,
-        CreditsController.prototype[name]
-      ),
-      method: Reflect.getMetadata(
-        METHOD_METADATA,
-        CreditsController.prototype[name]
-      ),
+  it("answers the balance and one page of history of the request's workspace", async () => {
+    const service = {
+      view: jest.fn(async () => ({ whole: 11 })),
+      history: jest.fn(async () => ({ items: [], nextCursor: null })),
+    };
+    const controller = new VideosController(service as any, {} as any);
+
+    expect(await controller.balance({ id: 'org-1' } as any)).toEqual({
+      whole: 11,
     });
-
-    it('serves GET /credits/balance and GET /credits/reservations', () => {
-      expect(Reflect.getMetadata(PATH_METADATA, CreditsController)).toBe('/credits');
-      expect(routeOf('balance')).toEqual({ path: '/balance', method: RequestMethod.GET });
-      expect(routeOf('reservations')).toEqual({
-        path: '/reservations',
-        method: RequestMethod.GET,
-      });
+    expect(
+      await controller.history({ id: 'org-1' } as any, { cursor: 'c1' })
+    ).toEqual({
+      items: [],
+      nextCursor: null,
     });
-
-    it('answers the balance for the request workspace and user, and the page for the workspace', async () => {
-      const ws = await workspace(3 * unit);
-      const held = await reserve(roles.api, ws.organizationId, minutesAgo(1));
-      const controller = new CreditsController(roles.api.balance);
-
-      const view = await controller.balance(
-        { id: ws.organizationId } as any,
-        { id: ws.ownerId } as any
-      );
-      const page = await controller.reservations(
-        { id: ws.organizationId } as any,
-        { limit: 5 }
-      );
-
-      expect(view).toMatchObject({
-        available: 2 * unit,
-        reserved: unit,
-        canTopUp: true,
-      });
-      expect(page.items.map((i) => i.ledgerId)).toEqual([held.id]);
-    });
+    expect(service.view).toHaveBeenCalledWith('org-1');
+    expect(service.history).toHaveBeenCalledWith('org-1', 'c1');
   });
 });

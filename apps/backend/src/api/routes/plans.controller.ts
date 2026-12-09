@@ -14,8 +14,9 @@ import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.reque
 import { GetUserFromRequest } from '@gitroom/nestjs-libraries/user/user.from.request';
 import { PaypalSubscriptionsService } from '@gitroom/nestjs-libraries/database/prisma/billing/subscriptions/paypal.subscriptions.service';
 import {
+  PlanChangeConfirmDto,
   PlanConfirmDto,
-  PlanTierDto,
+  PlanKeyDto,
 } from '@gitroom/nestjs-libraries/dtos/billing/paypal.plan.dto';
 
 @ApiTags('Billing')
@@ -38,12 +39,12 @@ export class PlansController {
   subscribe(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
-    @Body() body: PlanTierDto
+    @Body() body: PlanKeyDto
   ) {
     return this._paypalSubscriptionsService.subscribe(
       org.id,
       user.id,
-      body.tierKey
+      body.planKey
     );
   }
 
@@ -62,22 +63,53 @@ export class PlansController {
     );
   }
 
-  // Moves the subscription to another tier from the next billing period.
+  // What moving to another plan costs and gives (C6); nothing is changed.
+  @Post('/change/preview')
+  @HttpCode(200)
+  preview(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
+    @Body() body: PlanKeyDto
+  ) {
+    return this._paypalSubscriptionsService.preview(
+      org.id,
+      user.id,
+      body.planKey
+    );
+  }
+
+  // Moves to another plan: an upgrade at once after its price difference is paid, a downgrade from the
+  // next billing date (C6). Answers PayPal's approval link, or null when there is nothing to approve.
   @Post('/change')
   @HttpCode(200)
   change(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
-    @Body() body: PlanTierDto
+    @Body() body: PlanKeyDto
   ) {
-    return this._paypalSubscriptionsService.changeTier(
+    return this._paypalSubscriptionsService.change(
       org.id,
       user.id,
-      body.tierKey
+      body.planKey
     );
   }
 
-  // Cancels the subscription; its tier stays until the paid period ends.
+  // Finishes an upgrade after its owner approved the payment at PayPal: captures it and moves the plan.
+  @Post('/change/confirm')
+  @HttpCode(200)
+  confirmChange(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
+    @Body() body: PlanChangeConfirmDto
+  ) {
+    return this._paypalSubscriptionsService.confirmChange(
+      org.id,
+      user.id,
+      body.orderId
+    );
+  }
+
+  // Cancels the subscription (C6); its plan and every video stay until the paid period ends.
   @Post('/cancel')
   @HttpCode(200)
   cancel(

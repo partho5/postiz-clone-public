@@ -106,6 +106,30 @@ describe('legal pages', () => {
     });
   });
 
+  describe('pricing and documentation pages', () => {
+    const PUBLIC_PAGES = ['/pricing', '/documentation'];
+
+    it.each(PUBLIC_PAGES)('%s answers a signed-out visitor without a redirect', async (path) => {
+      const response = await visit(path, false);
+      expect(response.headers.get('location')).toBeNull();
+      expect(response.headers.get('x-middleware-next')).toBe('1');
+    });
+
+    it.each(PUBLIC_PAGES)('%s answers a signed-in visitor without a redirect', async (path) => {
+      const response = await visit(path, true);
+      expect(response.headers.get('location')).toBeNull();
+      expect(response.headers.get('x-middleware-next')).toBe('1');
+    });
+
+    it.each(PUBLIC_PAGES)('%s is never prefixed with the tab workspace', (path) => {
+      expect(workspacePath(path, WORKSPACE)).toBe(path);
+    });
+
+    it.each(PUBLIC_PAGES)('%s has a page', (path) => {
+      expect(existsSync(join(ROOT, `apps/frontend/src/app/(app)/(public)${path}/page.tsx`))).toBe(true);
+    });
+  });
+
   describe('links', () => {
     it('the root layout renders the legal links', () => {
       const layout = read('apps/frontend/src/app/(app)/layout.tsx');
@@ -127,13 +151,19 @@ describe('legal pages', () => {
   });
 
   describe('content', () => {
-    it('the terms state no cash refunds and the three credit expiry rules, without an amount', () => {
-      const terms = page('terms');
+    it('the terms state no cash refunds, the video rules and cancelling, without an amount', () => {
+      const terms = page('terms').replace(/\s+/g, ' ');
       expect(terms).toMatch(/no cash refunds/i);
-      expect(terms).toMatch(/never expire/i);
-      expect(terms).toMatch(/reset at each billing period/i);
-      expect(terms).toMatch(/Free credits reset every month/i);
-      expect(terms).not.toMatch(/\$\s?\d|\d+\s?credits/i);
+      expect(terms).toMatch(/until the date shown with them/i);
+      expect(terms).toMatch(/failed edit is given back/i);
+      expect(terms).toMatch(/cancel a plan at any time/i);
+      expect(terms).not.toMatch(/\$\s?\d|\d+\s?videos/i);
+    });
+
+    it('no legal page says credit', () => {
+      for (const name of ['terms', 'privacy', 'data-deletion']) {
+        expect(page(name)).not.toMatch(/\bcredits?\b/i);
+      }
     });
 
     it('the data-deletion page names the in-app action and the mail address', () => {
@@ -162,6 +192,31 @@ describe('legal pages', () => {
       const privacy = page('privacy').replace(/\s+/g, ' ');
       expect(privacy).toMatch(/content plan, the business details you enter there are sent to Meta/);
       expect(privacy).toMatch(/Meta may use them to improve its models/);
+    });
+
+    it('the privacy page says what audience info is kept, for how long, and attributes the country database', () => {
+      const privacy = page('privacy').replace(/\s+/g, ' ');
+      expect(privacy).toMatch(/the IP address the request came from, the country of that address and the app or browser string/);
+      expect(privacy).toMatch(/also before you sign in/);
+      expect(privacy).toMatch(/device type, screen size and density, and time zone name/);
+      expect(privacy).toMatch(/The IP address, country and app or browser string are emptied after 90 days; for a sign-in, 90 days after it was last used/);
+      expect(privacy).toMatch(/emptied after 90 days without an upload from the phone/);
+      expect(privacy).toContain('IP Geolocation by DB-IP');
+      expect(privacy).toContain('CC BY 4.0');
+    });
+
+    it('the privacy and data-deletion pages state the activity retention of the code, and that account deletion deletes the records', () => {
+      const config = read('libraries/nestjs-libraries/src/database/prisma/activity-tracker/tracker.config.ts');
+      const constant = (name: string) => config.match(new RegExp(`${name} = (\\d+)`))![1];
+      const days = constant('TRACKER_RETENTION_DAYS');
+      const rows = constant('TRACKER_KEEP_LAST_ROWS');
+      const privacy = page('privacy').replace(/\s+/g, ' ');
+      const deletion = page('data-deletion').replace(/\s+/g, ' ');
+      expect(privacy).toContain(`Records are kept for ${days} days. The newest ${rows} records of each phone`);
+      expect(privacy).toContain('When you delete your account, the records linked to it are deleted.');
+      expect(privacy).toContain(`emptied after ${constant('TRACKER_AUDIENCE_RETENTION_DAYS')} days`);
+      expect(deletion).toContain('The phone app activity records linked to your account are deleted');
+      expect(deletion).toContain(`they are kept for ${days} days, and the newest ${rows} records of each phone longer`);
     });
 
     it('name no person and no country on any page', () => {
@@ -199,7 +254,6 @@ describe('legal pages', () => {
     // The services the privacy page names, each with the env key that selects it in the code.
     const SERVICES: Array<[string, RegExp]> = [
       ['PayPal', /^PAYPAL_/],
-      ['RevenueCat', /^REVENUECAT_/],
       ['Mailgun', /^MAILGUN_/],
       ['Resend', /^RESEND_/],
       ['SMTP', /^EMAIL_PASS$/],
@@ -279,7 +333,6 @@ describe('legal pages', () => {
       'api.heygen.com': 'HeyGen',
       'api.linkdrip.com': 'LinkDrip',
       'api.meta.ai': 'Meta Muse',
-      'api.revenuecat.com': 'RevenueCat',
       'api.runpod.ai': 'RunPod',
       'api.short.io': 'Short.io',
       'statistics.short.io': 'Short.io',
@@ -291,6 +344,9 @@ describe('legal pages', () => {
       'www.chatbase.co': 'Chatbase',
       'www.googleapis.com': 'Google',
       'www.google.com': 'Google reCAPTCHA',
+      // Links of the attribution of the country database, which is read from disk.
+      'creativecommons.org': '',
+      'db-ip.com': '',
       // Apple sign-in redirect helper, used only when the app is not on its production domain.
       'redirectmeto.com': '',
       // Meta's developer docs, linked from a comment of the Muse transcription service.
@@ -409,7 +465,6 @@ describe('legal pages', () => {
     // Provider implementations that are registered by file, with the name the page gives each.
     const PROVIDERS: Record<string, string> = {
       'payment/providers/paypal.provider': 'PayPal',
-      'payment/providers/revenuecat.provider': 'RevenueCat',
       'emails/mailgun.provider': 'Mailgun',
       'emails/resend.provider': 'Resend',
       'emails/node.mailer.provider': 'SMTP',

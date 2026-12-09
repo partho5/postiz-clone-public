@@ -23,11 +23,12 @@ export const WEB_LINK_TARGETS = [
 ] as const;
 export type WebLinkTarget = (typeof WEB_LINK_TARGETS)[number];
 
-// The key of the pricing file's tier a text names in any letter case; undefined when it names none.
+// The key of the pricing file's paid plan a text names in any letter case; undefined when it names none.
 const tierKeyOf = (text: unknown) =>
   typeof text === 'string'
-    ? PRICING.tiers.find(
-        (tier) => tier.key.toLowerCase() === text.toLowerCase()
+    ? PRICING.plans.find(
+        (plan) =>
+          plan.priceCents > 0 && plan.key.toLowerCase() === text.toLowerCase()
       )?.key
     : undefined;
 

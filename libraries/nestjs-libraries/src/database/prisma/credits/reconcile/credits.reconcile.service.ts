@@ -1,5 +1,5 @@
-// Nightly credit reconciliation: alerts on any account whose ledger and buckets disagree,
-// and releases reservations held for work that is dead. It never repairs a credit row.
+// Nightly credit reconciliation: writes off the buckets that ran out, alerts on any account whose ledger and
+// buckets disagree, and releases reservations held for work that is dead. It never repairs a credit row.
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
 import * as Sentry from '@sentry/nestjs';
@@ -29,12 +29,21 @@ export class CreditsReconcileService {
     private _temporalService: TemporalService
   ) {}
 
-  // Runs `reconcile` on every account and alerts on each one that has drift; writes nothing.
-  async reconcileAll(): Promise<{ accounts: number; drifted: AccountDrift[] }> {
+  // Writes off the buckets that ran out (so the history shows them as expired), then runs `reconcile` on every
+  // account and alerts on each one that has drift.
+  async reconcileAll(
+    now: Date = new Date()
+  ): Promise<{ accounts: number; expired: number; drifted: AccountDrift[] }> {
     let accounts = 0;
+    let expired = 0;
     const drifted: AccountDrift[] = [];
     await this.eachAccount(async (accountId) => {
       accounts++;
+      try {
+        expired += await this._creditsService.expire(accountId, now);
+      } catch (err) {
+        this.alertFailure('expire failed', accountId, err);
+      }
       try {
         const drift = await this.confirmedDrift(accountId);
         if (drift) {
@@ -45,7 +54,7 @@ export class CreditsReconcileService {
         this.alertFailure('reconcile failed', accountId, err);
       }
     });
-    return { accounts, drifted };
+    return { accounts, expired, drifted };
   }
 
   // Releases the reservations whose work is dead; answers the idempotency keys it released.

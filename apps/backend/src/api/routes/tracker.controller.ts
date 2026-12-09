@@ -13,6 +13,8 @@ import { ThrottlerRealIpGuard } from '@gitroom/nestjs-libraries/throttler/thrott
 import { TokenService } from '@gitroom/backend/services/auth/tokens/token.service';
 import { TrackerService } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.service';
 import { TrackerBatchDto } from '@gitroom/nestjs-libraries/dtos/activity-tracker/tracker.batch.dto';
+import { ClientIp } from '@gitroom/nestjs-libraries/user/client.ip';
+import { UserAgent } from '@gitroom/nestjs-libraries/user/user.agent';
 
 // `POST /tracker/batches`. Not behind the authentication middleware: a user who has not signed in
 // must be able to upload, so a device access token is read here and a missing or bad one is anonymous.
@@ -25,18 +27,22 @@ export class TrackerController {
     private _trackerService: TrackerService
   ) {}
 
-  // Stores a batch of activities, as the token's user when it has a valid one, else anonymously.
+  // Stores a batch of activities, as the token's user when it has a valid one, else anonymously; either way with the
+  // caller's address and agent string.
   @UseGuards(ThrottlerRealIpGuard)
   @Throttle({ default: { limit: 120, ttl: 3600000 } })
   @Post('/batches')
   @HttpCode(200)
   async upload(
     @Body() body: TrackerBatchDto,
-    @Headers('authorization') authorization?: string
+    @Headers('authorization') authorization?: string,
+    @ClientIp() ip?: string,
+    @UserAgent() userAgent?: string
   ) {
     return this._trackerService.store(
       body,
-      await this.userIdOf(authorization)
+      await this.userIdOf(authorization),
+      { ip, userAgent }
     );
   }
 

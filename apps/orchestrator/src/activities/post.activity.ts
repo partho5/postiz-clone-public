@@ -33,6 +33,7 @@ import {
   Disconnect,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { AppCredentialsService } from '@gitroom/nestjs-libraries/database/prisma/app-credentials/app.credentials.service';
+import { EntitlementsService } from '@gitroom/nestjs-libraries/database/prisma/entitlements/entitlements.service';
 import { MissingAppCredentialError } from '@gitroom/nestjs-libraries/database/prisma/app-credentials/app.credentials.context';
 
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
@@ -105,7 +106,8 @@ export class PostActivity {
     private _refreshIntegrationService: RefreshIntegrationService,
     private _webhookService: WebhooksService,
     private _temporalService: TemporalService,
-    private _appCredentialsService: AppCredentialsService
+    private _appCredentialsService: AppCredentialsService,
+    private _entitlementsService: EntitlementsService
   ) {}
 
   @ActivityMethod()
@@ -542,6 +544,13 @@ export class PostActivity {
     // Webhooks are best-effort and run after the post already published, so a
     // failure here must not fail the workflow.
     try {
+      // Webhooks stay saved, but they send only while the workspace's plan has them; after a downgrade nothing is sent
+      // (and nothing is deleted), and they send again once the plan has them back
+      if (!(await this._entitlementsService.has(null, orgId, 'webhooks'))) {
+        console.log(`webhooks skipped: the plan has no webhooks org=${orgId}`);
+        return;
+      }
+
       const webhooks = (await this._webhookService.getWebhooks(orgId)).filter(
         (f) => {
           return (

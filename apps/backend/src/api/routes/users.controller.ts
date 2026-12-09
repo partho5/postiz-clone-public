@@ -11,7 +11,6 @@ import {
 import { GetUserFromRequest } from '@gitroom/nestjs-libraries/user/user.from.request';
 import { sign } from 'jsonwebtoken';
 import { Organization, User } from '@prisma/client';
-import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
 import { PaymentService } from '@gitroom/nestjs-libraries/services/payment/payment.service';
 import { Response, Request } from 'express';
@@ -19,7 +18,6 @@ import { AuthService } from '@gitroom/backend/services/auth/auth.service';
 import { TokenService } from '@gitroom/backend/services/auth/tokens/token.service';
 import { clearSessionCookies } from '@gitroom/backend/services/auth/tokens/token.cookies';
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
-import { CheckPolicies } from '@gitroom/backend/services/auth/permissions/permissions.ability';
 import { getCookieUrlFromDomain } from '@gitroom/helpers/subdomain/subdomain.management';
 import { ApiTags } from '@nestjs/swagger';
 import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
@@ -31,10 +29,8 @@ import { UserAgent } from '@gitroom/nestjs-libraries/user/user.agent';
 import { TrackEnum } from '@gitroom/nestjs-libraries/user/track.enum';
 import { TrackService } from '@gitroom/nestjs-libraries/track/track.service';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
-import {
-  AuthorizationActions,
-  Sections,
-} from '@gitroom/backend/services/auth/permissions/permission.exception.class';
+import { EntitlementsService } from '@gitroom/nestjs-libraries/database/prisma/entitlements/entitlements.service';
+import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 
 // The `/user` routes: profile, workspaces, impersonation and logout.
 @ApiTags('User')
@@ -42,13 +38,14 @@ import {
 export class UsersController {
   // Receives the services the user routes use, and the token service that ends sessions.
   constructor(
-    private _subscriptionService: SubscriptionService,
     private _paymentService: PaymentService,
     private _authService: AuthService,
     private _orgService: OrganizationService,
     private _userService: UsersService,
     private _trackService: TrackService,
-    private _tokenService: TokenService
+    private _tokenService: TokenService,
+    private _entitlementsService: EntitlementsService,
+    private _pricingService: PricingService
   ) {}
 
   @Get('/chatbase-token')
@@ -100,18 +97,23 @@ export class UsersController {
     }
 
     const impersonate = req.cookies.impersonate || req.headers.impersonate;
+    // The plan of the workspace's account and what it unlocks: the screens show or hide a part from these, and the
+    // routes refuse the same parts (R29, R30)
+    const plan = await this._entitlementsService.planFor(null, organization.id);
     // @ts-ignore
     return {
       ...user,
       orgId: organization.id,
       totalChannels: 10000,
-      tier:
-        // @ts-ignore
-        organization?.subscription?.subscriptionTier || 'ULTIMATE',
+      plan,
+      features: await this._entitlementsService.featuresFor(
+        null,
+        organization.id,
+        plan
+      ),
+      switches: this._pricingService.switches(),
       // @ts-ignore
       role: organization?.users[0]?.role,
-      // @ts-ignore
-      isLifetime: !!organization?.subscription?.isLifetime,
       admin: !!user.isSuperAdmin,
       impersonate: !!impersonate,
       isTrailing: false,
@@ -230,16 +232,6 @@ export class UsersController {
     @Body() body: EmailNotificationsDto
   ) {
     return this._userService.updateEmailNotifications(user.id, body);
-  }
-
-  @Get('/subscription')
-  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
-  async getSubscription(@GetOrgFromRequest() organization: Organization) {
-    const subscription = await this._paymentService.getSubscription(
-      organization.id
-    );
-
-    return subscription ? { subscription } : { subscription: undefined };
   }
 
   @Post('/join-org')

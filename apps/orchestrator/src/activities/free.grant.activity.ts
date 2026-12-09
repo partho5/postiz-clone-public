@@ -1,16 +1,15 @@
-// Free monthly grant: the daily run that gives every eligible account its month's credits.
+// Free monthly grant: gone (the free plan has no monthly grant, R21). The activity stays, empty, because the
+// frozen freeGrantWorkflow of a running orchestrator still calls it every 24 hours; changing the workflow would
+// fail its history.
 import { Injectable } from '@nestjs/common';
 import { Activity, ActivityMethod } from 'nestjs-temporal-core';
-import { FreeGrantService } from '@gitroom/nestjs-libraries/database/prisma/credits/free-grant/free.grant.service';
 
 @Injectable()
 @Activity()
 export class FreeGrantActivity {
-  constructor(private _freeGrantService: FreeGrantService) {}
-
-  // Grants the current month's free credits to every eligible account that lacks them.
+  // Grants nothing.
   @ActivityMethod()
   async runMonthlyGrants() {
-    return this._freeGrantService.runMonthlyGrants();
+    return { checked: 0, granted: 0 };
   }
 }

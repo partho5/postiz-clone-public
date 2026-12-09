@@ -1,16 +1,30 @@
-// Activity tracker (api.activity-tracker): checks an uploaded batch activity by activity, stores what is valid, and deletes the rows past retention.
-import { HttpException, Injectable } from '@nestjs/common';
+// Activity tracker (api.activity-tracker): checks an uploaded batch activity by activity, stores what is valid, deletes the rows and empties the audience info past retention, and deletes the rows of a deleted account.
+import { HttpException, Injectable, Logger } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { TrackerBatchDto } from '@gitroom/nestjs-libraries/dtos/activity-tracker/tracker.batch.dto';
 import {
   CleanActivity,
   cleanActivity,
   cleanEnvelope,
+  cut,
 } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.clean';
 import {
+  TRACKER_AUDIENCE_RETENTION_DAYS,
   TRACKER_KEEP_LAST_ROWS,
+  TRACKER_LIMITS,
   TRACKER_RETENTION_DAYS,
 } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.config';
 import { TrackerRepository } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.repository';
+import { DeviceSessionsRepository } from '@gitroom/nestjs-libraries/database/prisma/device-sessions/device.sessions.repository';
+import { ActivityLogRepository } from '@gitroom/nestjs-libraries/database/prisma/activity-log/activity.log.repository';
+import {
+  personFilter,
+  personWhere,
+} from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.person';
+import { countryOfIp } from '@gitroom/nestjs-libraries/user/ip.country';
+
+// Who sent an upload, as the request tells it.
+export type TrackerCaller = { ip?: string; userAgent?: string };
 
 // The key of a session in the database: its device and the session id the app made.
 const sessionKeyOf = (deviceId: string, session: string) =>
@@ -31,6 +45,11 @@ const DEFAULT_DEVICE_LIMIT = 50;
 const DEFAULT_FEED_LIMIT = 100;
 const TOP_FEATURES = 30;
 const DROP_OFF = 15;
+// The range that holds every stored activity, for account deletion.
+const EVER_FROM = new Date(0);
+const EVER_TO = new Date('9999-01-01T00:00:00Z');
+// Deleted accounts with records left that one retention run clears.
+const DELETED_ACCOUNTS_PAGE = 100;
 
 // The whole number in a query string, or `fallback` when it is missing or not a number.
 const wholeOr = (raw: string | undefined, fallback: number) => {
@@ -69,19 +88,36 @@ const devicesPerKey = <T>(rows: T[], keyOfRow: (row: T) => string) => {
   return counts;
 };
 
-// Receives the repository that stores devices, sessions and activities.
+// Receives the repository that stores devices, sessions and activities, the one of the sign-in sessions and the one
+// of the activity batches (api.activity-log).
 @Injectable()
 export class TrackerService {
-  constructor(private _tracker: TrackerRepository) {}
+  private readonly _logger = new Logger(TrackerService.name);
 
-  // Stores a batch: its valid activities, the device and session rollups, and the device's user when the token gave one.
-  async store(body: TrackerBatchDto, userId?: string) {
+  constructor(
+    private _tracker: TrackerRepository,
+    private _deviceSessions: DeviceSessionsRepository,
+    private _activityLog: ActivityLogRepository
+  ) {}
+
+  // Stores a batch: its valid activities, the device and session rollups, the caller's address, country and agent on
+  // each session it touches, and the device's user when the token gave one. A token of a deleted account stores
+  // nothing: the answer is a success, so the phone drops the batch instead of sending it again without a token.
+  async store(
+    body: TrackerBatchDto,
+    userId?: string,
+    caller: TrackerCaller = {}
+  ) {
     const now = Date.now();
     const ok = body.activities
       .map((raw) => cleanActivity(raw, now))
       .filter(isClean);
     if (!ok.length) {
       throw new HttpException({ msg: 'No valid activities' }, 400);
+    }
+    const account = userId ? await this._tracker.findUser({ id: userId }) : null;
+    if (userId && !account) {
+      return { accepted: 0, duplicates: 0, dropped: body.activities.length };
     }
     const { deviceId } = body;
     const rows = ok.map(({ session, ...activity }) => ({
@@ -108,12 +144,23 @@ export class TrackerService {
       list.push(activity);
       bySession.set(activity.session, list);
     }
+    const audience = {
+      ip: caller.ip || null,
+      country: countryOfIp(caller.ip),
+      userAgent: cut(caller.userAgent, TRACKER_LIMITS.userAgent),
+    };
     for (const [session, activities] of bySession) {
-      await this.mergeSession(deviceId, session, activities, userId, share);
+      await this.mergeSession(
+        deviceId,
+        session,
+        activities,
+        userId,
+        share,
+        audience
+      );
     }
     if (userId) {
-      const email = await this._tracker.userEmail(userId);
-      await this._tracker.linkDevice(deviceId, userId, email);
+      await this._tracker.linkDevice(deviceId, userId, account?.email ?? null);
       await this._tracker.claimDevice(deviceId, userId);
     }
     return {
@@ -124,12 +171,18 @@ export class TrackerService {
   }
 
   // Adds one batch's activities of a session to the session's stored rollup: its time span, first and last screen, entry source and counts.
+  // The address, country and agent stay those of the session's first upload.
   private async mergeSession(
     deviceId: string,
     session: string,
     activities: CleanActivity[],
     userId: string | undefined,
-    share: (n: number) => number
+    share: (n: number) => number,
+    audience: {
+      ip: string | null;
+      country: string | null;
+      userAgent: string | null;
+    }
   ) {
     const bySeq = [...activities].sort((a, b) => a.seq - b.seq);
     const withScreen = bySeq.filter((a) => a.screen !== null);
@@ -175,6 +228,10 @@ export class TrackerService {
         share(activities.filter((a) => a.kind === 'error').length),
       appBuild:
         withBuild[withBuild.length - 1]?.appBuild ?? existing?.appBuild ?? null,
+      ip: existing?.ip ?? audience.ip,
+      // the country goes with the address it was looked up from
+      country: existing?.ip ? existing.country : audience.country,
+      userAgent: existing?.userAgent ?? audience.userAgent,
     });
   }
 
@@ -353,9 +410,13 @@ export class TrackerService {
     return row;
   }
 
-  // The daily retention run: deletes the rows older than TRACKER_RETENTION_DAYS for every device with old rows, keeping each device's newest rows.
+  // The daily retention run: first deletes what is left of deleted accounts, then empties the audience info older than
+  // TRACKER_AUDIENCE_RETENTION_DAYS, then deletes the rows older than TRACKER_RETENTION_DAYS for every device with old
+  // rows, keeping each device's newest rows.
   // Pages through the devices by deviceId, DEVICE_PAGE at a time, up to MAX_DEVICE_PAGES pages. Answers how many devices were handled and how many activity rows went.
   async deleteExpired(now: Date = new Date()) {
+    await this.forgetDeletedAccounts();
+    await this.clearExpiredAudience(now);
     const cutoff = new Date(now.getTime() - TRACKER_RETENTION_DAYS * DAY_MS);
     let devices = 0;
     let deleted = 0;
@@ -376,6 +437,112 @@ export class TrackerService {
       after = deviceIds[deviceIds.length - 1];
     }
     return { devices, deleted };
+  }
+
+  // Account deletion: deletes the user's activities (and the anonymous ones the person rule gives them,
+  // tracker.person.ts), their sessions, device records and activity batches, and empties the audience info of their
+  // sign-in sessions. Activities of another account on the same phone are kept. Safe to run again after a failure: each
+  // activity is deleted only after what is found through it (the anonymous ones after their sessions, the user's own
+  // last).
+  async forgetUser(userId: string) {
+    const filter = await personFilter(
+      { kind: 'user', id: userId },
+      EVER_FROM,
+      EVER_TO,
+      this._tracker,
+      Number.MAX_SAFE_INTEGER
+    );
+    // the anonymous stretches only: without the user id the filter leaves the user's own rows out
+    const anonymous = personWhere(
+      { ...filter, userId: null },
+      EVER_FROM,
+      EVER_TO
+    );
+    const deviceIds = new Set([
+      ...(await this._tracker.deviceIdsOfUser(userId)),
+      ...(await this._tracker.deviceIdsNaming(userId)),
+    ]);
+    const sessionKeys = new Set([
+      ...(await this._tracker.sessionKeysOfUser(userId)),
+      ...(await this._tracker.sessionKeysOf(anonymous)),
+    ]);
+    await this.forgetSessions([...sessionKeys], userId, anonymous);
+    await this._tracker.deleteActivities(anonymous);
+    for (const deviceId of deviceIds) {
+      await this.forgetDevice(deviceId, userId);
+    }
+    await this._activityLog.deleteOfUser(userId);
+    await this._deviceSessions.clearAudienceOfUser(userId);
+    await this._tracker.deleteActivities({ userId });
+  }
+
+  // Deletes these sessions of a deleted account. A session that also holds activities of someone else is kept, without
+  // the user and the audience info.
+  private async forgetSessions(
+    keys: string[],
+    userId: string,
+    anonymous: Prisma.TrackerActivityWhereInput
+  ) {
+    if (!keys.length) {
+      return;
+    }
+    const shared = await this._tracker.sessionKeysSharedWith(
+      keys,
+      userId,
+      anonymous
+    );
+    const alone = keys.filter((key) => !shared.includes(key));
+    if (alone.length) {
+      await this._tracker.deleteSessions(alone);
+    }
+    if (shared.length) {
+      await this._tracker.releaseSessions(shared, userId);
+    }
+  }
+
+  // Deletes the record of a deleted account's device when nothing on it is anyone else's. Else the record stays, with
+  // the counts of what is left and without the deleted user.
+  private async forgetDevice(deviceId: string, userId: string) {
+    const device = await this._tracker.findDevice(deviceId);
+    if (!device) {
+      return;
+    }
+    const others = await this._tracker.countOthersOnDevice(deviceId, userId);
+    const anotherAccounts = !!device.userId && device.userId !== userId;
+    if (!others.activities && !anotherAccounts) {
+      await this._tracker.deleteDevice(deviceId);
+      return;
+    }
+    await this._tracker.setDeviceCounts(deviceId, others);
+    await this._tracker.unlinkDevice(deviceId, userId);
+  }
+
+  // Deletes what deleted accounts still have: a deletion that failed half way, an upload that was being stored while
+  // the account was deleted, and accounts deleted before their records were. One account's failure does not stop the
+  // others; it is tried again on the next run.
+  private async forgetDeletedAccounts() {
+    const userIds = await this._tracker.deletedUsersWithRecords(
+      DELETED_ACCOUNTS_PAGE
+    );
+    for (const userId of userIds) {
+      try {
+        await this.forgetUser(userId);
+      } catch (err) {
+        this._logger.error(
+          `Could not delete the activity records of deleted account ${userId}`,
+          err
+        );
+      }
+    }
+  }
+
+  // Empties the audience info past its retention, on the tracker's rows and on the sign-in sessions.
+  private async clearExpiredAudience(now: Date) {
+    const before = new Date(
+      now.getTime() - TRACKER_AUDIENCE_RETENTION_DAYS * DAY_MS
+    );
+    await this._tracker.clearAudienceBefore(before);
+    await this._deviceSessions.clearAudienceBefore(before);
   }
 
   // Deletes one device's old activities, but never its newest TRACKER_KEEP_LAST_ROWS, then its sessions left with no activities.

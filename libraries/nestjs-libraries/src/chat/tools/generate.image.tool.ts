@@ -61,7 +61,7 @@ export class GenerateImageTool implements AgentToolInterface {
           return {
             error: `Image generation failed: ${
               err instanceof Error ? err.message : String(err)
-            }. No credits were used.`,
+            }`,
           };
         }
       },

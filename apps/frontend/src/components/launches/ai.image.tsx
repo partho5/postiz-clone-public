@@ -8,8 +8,6 @@ import { useLaunchStore } from '@gitroom/frontend/components/new-launch/store';
 import { useModals } from '@gitroom/frontend/components/layout/new-modal';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { useIdempotencyKey } from '@gitroom/frontend/components/layout/use.idempotency.key';
-import { AiCostLine } from '@gitroom/frontend/components/credits/cost/ai.cost.line';
-import { useAiCost } from '@gitroom/frontend/components/credits/cost/use.ai.cost';
 const list = [
   'Realistic',
   'Cartoon',
@@ -40,7 +38,6 @@ const AiImageModal: FC<{
   const setLocked = useLaunchStore((p) => p.setLocked);
   const [prompt, setPrompt] = useState('');
   const [style, setStyle] = useState(list[0]);
-  const cost = useAiCost({ kind: 'image' });
 
   const generate = useCallback(async () => {
     if (!prompt.trim()) {
@@ -118,12 +115,10 @@ ${style}
         </div>
       </div>
       <div className="flex items-center gap-[12px]">
-        <AiCostLine estimate={cost.data} error={cost.error} />
         <Button
           type="button"
           onClick={generate}
           className="flex-1"
-          disabled={!cost.data}
         >
           {t('generate', 'Generate')}
         </Button>

@@ -4,10 +4,11 @@ import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/pris
 
 @Injectable()
 export class EntitlementsRepository {
-  // Receives the Prisma repositories for `account` and `organization`.
+  // Receives the Prisma repositories for `account`, `organization` and `creditBucket`.
   constructor(
     private readonly _account: PrismaRepository<'account'>,
-    private readonly _organization: PrismaRepository<'organization'>
+    private readonly _organization: PrismaRepository<'organization'>,
+    private readonly _creditBucket: PrismaRepository<'creditBucket'>
   ) {}
 
   // The plan of the account this user owns; null when they have none yet.
@@ -27,5 +28,32 @@ export class EntitlementsRepository {
       select: { account: { select: { planKey: true } } },
     });
     return organization?.account?.planKey ?? null;
+  }
+
+  // Whether the user's own account or the account that owns the workspace holds a bought single video that is
+  // still valid (R22): a SINGLE bucket with videos left that has not expired.
+  async hasValidSingle(
+    userId: string | null,
+    organizationId: string | null,
+    now = new Date()
+  ) {
+    const owners = [
+      ...(userId ? [{ account: { ownerId: userId } }] : []),
+      ...(organizationId
+        ? [{ account: { organizations: { some: { id: organizationId } } } }]
+        : []),
+    ];
+    if (!owners.length) {
+      return false;
+    }
+    const count = await this._creditBucket.model.creditBucket.count({
+      where: {
+        type: 'SINGLE',
+        remaining: { gt: 0 },
+        expiresAt: { gt: now },
+        OR: owners,
+      },
+    });
+    return count > 0;
   }
 }

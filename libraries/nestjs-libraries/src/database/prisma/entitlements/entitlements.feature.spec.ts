@@ -1,6 +1,6 @@
 // api.entitlements (E3): @RequireFeature and FeatureGuard. Runs the real guard, entitlements service and
 // pricing service on a hand-made repository and a fake request, with a copy of the pricing file each test may
-// edit (to make auto_publish a paid feature); needs no database. The two public routes that carry the
+// edit (to make auto_publish a free feature); needs no database. The two public routes that carry the
 // decorator are read from the controller's source with the TypeScript parser, because the real controller
 // pulls in ES-module-only packages jest here cannot load.
 import * as fs from 'fs';
@@ -9,6 +9,7 @@ import * as ts from 'typescript';
 import { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import {
+  FeatureKey,
   PRICING,
   PricingConfig,
 } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
@@ -42,14 +43,14 @@ const publicController =
 const USER = 'user-1';
 const ORG = 'org-1';
 
-// Routes as a controller declares them: one for the feature that is free in the file, one for a paid
-// one, and one that names no feature.
+// Routes as a controller declares them: one for a tier 1 feature, one for a tier 2 feature, and one that names no
+// feature.
 class Probe {
   @RequireFeature('auto_publish')
   autoPublish() {}
 
-  @RequireFeature('bg_custom')
-  customBackground() {}
+  @RequireFeature('ai_agent')
+  aiAgent() {}
 
   open() {}
 }
@@ -115,13 +116,21 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
       code: 'FEATURE_NOT_IN_PLAN',
       feature,
       requiredPlan,
+      message: FILE.permissions.refusals[feature as FeatureKey].replace(
+        '{plan}',
+        FILE.plans.find((plan) => plan.key === requiredPlan)!.name
+      ),
     });
   };
 
   beforeEach(() => {
-    repo = { ownPlan: jest.fn(), workspacePlan: jest.fn() };
+    repo = {
+      ownPlan: jest.fn(),
+      workspacePlan: jest.fn(),
+      hasValidSingle: jest.fn().mockResolvedValue(false),
+    };
     plans(null, null);
-    const pricing = new PricingService({} as any, {} as any, {} as any);
+    const pricing = new PricingService({} as any);
     guard = new FeatureGuard(
       new Reflector(),
       new EntitlementsService(repo, pricing, {} as any),
@@ -138,9 +147,9 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
       expect(Reflect.getMetadata(REQUIRE_FEATURE_KEY, Probe.prototype.autoPublish)).toBe(
         'auto_publish'
       );
-      expect(
-        Reflect.getMetadata(REQUIRE_FEATURE_KEY, Probe.prototype.customBackground)
-      ).toBe('bg_custom');
+      expect(Reflect.getMetadata(REQUIRE_FEATURE_KEY, Probe.prototype.aiAgent)).toBe(
+        'ai_agent'
+      );
       expect(Reflect.getMetadata(REQUIRE_FEATURE_KEY, Probe.prototype.open)).toBeUndefined();
     });
   });
@@ -157,7 +166,11 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
     });
   });
 
-  describe('a free feature (auto_publish in the checked-in file)', () => {
+  describe('a feature made free in the file', () => {
+    beforeEach(() => {
+      PRICING.features.auto_publish = 0;
+    });
+
     it('passes for a FREE user, a user and workspace with no account, and a FREE key', async () => {
       plans('FREE', 'FREE');
       await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
@@ -168,7 +181,7 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
     });
 
     it('passes on every plan', async () => {
-      for (const plan of ['FREE', 'STARTER', 'PRO', 'AGENCY']) {
+      for (const plan of ['FREE', 'POST_1', 'POST_2', 'POST_5', 'EDIT_2W']) {
         plans(plan, plan);
 
         await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
@@ -185,98 +198,133 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
     });
   });
 
-  describe('a feature moved to PRO in the file', () => {
-    beforeEach(() => {
-      PRICING.features.auto_publish = 'PRO';
-    });
-
-    it('refuses a FREE user with 403 FEATURE_NOT_IN_PLAN, the feature and its lowest plan', async () => {
+  describe('a tier 1 feature (auto_publish in the checked-in file)', () => {
+    it('refuses a FREE user with 403 FEATURE_NOT_IN_PLAN, the feature and its cheapest plan', async () => {
       plans('FREE', 'FREE');
 
-      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'PRO');
+      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'POST_1');
       expect(repo.ownPlan).toHaveBeenCalledWith(USER);
       expect(repo.workspacePlan).toHaveBeenCalledWith(ORG);
     });
 
-    it('refuses a user and workspace with no account (FREE) and a plan below PRO', async () => {
+    it('refuses a user and workspace with no account (FREE)', async () => {
       plans(null, null);
-      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'PRO');
 
-      plans('STARTER', 'FREE');
-      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'PRO');
+      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'POST_1');
     });
 
-    it('lets a PRO user through, and an AGENCY one (a higher rank)', async () => {
-      plans('PRO', 'FREE');
+    it('lets a POST_1 user through, and a richer one', async () => {
+      plans('POST_1', 'FREE');
       await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
 
-      plans('AGENCY', 'FREE');
+      plans('EDIT_2W', 'FREE');
       await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
     });
 
-    it('lets a FREE member of a PRO workspace through (the better plan counts)', async () => {
-      plans('FREE', 'PRO');
+    it('lets a FREE member of a POST_1 workspace through (the better plan counts)', async () => {
+      plans('FREE', 'POST_1');
 
       await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
     });
 
-    it('names the lowest plan of the file, so moving the feature again changes the answer', async () => {
-      PRICING.features.auto_publish = 'AGENCY';
-      plans('PRO', 'FREE');
+    it('names the cheapest plan of the file, so moving the feature again changes the answer', async () => {
+      PRICING.features.auto_publish = 3;
+      plans('POST_2', 'FREE');
 
-      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'AGENCY');
+      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'POST_5');
     });
 
     it('reads the plan on every call, so a plan just confirmed lets the next call through', async () => {
       plans('FREE', 'FREE');
-      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'PRO');
+      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'POST_1');
 
-      plans('PRO', 'FREE');
+      plans('POST_1', 'FREE');
       await expect(run(Probe.prototype.autoPublish)).resolves.toBe(true);
 
       plans('FREE', 'FREE');
-      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'PRO');
+      expectRefused(await run(Probe.prototype.autoPublish), 'auto_publish', 'POST_1');
     });
   });
 
   describe('an API key (no user)', () => {
-    beforeEach(() => {
-      PRICING.features.auto_publish = 'PRO';
-    });
+    it('uses the plan of the key\'s workspace: POST_2 passes a tier 2 feature', async () => {
+      plans('EDIT_2W', 'POST_2');
 
-    it('uses the plan of the key\'s workspace: PRO passes', async () => {
-      plans('AGENCY', 'PRO');
-
-      await expect(run(Probe.prototype.autoPublish, keyRequest)).resolves.toBe(true);
+      await expect(run(Probe.prototype.aiAgent, keyRequest)).resolves.toBe(true);
       expect(repo.ownPlan).not.toHaveBeenCalled();
       expect(repo.workspacePlan).toHaveBeenCalledWith(ORG);
     });
 
     it('uses the plan of the key\'s workspace: FREE is refused, whatever its members pay', async () => {
-      plans('AGENCY', 'FREE');
+      plans('EDIT_2W', 'FREE');
 
-      expectRefused(await run(Probe.prototype.autoPublish, keyRequest), 'auto_publish', 'PRO');
+      expectRefused(await run(Probe.prototype.aiAgent, keyRequest), 'ai_agent', 'POST_2');
       expect(repo.ownPlan).not.toHaveBeenCalled();
     });
 
     it('treats a workspace with no account yet as FREE', async () => {
       plans(null, null);
 
-      expectRefused(await run(Probe.prototype.autoPublish, keyRequest), 'auto_publish', 'PRO');
+      expectRefused(await run(Probe.prototype.aiAgent, keyRequest), 'ai_agent', 'POST_2');
+    });
+  });
+
+  describe('an API key needs the `api` feature, on any route (R29)', () => {
+    // What the authentication middleware sets on the request of a scoped key: the key's workspace and its scopes.
+    const scopedKeyRequest = { org: { id: ORG }, apiKeyScopes: ['posts:write'] };
+
+    it('refuses a key of a workspace on a plan below the $15 plans, even on a route that names no feature', async () => {
+      for (const plan of ['FREE', 'POST_1', 'POST_2']) {
+        plans(null, plan);
+
+        expectRefused(await run(Probe.prototype.open, scopedKeyRequest), 'api', 'POST_5');
+      }
+    });
+
+    it('lets a key of a $15 or video plan through', async () => {
+      for (const plan of ['POST_5', 'EDIT_1W', 'EDIT_TEAMS']) {
+        plans(null, plan);
+
+        await expect(run(Probe.prototype.open, scopedKeyRequest)).resolves.toBe(true);
+      }
+    });
+
+    it('does not touch a device token of the same free workspace', async () => {
+      plans('FREE', 'FREE');
+
+      await expect(run(Probe.prototype.open, deviceRequest)).resolves.toBe(true);
+    });
+
+    it('checks the route feature after `api`: POST_5 passes a tier 2 route, a lower plan is told about `api` first', async () => {
+      plans(null, 'POST_5');
+      await expect(run(Probe.prototype.aiAgent, scopedKeyRequest)).resolves.toBe(true);
+
+      plans(null, 'POST_2');
+      expectRefused(await run(Probe.prototype.aiAgent, scopedKeyRequest), 'api', 'POST_5');
+    });
+
+    it('says in one sentence which plan has the API', async () => {
+      plans(null, 'FREE');
+
+      const refusal = (await run(Probe.prototype.open, scopedKeyRequest)) as FeatureNotInPlanException;
+
+      expect((refusal.getResponse() as { message: string }).message).toBe(
+        'The API comes with the 5 times a day plan and every video plan.'
+      );
     });
   });
 
   describe('the other paid features of the file', () => {
-    it('refuses a STARTER plan for a PRO feature and names PRO', async () => {
-      plans('STARTER', 'FREE');
+    it('refuses a POST_1 plan for a tier 2 feature and names POST_2', async () => {
+      plans('POST_1', 'FREE');
 
-      expectRefused(await run(Probe.prototype.customBackground), 'bg_custom', 'PRO');
+      expectRefused(await run(Probe.prototype.aiAgent), 'ai_agent', 'POST_2');
     });
 
-    it('lets PRO through', async () => {
-      plans('PRO', 'FREE');
+    it('lets POST_2 through', async () => {
+      plans('POST_2', 'FREE');
 
-      await expect(run(Probe.prototype.customBackground)).resolves.toBe(true);
+      await expect(run(Probe.prototype.aiAgent)).resolves.toBe(true);
     });
   });
 
@@ -284,7 +332,7 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
     it('is a 500, never a pass and never a 403', async () => {
       plans('ENTERPRISE', 'FREE');
 
-      const result = await run(Probe.prototype.customBackground);
+      const result = await run(Probe.prototype.aiAgent);
 
       expect(result).toMatchObject({ status: 500 });
       expect(result).not.toBeInstanceOf(FeatureNotInPlanException);
@@ -333,9 +381,9 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
       return found;
     };
 
-    it('name auto_publish on POST /auto-publish and PUT /auto-publish/channels/:integrationId, ai_captions on POST /ai-captions, and on no other route', () => {
+    it('name auto_publish on POST /auto-publish and PUT /auto-publish/channels/:integrationId, ai_post_text on POST /ai-captions, and on no other route', () => {
       expect(gatedRoutes().routes.sort()).toEqual([
-        'POST /ai-captions ai_captions',
+        'POST /ai-captions ai_post_text',
         'POST /auto-publish auto_publish',
         'PUT /auto-publish/channels/:integrationId auto_publish',
       ]);
@@ -345,8 +393,8 @@ describe('api.entitlements: @RequireFeature and FeatureGuard', () => {
       expect(gatedRoutes().guards).toEqual(['ScopeGuard', 'FeatureGuard']);
     });
 
-    it('are free in the checked-in file, so the decorator changes nothing for anyone today', () => {
-      expect(FILE.features.auto_publish).toBe('FREE');
+    it('are paid in the checked-in file: auto_publish is a tier 1 feature', () => {
+      expect(FILE.features.auto_publish).toBe(1);
     });
   });
 });

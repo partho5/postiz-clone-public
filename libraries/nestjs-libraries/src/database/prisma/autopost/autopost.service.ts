@@ -16,8 +16,8 @@ import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/in
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
 import { TemporalService } from 'nestjs-temporal-core';
 import { TypedSearchAttributes } from '@temporalio/common';
-import { createHash } from 'crypto';
-import { AiChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
+import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
+import { EntitlementsService } from '@gitroom/nestjs-libraries/database/prisma/entitlements/entitlements.service';
 import {
   organizationId,
 } from '@gitroom/nestjs-libraries/temporal/temporal.search.attribute';
@@ -67,15 +67,9 @@ export class AutopostService {
     private _temporalService: TemporalService,
     private _integrationService: IntegrationService,
     private _postsService: PostsService,
-    private _aiChargingService: AiChargingService
+    private _pricingService: PricingService,
+    private _entitlementsService: EntitlementsService
   ) {}
-
-  // The idempotency key of one AI charge of one feed item of an autopost, so a run that is
-  // retried after the item was already paid for never charges it twice.
-  private aiKey(state: WorkflowChannelsState, part: 'text' | 'image') {
-    const item = createHash('sha1').update(state.load.url || '').digest('hex');
-    return `ai:autopost:${state.id}:${item}:${part}`;
-  }
 
   async stopAll(org: string) {
     const getAll = (await this.getAutoposts(org)).filter((f) => f.active);
@@ -226,17 +220,8 @@ export class AutopostService {
     }
 
     const structuredOutput = model.withStructuredOutput(generateContent);
-    // One ai.text for the generated post, charged to the autopost's workspace
-    const { socialMediaPostContent } = await this._aiChargingService.charge(
-      {
-        organizationId: state.body.organizationId,
-        kind: 'text',
-        idempotencyKey: this.aiKey(state, 'text'),
-        metadata: { route: 'autopost' },
-      },
-      () =>
-        ChatPromptTemplate.fromTemplate(
-          `
+    const { socialMediaPostContent } = await ChatPromptTemplate.fromTemplate(
+      `
         You are an assistant that gets raw 'description' of a content and generate a social media post content.
         Rules:
         - Maximum 100 chars
@@ -248,12 +233,11 @@ export class AutopostService {
         'description':
         {content}
       `
-        )
-          .pipe(structuredOutput)
-          .invoke({
-            content: description,
-          })
-    );
+    )
+      .pipe(structuredOutput)
+      .invoke({
+        content: description,
+      });
 
     return {
       ...state,
@@ -261,36 +245,31 @@ export class AutopostService {
     };
   }
 
-  // Makes the picture of a feed item (its prompt and the image), charged as one ai.image.
+  // Makes the picture of a feed item (its prompt and the image); a feed item gets none while the server keeps AI
+  // pictures switched off.
   async generatePicture(state: WorkflowChannelsState) {
-    const image = await this._aiChargingService.charge(
-      {
-        organizationId: state.body.organizationId,
-        kind: 'image',
-        idempotencyKey: this.aiKey(state, 'image'),
-        metadata: { route: 'autopost' },
-      },
-      async () => {
-        const structuredOutput = model.withStructuredOutput(dallePrompt);
-        const { generatedTextToBeSentToDallE } =
-          await ChatPromptTemplate.fromTemplate(
-            `
+    if (!this._pricingService.switches().aiImage) {
+      return state;
+    }
+
+    const structuredOutput = model.withStructuredOutput(dallePrompt);
+    const { generatedTextToBeSentToDallE } = await ChatPromptTemplate.fromTemplate(
+      `
         You are an assistant that gets description and generate a prompt that will be sent to DallE to generate pictures.
         
         content:
         {content}
       `
-          )
-            .pipe(structuredOutput)
-            .invoke({
-              content: state.load.description || state.description,
-            });
+    )
+      .pipe(structuredOutput)
+      .invoke({
+        content: state.load.description || state.description,
+      });
 
-        return dalle.invoke(generatedTextToBeSentToDallE);
-      }
-    );
-
-    return { ...state, image };
+    return {
+      ...state,
+      image: await dalle.invoke(generatedTextToBeSentToDallE),
+    };
   }
 
   async schedulePost(state: WorkflowChannelsState) {
@@ -344,6 +323,15 @@ export class AutopostService {
   async startAutopost(id: string) {
     const getPost = await this._autopostsRepository.getAutopost(id);
     if (!getPost || !getPost.active) {
+      return;
+    }
+
+    // Autopost is the AI assistant's (its routes need `ai_agent`): a workspace whose plan no longer has it keeps the
+    // autopost saved but nothing runs, and it runs again once the plan has the assistant back
+    if (!(await this._entitlementsService.has(null, getPost.organizationId, 'ai_agent'))) {
+      console.log(
+        `autopost skipped: the plan has no AI assistant autopost=${id} org=${getPost.organizationId}`
+      );
       return;
     }
 

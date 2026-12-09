@@ -25,8 +25,6 @@ import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integration
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { CreditsService } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
-import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
-import { FreeGrantService } from '@gitroom/nestjs-libraries/database/prisma/credits/free-grant/free.grant.service';
 import { AppCredentialsService } from '@gitroom/nestjs-libraries/database/prisma/app-credentials/app.credentials.service';
 import { MissingAppCredentialError } from '@gitroom/nestjs-libraries/database/prisma/app-credentials/app.credentials.context';
 
@@ -39,8 +37,6 @@ export class NoAuthIntegrationsController {
     private _refreshIntegrationService: RefreshIntegrationService,
     private _organizationService: OrganizationService,
     private _creditsService: CreditsService,
-    private _accountsService: AccountsService,
-    private _freeGrantService: FreeGrantService,
     private _appCredentialsService: AppCredentialsService
   ) {}
 
@@ -52,7 +48,7 @@ export class NoAuthIntegrationsController {
     internalId: string,
     connect: () => Promise<T>
   ) {
-    if (await this._freeGrantService.hasConnected(organizationId, internalId)) {
+    if (await this._integrationService.hasConnected(organizationId, internalId)) {
       return connect();
     }
     const request = {
@@ -63,23 +59,6 @@ export class NoAuthIntegrationsController {
     // A connect that failed earlier released its key; hold it again so this try is charged
     await this._creditsService.reserve(request, { reopenReleased: true });
     return this._creditsService.spend(request, connect);
-  }
-
-  // Gives the workspace's account its free credits of the month after a connect succeeded.
-  // A failure is logged and left for the daily run; it never fails the connect.
-  private async grantFreeCredits(organizationId: string) {
-    try {
-      const accountId = await this._accountsService.getAccountIdForOrganization(
-        organizationId
-      );
-      await this._freeGrantService.ensureMonthlyGrant(accountId);
-    } catch (err) {
-      console.error(
-        'credits: free grant after connect failed',
-        organizationId,
-        err
-      );
-    }
   }
 
   @Get('/')
@@ -305,7 +284,6 @@ export class NoAuthIntegrationsController {
       }
     );
 
-    await this.grantFreeCredits(org.id);
 
     this._refreshIntegrationService
       .startRefreshWorkflow(org.id, createUpdate.id, integrationProvider)
@@ -406,7 +384,6 @@ export class NoAuthIntegrationsController {
       id,
       body
     );
-    await this.grantFreeCredits(org.id);
     return page;
   }
 

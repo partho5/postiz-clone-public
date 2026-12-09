@@ -11,7 +11,7 @@ export const metadata: Metadata = {
   description: '',
 };
 
-// Renders the terms: who runs the service, how to reach them, the credit rules and the no-refund rule.
+// Renders the terms: who runs the service, how to reach them, the video and posting rules and the no-refund rule.
 export default function TermsPage() {
   return (
     <>
@@ -37,19 +37,23 @@ export default function TermsPage() {
         </p>
       </section>
       <section className="flex flex-col gap-[8px]">
-        <h2 className="text-[20px] font-semibold">Credits</h2>
+        <h2 className="text-[20px] font-semibold">Videos and posting</h2>
         <p>
-          Publishing a post and using an AI tool cost credits. The credit cost of
-          an action is shown in the app before you confirm it. If you do not have
-          enough credits, the action is refused and nothing is charged.
+          AI editing uses videos from your balance. How much of a video an edit
+          uses is shown in the app before you confirm it. If you do not have
+          enough, the edit is refused and nothing is charged. Your plan states
+          how many accounts you can connect and how many posts you can publish a
+          day.
         </p>
         <ul className="list-disc ps-[24px] flex flex-col gap-[4px]">
-          <li>Credits bought as a top-up never expire.</li>
-          <li>Credits that come with a plan reset at each billing period.</li>
-          <li>Free credits reset every month.</li>
           <li>
-            Credits reserved for a scheduled post are returned when the post is
-            deleted, when its channel is removed, or when it cannot be published.
+            Videos that come with a plan, and videos bought separately, can be
+            used until the date shown with them in your balance.
+          </li>
+          <li>A failed edit is given back to your balance.</li>
+          <li>
+            You can cancel a plan at any time. It runs to the end of the period
+            you paid for, and every video you have stays usable until its date.
           </li>
         </ul>
       </section>
@@ -57,9 +61,8 @@ export default function TermsPage() {
         <h2 className="text-[20px] font-semibold">Payments and refunds</h2>
         <p>
           Payments are taken by PayPal; subscriptions bought in a mobile app are
-          handled by the app store. There are no cash refunds. Credits that
-          were already spent on a published post or a generated result are not
-          returned.
+          handled by the app store. There are no cash refunds. A video that was
+          already used for a finished edit is not returned.
         </p>
       </section>
       <section className="flex flex-col gap-[8px]">

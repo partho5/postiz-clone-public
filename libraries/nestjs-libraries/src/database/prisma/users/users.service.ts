@@ -7,6 +7,7 @@ import { EmailNotificationsDto } from '@gitroom/nestjs-libraries/dtos/users/emai
 import { OrganizationRepository } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { IntegrationRepository } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
+import { TrackerService } from '@gitroom/nestjs-libraries/database/prisma/activity-tracker/tracker.service';
 
 @Injectable()
 export class UsersService {
@@ -14,7 +15,8 @@ export class UsersService {
     private _usersRepository: UsersRepository,
     private _organizationRepository: OrganizationRepository,
     private _integrationRepository: IntegrationRepository,
-    private _notificationService: NotificationService
+    private _notificationService: NotificationService,
+    private _trackerService: TrackerService
   ) {}
 
   private readonly _logger = new Logger(UsersService.name);
@@ -25,13 +27,6 @@ export class UsersService {
 
   getUserById(id: string) {
     return this._usersRepository.getUserById(id);
-  }
-
-  getUserWithActiveSubscriptionByEmail(email: string, excludeUserId: string) {
-    return this._usersRepository.getUserWithActiveSubscriptionByEmail(
-      email,
-      excludeUserId
-    );
   }
 
   getImpersonateUser(name: string) {
@@ -104,8 +99,19 @@ export class UsersService {
     return ownedOrgs;
   }
 
+  // Deletes the account: first its activity records (a failure there stops before any workspace is removed, so the
+  // user can try again), then its workspaces and memberships, then the user is marked deleted.
   async deleteAccount(userId: string) {
     const deletedOrgs = await this.getOrgsToDeleteForAccount(userId);
+    try {
+      await this._trackerService.forgetUser(userId);
+    } catch (err) {
+      this._logger.error(`Could not delete the records of ${userId}`, err);
+      throw new HttpException(
+        'Could not delete your activity records, so your account was not deleted. Please try again or contact support',
+        500
+      );
+    }
     const orgs = await this._organizationRepository.getOrgsByUserId(userId);
 
     for (const org of orgs) {
@@ -118,6 +124,12 @@ export class UsersService {
     }
 
     await this._usersRepository.deleteAccount(userId);
+    // once more, for an upload that was stored while the account was being deleted; the daily tracker run retries
+    await this._trackerService
+      .forgetUser(userId)
+      .catch((err) =>
+        this._logger.error(`Could not delete the records of ${userId}`, err)
+      );
 
     this._logger.log(
       `Account ${userId} deleted, organizations removed: ${deletedOrgs

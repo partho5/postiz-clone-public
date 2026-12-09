@@ -11,7 +11,7 @@ import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { LoadingComponent } from '@gitroom/frontend/components/layout/loading';
 import { useIntegrationList } from '@gitroom/frontend/components/launches/helpers/use.integration.list';
-import { useOpenReservedPost } from '@gitroom/frontend/components/credits/balance/use.open.reserved.post';
+import { useOpenPost } from '@gitroom/frontend/components/ai-captions/use.open.post';
 import {
   AiCaptionOutput,
   useAiCaption,
@@ -119,7 +119,7 @@ export const AiCaptionDetailView: FC<{ id: string; onClose: () => void }> = ({
   const reload = useCallback(() => {
     mutate();
   }, [mutate]);
-  const openPost = useOpenReservedPost(reload);
+  const openPost = useOpenPost(reload);
 
   const remove = useCallback(async () => {
     if (

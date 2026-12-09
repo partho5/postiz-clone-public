@@ -147,6 +147,11 @@ export class ActivityLogRepository {
     return devices.length;
   }
 
+  // Deletes every batch of the user.
+  async deleteOfUser(userId: string) {
+    await this._activityLog.model.activityLog.deleteMany({ where: { userId } });
+  }
+
   // Deletes the rows received before the cutoff; answers how many went.
   async deleteReceivedBefore(cutoff: Date) {
     const { count } = await this._activityLog.model.activityLog.deleteMany({

@@ -38,10 +38,6 @@ jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service',
   () => ({ AiChargingService: class {} })
 );
-jest.mock(
-  '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.service',
-  () => ({ AiCaptionsService: class {} })
-);
 jest.mock('nestjs-temporal-core', () => ({ TemporalService: class {} }));
 
 const ORG = 'org-1';
@@ -134,7 +130,7 @@ const build = () => {
   const repository = new FakeTraceRepository(edits);
   const trace = new TraceService(repository as any);
   const stages = new FakeStages();
-  const service = new AiVideoEditsService(edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, trace, stages as any);
+  const service = new AiVideoEditsService(edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, trace, stages as any);
   return { edits, repository, trace, stages, service };
 };
 
@@ -269,7 +265,7 @@ describe('ai.video-editing: render report', () => {
     expect(h.repository.rows).toHaveLength(1);
 
     // a restarted process knows the attempt from the stored row
-    const again = new AiVideoEditsService(h.edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
+    const again = new AiVideoEditsService(h.edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
     await expect(again.renderReport(ORG, EDIT, report())).resolves.toEqual({ ok: true, duplicate: true });
     expect(h.repository.rows).toHaveLength(1);
 
@@ -282,7 +278,7 @@ describe('ai.video-editing: render report', () => {
     h.edits.edits[0].request = { ...input.request, flow: 'v2' };
     const signal = jest.fn().mockResolvedValue(undefined);
     const temporal = { client: { getRawClient: () => ({ workflow: { getHandle: jest.fn(() => ({ signal })) } }) } };
-    const service = new AiVideoEditsService(h.edits as any, {} as any, {} as any, temporal as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
+    const service = new AiVideoEditsService(h.edits as any, {} as any, {} as any, temporal as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
 
     await service.renderReport(ORG, EDIT, report());
     await service.renderReport(ORG, EDIT, report());
@@ -297,7 +293,7 @@ describe('ai.video-editing: render report', () => {
     const h = build();
     const getRawClient = jest.fn();
     const temporal = { client: { getRawClient } };
-    const service = new AiVideoEditsService(h.edits as any, {} as any, {} as any, temporal as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
+    const service = new AiVideoEditsService(h.edits as any, {} as any, {} as any, temporal as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
 
     await service.renderReport(ORG, EDIT, report());
 
@@ -405,7 +401,7 @@ describe('ai.video-editing: render report', () => {
 
     await h.service.renderReport(ORG, EDIT, body());
     await expect(h.service.renderReport(ORG, EDIT, body())).resolves.toEqual({ ok: true, duplicate: true });
-    const again = new AiVideoEditsService(h.edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
+    const again = new AiVideoEditsService(h.edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
     await expect(again.renderReport(ORG, EDIT, body())).resolves.toEqual({ ok: true, duplicate: true });
 
     expect(h.stages.rows).toHaveLength(1);
@@ -419,7 +415,7 @@ describe('ai.video-editing: render report', () => {
     await expect(h.service.renderReport(ORG, EDIT, report())).resolves.toEqual({ ok: true, duplicate: false });
     expect(h.repository.rows).toEqual([]);
     expect(h.stages.rows).toHaveLength(1);
-    const again = new AiVideoEditsService(h.edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
+    const again = new AiVideoEditsService(h.edits as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, h.trace, h.stages as any);
     await expect(again.renderReport(ORG, EDIT, report())).resolves.toEqual({ ok: true, duplicate: true });
     expect(h.stages.rows).toHaveLength(1);
 

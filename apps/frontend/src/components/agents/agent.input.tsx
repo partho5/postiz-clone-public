@@ -7,11 +7,9 @@ import {
 } from '@copilotkit/react-core';
 import AutoResizingTextarea from '@gitroom/frontend/components/agents/agent.textarea';
 import { useChatContext, InputProps } from '@copilotkit/react-ui';
-import { AiCostLine } from '@gitroom/frontend/components/credits/cost/ai.cost.line';
-import { useAiCost } from '@gitroom/frontend/components/credits/cost/use.ai.cost';
 const MAX_NEWLINES = 6;
 
-// Renders the agent chat input box with auto-resizing textarea, attachments, and credit cost.
+// Renders the agent chat input box with auto-resizing textarea and attachments.
 export const Input = ({
   inProgress,
   onSend,
@@ -42,8 +40,6 @@ export const Input = ({
   };
 
   const [text, setText] = useState('');
-  // One message to the assistant costs one text request; sending waits until the server has stated it.
-  const cost = useAiCost({ kind: 'text' });
   const send = () => {
     if (inProgress) return;
     onSend(text);
@@ -60,10 +56,8 @@ export const Input = ({
 
   const { interrupt } = useCopilotChatInternal();
   const canSend = useMemo(() => {
-    return (
-      !isInProgress && text.trim().length > 0 && !interrupt && !!cost.data
-    );
-  }, [interrupt, isInProgress, text, cost.data]);
+    return !isInProgress && text.trim().length > 0 && !interrupt;
+  }, [interrupt, isInProgress, text]);
 
   const canStop = useMemo(() => {
     return isInProgress && !hideStopButton;
@@ -114,7 +108,6 @@ export const Input = ({
           )}
 
           <div style={{ flexGrow: 1 }} />
-          <AiCostLine estimate={cost.data} error={cost.error} />
           <button
             disabled={sendDisabled}
             onClick={isInProgress && !hideStopButton ? onStop : send}

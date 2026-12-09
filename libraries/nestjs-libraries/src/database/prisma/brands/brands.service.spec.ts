@@ -77,11 +77,7 @@ describeDb('BrandsService (Postgres)', () => {
     worker = new PrismaClient({ datasourceUrl: url });
     const repo = new PrismaRepository<any>(api);
     setupAccounts = new AccountsService(new AccountsRepository(repo, repo, repo));
-    const pricing = new PricingService(
-      new PricingRepository(new PrismaTransaction(api), repo, repo),
-      wire(api).credits,
-      setupAccounts
-    );
+    const pricing = new PricingService(new PricingRepository(repo));
     await pricing.sync();
   });
 
@@ -114,7 +110,7 @@ describeDb('BrandsService (Postgres)', () => {
     const accountId = await setupAccounts.getAccountIdForOrganization(org.id);
     if (credits > 0) {
       await wire(workerService).credits.grant(accountId, {
-        type: 'GRANT',
+        type: 'PLAN',
         amount: credits,
       });
     }

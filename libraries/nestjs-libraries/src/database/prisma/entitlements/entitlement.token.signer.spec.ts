@@ -61,8 +61,8 @@ const thrown = (run: () => unknown) => {
 };
 
 const CLAIMS = {
-  plan: 'PRO' as const,
-  features: ['crop_9_16', 'bg_replace'] as any,
+  plan: 'POST_2' as const,
+  features: ['pen', 'bg_replace'] as any,
   sid: 'session-1',
   sub: 'user-1',
   ws: 'org-1',
@@ -152,7 +152,7 @@ describe('api.entitlements: EntitlementTokenSigner', () => {
       const { payload } = decode(
         new EntitlementTokenSigner().sign({
           plan: 'FREE',
-          features: ['crop_9_16'] as any,
+          features: ['pen'] as any,
         })
       );
 
@@ -192,7 +192,7 @@ describe('api.entitlements: EntitlementTokenSigner', () => {
       const token = new EntitlementTokenSigner().sign(CLAIMS);
       const [header, , signature] = token.split('.');
       const forged = decode(token).payload;
-      forged.plan = 'AGENCY';
+      forged.plan = 'POST_5';
       const swapped = [
         header,
         Buffer.from(JSON.stringify(forged)).toString('base64url'),

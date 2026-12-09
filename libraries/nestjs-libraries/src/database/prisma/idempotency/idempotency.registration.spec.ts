@@ -86,8 +86,6 @@ describe('IdempotencyMiddleware registration', () => {
     expect(routes).toEqual(
       expect.arrayContaining([
         'PostsController',
-        'BillingController',
-        'TopupsController',
         'PlansController',
         'CopilotController',
         'MediaController',

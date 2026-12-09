@@ -2,15 +2,18 @@
 import {
   Body,
   Controller,
+  Headers,
   HttpCode,
+  Logger,
   Post,
   Req,
   Res,
   UseFilters,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { isUUID } from 'class-validator';
 import { Request, Response } from 'express';
-import { RealIP } from 'nestjs-real-ip';
+import { ClientIp } from '@gitroom/nestjs-libraries/user/client.ip';
 import { UserAgent } from '@gitroom/nestjs-libraries/user/user.agent';
 import { TokenRequestDto } from '@gitroom/nestjs-libraries/dtos/auth/token.request.dto';
 import {
@@ -33,6 +36,7 @@ import {
   setSessionCookies,
 } from '@gitroom/backend/services/auth/tokens/token.cookies';
 import { WebHandoffService } from '@gitroom/nestjs-libraries/database/prisma/web-handoff/web.handoff.service';
+import { FreeAllowanceService } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.allowance.service';
 
 // The `/auth/token` endpoints: sign in, refresh and revoke.
 @ApiTags('Auth')
@@ -45,7 +49,8 @@ export class AuthTokenController {
     private _grantsService: TokenGrantsService,
     private _attemptLimiter: AuthAttemptLimiter,
     private _emailOtpService: EmailOtpService,
-    private _webHandoffService: WebHandoffService
+    private _webHandoffService: WebHandoffService,
+    private _freeAllowanceService: FreeAllowanceService
   ) {}
 
   // Signs in with an email one-time code, a Google ID token or the code of a web handoff link, or
@@ -56,8 +61,9 @@ export class AuthTokenController {
     @Body() body: TokenRequestDto,
     @Req() req: Request,
     @Res({ passthrough: true }) response: Response,
-    @RealIP() ip: string,
-    @UserAgent() userAgent: string
+    @ClientIp() ip: string,
+    @UserAgent() userAgent: string,
+    @Headers('x-device-id') deviceId?: string
   ): Promise<TokenPair & { next?: string }> {
     const device = { name: body.device_name, userAgent, ip };
     if (body.grant_type === 'web_handoff') {
@@ -71,6 +77,7 @@ export class AuthTokenController {
         ip
       );
       const otpPair = await this._tokenService.issue(userId, device);
+      await this.linkDevice(deviceId, userId);
       setSessionCookies(response, otpPair);
       if (created) {
         response.header('onboarding', 'true');
@@ -89,12 +96,31 @@ export class AuthTokenController {
           return this._tokenService.refresh(refreshToken, device);
         }
         const user = await this._grantsService.googleIdToken(body.id_token!);
-        return this._tokenService.issue(user.id, device);
+        const googlePair = await this._tokenService.issue(user.id, device);
+        await this.linkDevice(deviceId, user.id);
+        return googlePair;
       },
       body.grant_type === 'refresh_token' ? response : undefined
     );
     setSessionCookies(response, pair);
     return pair;
+  }
+
+  // Links the phone that signed in (the `X-Device-Id` header, C8) to the user's account and grants the trial AI
+  // edits when they are due (R21). A missing or malformed id is ignored, and a failure never fails the sign-in:
+  // the next sign-in tries again.
+  private async linkDevice(deviceId: string | undefined, userId: string) {
+    if (!deviceId || !isUUID(deviceId)) {
+      return;
+    }
+    try {
+      await this._freeAllowanceService.linkUserDevice(deviceId, userId);
+    } catch (err) {
+      new Logger(AuthTokenController.name).error(
+        'The device did not link to the account',
+        err
+      );
+    }
   }
 
   // Redeems a web handoff link (B2) under the sign-in failed-attempt limit and starts a web session for

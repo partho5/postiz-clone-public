@@ -88,7 +88,7 @@ describe('api.activity-log: ActivityLogService', () => {
       create: jest.fn().mockResolvedValue({}),
       claimDevice: jest.fn().mockResolvedValue(0),
       deleteReceivedBefore: jest.fn().mockResolvedValue(3),
-      findUser: jest.fn(),
+      findUser: jest.fn().mockResolvedValue({ id: 'user-1' }),
       list: jest.fn().mockResolvedValue([]),
       deviceCount: jest.fn().mockResolvedValue(2),
     };
@@ -116,6 +116,13 @@ describe('api.activity-log: ActivityLogService', () => {
     await service.store(batch([event()]), 'user-1', NOW);
     expect(repo.create.mock.calls[0][0].userId).toBe('user-1');
     expect(repo.claimDevice).toHaveBeenCalledWith(DEVICE, 'user-1');
+  });
+
+  it('stores nothing of a batch sent with the token of a deleted account', async () => {
+    repo.findUser.mockResolvedValue(null);
+    await service.store(batch([event()]), 'user-1', NOW);
+    expect(repo.create).not.toHaveBeenCalled();
+    expect(repo.claimDevice).not.toHaveBeenCalled();
   });
 
   it('keeps the valid events when others are bad, and answers 400 when none is valid', async () => {

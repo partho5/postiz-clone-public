@@ -28,7 +28,7 @@ export class AutopostController {
   }
 
   @Post('/')
-  @CheckPolicies([AuthorizationActions.Create, Sections.WEBHOOKS])
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI])
   async createAutopost(
     @GetOrgFromRequest() org: Organization,
     @Body() body: AutopostDto
@@ -37,6 +37,7 @@ export class AutopostController {
   }
 
   @Put('/:id')
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI])
   async updateAutopost(
     @GetOrgFromRequest() org: Organization,
     @Body() body: AutopostDto,
@@ -54,6 +55,7 @@ export class AutopostController {
   }
 
   @Post('/:id/active')
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI])
   async changeActive(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,

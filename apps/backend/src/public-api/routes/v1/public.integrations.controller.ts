@@ -28,6 +28,7 @@ import { AutoPublishService } from '@gitroom/nestjs-libraries/database/prisma/au
 import { AutoPublishRequestDto } from '@gitroom/nestjs-libraries/dtos/auto-publish/auto.publish.request.dto';
 import { AutoPublishChannelDto } from '@gitroom/nestjs-libraries/dtos/auto-publish/auto.publish.channel.dto';
 import { AutoPublishPlatformsService } from '@gitroom/nestjs-libraries/database/prisma/auto-publish/auto.publish.platforms.service';
+import { PUBLISH_RATIOS } from '@gitroom/nestjs-libraries/integrations/publish.ratios';
 import { MobileUploadService } from '@gitroom/nestjs-libraries/database/prisma/mobile-upload/mobile.upload.service';
 import { MobileUploadCreateDto } from '@gitroom/nestjs-libraries/dtos/mobile-upload/mobile.upload.create.dto';
 import { MobileUploadCompleteDto } from '@gitroom/nestjs-libraries/dtos/mobile-upload/mobile.upload.complete.dto';
@@ -49,10 +50,7 @@ import { VideoFunctionDto } from '@gitroom/nestjs-libraries/dtos/videos/video.fu
 import { UploadDto } from '@gitroom/nestjs-libraries/dtos/media/upload.dto';
 import { ClippingDto } from '@gitroom/nestjs-libraries/dtos/clipping/clipping.dto';
 import { ClippingService } from '@gitroom/nestjs-libraries/database/prisma/clipping/clipping.service';
-import {
-  AiCaptionsException,
-  AiCaptionsService,
-} from '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.service';
+import { AiCaptionsService } from '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.service';
 import { AiCaptionCreateDto } from '@gitroom/nestjs-libraries/dtos/ai-captions/ai.captions.create.dto';
 import { AiCaptionWriteTextDto } from '@gitroom/nestjs-libraries/dtos/ai-captions/ai.captions.write.text.dto';
 import { AiVideoEditsService } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edits.service';
@@ -248,7 +246,6 @@ export class PublicIntegrationsController {
 
   @Post('/posts')
   @RequireScope('posts:write')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
   async createPost(
     @GetOrgFromRequest() org: Organization,
     @Body() rawBody: any
@@ -272,8 +269,6 @@ export class PublicIntegrationsController {
       ),
     });
     await this._aiCaptionsService.linkPosts(org.id, aiCaptionId, created);
-    await this._aiCaptionsService.useCaption(org.id, aiCaptionId);
-    await this._aiCaptionsService.useCaptionText(org.id, aiCaptionId);
     return created;
   }
 
@@ -300,18 +295,12 @@ export class PublicIntegrationsController {
     @GetUserFromRequest() user?: User
   ) {
     Sentry.metrics.count('public_api-request', 1);
-    const [info, costPerMinute, postCost] = await Promise.all([
-      this._autoPublishService.info(org.id, user?.id),
-      this._aiCaptionsService.costPerMinute(org.id),
-      this._aiCaptionsService.postCost(org.id),
-    ]);
-    return { ...info, aiCaptions: { costPerMinute, postCost } };
+    return this._autoPublishService.info(org.id, user?.id);
   }
 
   @Post('/auto-publish')
   @RequireScope('posts:write')
   @RequireFeature('auto_publish')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
   async createAutoPublish(
     @GetOrgFromRequest() org: Organization,
     @Body() body: AutoPublishRequestDto
@@ -321,8 +310,6 @@ export class PublicIntegrationsController {
     const created = await this.createPostFromBody(org.id, rawBody);
     if (body.aiCaptionId) {
       await this._aiCaptionsService.linkPosts(org.id, body.aiCaptionId, created);
-      await this._aiCaptionsService.useCaption(org.id, body.aiCaptionId);
-      await this._aiCaptionsService.useCaptionText(org.id, body.aiCaptionId);
     }
     return created;
   }
@@ -364,7 +351,7 @@ export class PublicIntegrationsController {
     );
   }
 
-  // Validates a create-post body with the dashboard's rules and creates it, charging the workspace:
+  // Validates a create-post body with the dashboard's rules and creates it (the daily post limit applies):
   // the one path behind POST /posts and POST /auto-publish.
   private async createPostFromBody(orgId: string, rawBody: any) {
     const body = await this._postsService.mapTypeToPost(
@@ -516,6 +503,14 @@ export class PublicIntegrationsController {
       org.id,
       (org as Organization & { users?: { role?: string }[] }).users?.[0]?.role
     );
+  }
+
+  // The video ratio each provider is posted with, so the phone never hard-codes it.
+  @Get('/publish/ratios')
+  @RequireScope('channels:read')
+  async publishRatios() {
+    Sentry.metrics.count('public_api-request', 1);
+    return PUBLISH_RATIOS;
   }
 
   @Get('/social/:integration')
@@ -725,11 +720,10 @@ export class PublicIntegrationsController {
     return this._clippingService.getClipping(org.id, id);
   }
 
-  // Starts the AI caption job of an uploaded speech audio (ai.video-captions): 202 with the job, or 200 SKIPPED
-  // when the credits for the captions and the publish do not both fit.
+  // Starts the AI caption job of an uploaded speech audio (ai.video-captions): 202 with the job. It costs nothing.
   @Post('/ai-captions')
   @RequireScope('posts:write')
-  @RequireFeature('ai_captions')
+  @RequireFeature('ai_post_text')
   async createAiCaption(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User | undefined,
@@ -743,15 +737,15 @@ export class PublicIntegrationsController {
       body,
       await this.captionChannelIds(org.id, user?.id, body)
     );
-    res.status('id' in created ? 202 : 200);
+    res.status(202);
     return created;
   }
 
   // Writes the post text of a recording whose transcript is kept already (ai.video-captions, write later): 202 with the
-  // job, 200 SKIPPED (CREDITS, or NO_CHANNELS when the phone's settings or the channels leave nothing to write for).
+  // job, 200 SKIPPED (NO_CHANNELS, when the phone's settings or the channels leave nothing to write for).
   @Post('/ai-captions/:id/write-text')
   @RequireScope('posts:write')
-  @RequireFeature('ai_captions')
+  @RequireFeature('ai_post_text')
   async writeAiCaptionText(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User | undefined,
@@ -782,35 +776,6 @@ export class PublicIntegrationsController {
     return this._aiCaptionsService.get(org.id, id);
   }
 
-  // The phone used a caption's transcript (the "sub" embed): commits the credits held for it, once. 200
-  // `{ creditState }`, which is still HELD when they could not be committed now (the phone asks again later); 404
-  // CAPTION_NOT_FOUND for another workspace's or a deleted caption.
-  @Post('/ai-captions/:id/use')
-  @HttpCode(200)
-  @RequireScope('posts:write')
-  async useAiCaption(
-    @GetOrgFromRequest() org: Organization,
-    @Param('id') id: string
-  ) {
-    Sentry.metrics.count('public_api-request', 1);
-    return this.creditState(await this._aiCaptionsService.useCaption(org.id, id));
-  }
-
-  // The phone threw the recording away for good without using the caption: gives the held credits back. 200
-  // `{ creditState }` (RELEASED, or what it already was); 404 CAPTION_NOT_FOUND for another workspace's caption.
-  @Post('/ai-captions/:id/release')
-  @HttpCode(200)
-  @RequireScope('posts:write')
-  async releaseAiCaption(
-    @GetOrgFromRequest() org: Organization,
-    @Param('id') id: string
-  ) {
-    Sentry.metrics.count('public_api-request', 1);
-    return this.creditState(
-      await this._aiCaptionsService.releaseCaption(org.id, id)
-    );
-  }
-
   // The AI editing engine contract (ai.video-editing): version, level rules, effect registry, text looks, palette,
   // phrases and sounds. The phone checks `contract_version` and refreshes its bundled copy from it. Declared
   // before any `/ai-edits/:id` route so `contract` is never read as an id.
@@ -821,7 +786,8 @@ export class PublicIntegrationsController {
     return this._aiVideoEditsService.contract();
   }
 
-  // What an AI edit of a recording `seconds` long costs this workspace at each level, for the level sheet. Declared
+  // What an AI edit of a recording `seconds` long costs this workspace at each level and what it can spend now (contract
+  // C2: seconds, blocks, balance, levels), for the level sheet. Declared
   // before `/ai-edits/:id` so `quote` is never read as an id.
   @Get('/ai-edits/quote')
   @RequireScope('posts:read')
@@ -991,14 +957,6 @@ export class PublicIntegrationsController {
   ) {
     Sentry.metrics.count('public_api-request', 1);
     return this._aiVideoEditStagesService.accept(org.id, id, 'music-openings', body);
-  }
-
-  // The answer of the use and release routes: where the caption's credits stand; 404 when there is no such caption.
-  private creditState(creditState: string | null) {
-    if (!creditState) {
-      throw new AiCaptionsException(404, 'CAPTION_NOT_FOUND', 'Caption not found');
-    }
-    return { creditState };
   }
 
   // The channels a caption job writes for: the ones the phone named (manual), or the ones auto-publish posts to

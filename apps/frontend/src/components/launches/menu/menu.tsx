@@ -174,12 +174,18 @@ export const Menu: FC<{
   }, [t, extensionId, id]);
 
   const enableChannel = useCallback(async () => {
-    await fetch('/integrations/enable', {
+    const enabled = await fetch('/integrations/enable', {
       method: 'POST',
       body: JSON.stringify({
         id,
       }),
     });
+    // at the plan's limit the channel stays off: the server says why
+    if (enabled.status === 402) {
+      toast.show((await enabled.json()).message, 'warning');
+      setShow(false);
+      return;
+    }
     toast.show(t('channel_enabled', 'Channel Enabled'), 'success');
     setShow(false);
     onChange(false);

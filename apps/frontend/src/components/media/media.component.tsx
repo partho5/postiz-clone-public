@@ -762,7 +762,7 @@ export const MultiMediaComponent: FC<{
   );
 
   const designMedia = useCallback(() => {
-    if (!!user?.tier?.ai && !dummy) {
+    if (!dummy) {
       modals.openModal({
         askClose: false,
         title: t('design_media', 'Design Media'),
@@ -877,11 +877,11 @@ export const MultiMediaComponent: FC<{
 
               <ThirdPartyMedia allData={allData} onChange={changeMedia} />
 
-              {!!user?.tier?.ai && (
-                <>
-                  <AiImage value={text} onChange={changeMedia} />
-                  <AiVideo value={text} onChange={changeMedia} />
-                </>
+              {!!user?.tier?.image_generator && (
+                <AiImage value={text} onChange={changeMedia} />
+              )}
+              {!!user?.tier?.ai_video && (
+                <AiVideo value={text} onChange={changeMedia} />
               )}
             </div>
           )}

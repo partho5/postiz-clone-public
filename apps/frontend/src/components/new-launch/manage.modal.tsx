@@ -45,9 +45,12 @@ import { useHasScroll } from '@gitroom/frontend/components/ui/is.scroll.hook';
 import { useShortlinkPreference } from '@gitroom/frontend/components/settings/shortlink-preference.component';
 import dayjs from 'dayjs';
 import { Button } from '@gitroom/react/form/button';
-import { usePublishCostButton } from '@gitroom/frontend/components/credits/cost/use.publish.cost';
 import { Input as AssistantInput } from '@gitroom/frontend/components/agents/agent.input';
 import { useIdempotencyKey } from '@gitroom/frontend/components/layout/use.idempotency.key';
+import {
+  PostRefusal,
+  PostRefusalNotice,
+} from '@gitroom/frontend/components/new-launch/post.refusal';
 
 // Main modal composer managing multi-channel post authoring, live preview, scheduling, and validation.
 export const ManageModal: FC<AddEditModalProps> = (props) => {
@@ -57,6 +60,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const ref = useRef(null);
   const existingData = useExistingData();
   const [loading, setLoading] = useState(false);
+  // why the server refused the last save (402); the post stays in the editor
+  const [refusal, setRefusal] = useState<PostRefusal | null>(null);
   const toaster = useToaster();
   const modal = useModals();
   const [showSettings, setShowSettings] = useState(false);
@@ -104,17 +109,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       setHide(false);
     }
   }, [hide]);
-
-  // What scheduling to the chosen channels costs, from the server; a draft or a set is not charged.
-  const costButton = usePublishCostButton(
-    {
-      group: existingData.group,
-      integrationIds: selectedIntegrations.map((p) => p.integration.id),
-      applies: !dummy && !addEditSets,
-    },
-    t
-  );
-  const costBlocked = costButton.blocked;
 
   const currentIntegrationText = useMemo(() => {
     if (current === 'global') {
@@ -287,6 +281,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       }
 
       setLoading(true);
+      setRefusal(null);
 
       // Pull the local values to build the payload, but rely on the server
       // (`/posts/valid`) for the actual validation — checkValidity now lives
@@ -477,6 +472,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           });
           if (saved.status < 500) {
             idempotency.reset();
+          }
+          if (saved.status === 402) {
+            setRefusal(await saved.json());
+            setLoading(false);
+            return;
           }
         }
 
@@ -689,6 +689,19 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           </div>
         </div>
 
+        {refusal && (
+          <div className="px-[12px] sm:px-[16px] lg:px-[20px] py-[8px] shrink-0">
+            <PostRefusalNotice
+              refusal={refusal}
+              date={date}
+              onMove={(moved) => {
+                setDate(moved);
+                setRefusal(null);
+              }}
+            />
+          </div>
+        )}
+
         {/* Bottom Action Bar */}
         <div className="select-none flex-wrap gap-[8px] h-auto py-[12px] px-[12px] sm:px-[16px] lg:px-0 lg:py-0 lg:h-[84px] border-t border-newBorder flex flex-col lg:flex-row lg:items-center shrink-0">
           <div className="w-full lg:w-auto lg:flex-1 flex flex-wrap items-center justify-between sm:justify-start gap-[8px] ps-0 lg:ps-[20px]">
@@ -771,8 +784,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     disabled={
                       selectedIntegrations.length === 0 ||
                       loading ||
-                      locked ||
-                      costBlocked
+                      locked
                     }
                     onClick={schedule('schedule')}
                     className="w-full text-white relative min-w-[140px] sm:min-w-[180px] btnSub disabled:cursor-not-allowed disabled:opacity-80 outline-none gap-[8px] flex justify-center items-center h-[44px] min-h-[44px] rounded-[8px] bg-btnPrimary ps-[16px] sm:ps-[20px] pe-[12px] sm:pe-[16px]"
@@ -790,8 +802,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     >
                       {selectedIntegrations.length === 0
                         ? t('check_circles_above', 'Check the circles above')
-                        : costButton.text
-                        ? costButton.text
                         : dummy
                         ? t('create_output', 'Create output')
                         : !existingData?.integration
@@ -813,8 +823,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       disabled={
                         selectedIntegrations.length === 0 ||
                         loading ||
-                        locked ||
-                        costBlocked
+                        locked
                       }
                       className="rounded-[8px] z-[300] disabled:cursor-not-allowed disabled:opacity-80 hidden group-hover:flex absolute bottom-[100%] -left-[12px] p-[12px] w-[206px] bg-newBgColorInner"
                     >

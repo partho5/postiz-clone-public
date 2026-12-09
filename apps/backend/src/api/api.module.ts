@@ -11,7 +11,6 @@ import { AuthMiddleware } from '@gitroom/backend/services/auth/auth.middleware';
 import { PaymentController } from '@gitroom/backend/api/routes/payment.controller';
 import { PaymentService } from '@gitroom/nestjs-libraries/services/payment/payment.service';
 import { PaymentProviderManager } from '@gitroom/nestjs-libraries/services/payment/payment.provider.manager';
-import { RevenueCatProvider } from '@gitroom/nestjs-libraries/services/payment/providers/revenuecat.provider';
 import { AnalyticsController } from '@gitroom/backend/api/routes/analytics.controller';
 import { PoliciesGuard } from '@gitroom/backend/services/auth/permissions/permissions.guard';
 import { PermissionsService } from '@gitroom/backend/services/auth/permissions/permissions.service';
@@ -26,7 +25,6 @@ import { UploadWidgetAuthMiddleware } from '@gitroom/backend/services/auth/uploa
 import { ClippingWidgetController } from '@gitroom/backend/api/routes/clipping.widget.controller';
 import { ClippingWidgetAuthMiddleware } from '@gitroom/backend/services/auth/clipping.widget.auth.middleware';
 import { UploadModule } from '@gitroom/nestjs-libraries/upload/upload.module';
-import { BillingController } from '@gitroom/backend/api/routes/billing.controller';
 import { NotificationsController } from '@gitroom/backend/api/routes/notifications.controller';
 import { OpenaiService } from '@gitroom/nestjs-libraries/openai/openai.service';
 import { ExtractContentService } from '@gitroom/nestjs-libraries/openai/extract.content.service';
@@ -68,13 +66,9 @@ import { FarcasterProvider } from '@gitroom/backend/services/auth/providers/farc
 import { WalletProvider } from '@gitroom/backend/services/auth/providers/wallet.provider';
 import { OauthProvider } from '@gitroom/backend/services/auth/providers/oauth.provider';
 import { PricingController } from '@gitroom/backend/api/routes/pricing.controller';
-import { CreditsController } from '@gitroom/backend/api/routes/credits.controller';
-import { CreditsQuoteController } from '@gitroom/backend/api/routes/credits.quote.controller';
-import { PublishChargeController } from '@gitroom/backend/api/routes/publish.charge.controller';
-import { RecurringFlagsController } from '@gitroom/backend/api/routes/recurring.flags.controller';
+import { VideosController } from '@gitroom/backend/api/routes/videos.controller';
 import { AiQuoteController } from '@gitroom/backend/api/routes/ai.quote.controller';
 import { PlansController } from '@gitroom/backend/api/routes/plans.controller';
-import { TopupsController } from '@gitroom/backend/api/routes/topups.controller';
 import { SessionsController } from '@gitroom/backend/api/routes/sessions.controller';
 import { ApiKeysController } from '@gitroom/backend/api/routes/api-keys.controller';
 import { BrandsController } from '@gitroom/backend/api/routes/brands.controller';
@@ -82,6 +76,7 @@ import { ContentPlanController } from '@gitroom/backend/api/routes/content.plan.
 import { AutoPublishController } from '@gitroom/backend/api/routes/auto.publish.controller';
 import { AppCredentialsController } from '@gitroom/backend/api/routes/app.credentials.controller';
 import { TrackerController } from '@gitroom/backend/api/routes/tracker.controller';
+import { FreeToolsController } from '@gitroom/backend/api/routes/free.tools.controller';
 import { PaypalProvider } from '@gitroom/nestjs-libraries/services/payment/providers/paypal.provider';
 import { IdempotencyMiddleware } from '@gitroom/backend/services/idempotency/idempotency.middleware';
 
@@ -90,12 +85,9 @@ const authenticatedController = [
   AnalyticsController,
   IntegrationsController,
   SettingsController,
-  // before PostsController, whose GET /posts/:id would answer /posts/recurring-flags
-  RecurringFlagsController,
   PostsController,
   MediaController,
   ClippingController,
-  BillingController,
   NotificationsController,
   CopilotController,
   WebhookController,
@@ -113,13 +105,9 @@ const authenticatedController = [
   AdminPromptsController,
   PromptBookController,
   AiCaptionsController,
-  PricingController,
-  CreditsController,
-  CreditsQuoteController,
-  PublishChargeController,
+  VideosController,
   AiQuoteController,
   PlansController,
-  TopupsController,
   SessionsController,
   ApiKeysController,
   BrandsController,
@@ -148,7 +136,9 @@ const authenticatedController = [
         MonitorController,
         EnterpriseController,
         NoAuthIntegrationsController,
+        PricingController,
         TrackerController,
+        FreeToolsController,
         OAuthController,
         MediaWidgetController,
         ClippingWidgetController,
@@ -158,7 +148,6 @@ const authenticatedController = [
     AuthService,
     PaymentService,
     PaymentProviderManager,
-    RevenueCatProvider,
     PaypalProvider,
     OpenaiService,
     ExtractContentService,

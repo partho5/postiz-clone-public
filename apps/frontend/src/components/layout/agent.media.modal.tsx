@@ -72,24 +72,6 @@ export const AgentMediaModal: FC = () => {
         </ul>
       </div>
 
-      <div className="flex flex-col gap-[12px]">
-        <div className="text-[14px] font-[600] text-newTextColor">
-          {t('agent_media_pricing', 'Separate pricing')}
-        </div>
-        <div className="flex flex-col gap-[6px] text-[14px] leading-[20px] text-newTextColor opacity-80">
-          <div>
-            {t('agent_media_plan_creator', 'Creator — $39/mo · 3,900 credits')}
-          </div>
-          <div>{t('agent_media_plan_pro', 'Pro — $69/mo · 6,900 credits')}</div>
-          <div>
-            {t(
-              'agent_media_plan_pro_plus',
-              'Pro Plus — $129/mo · 12,900 credits + early access'
-            )}
-          </div>
-        </div>
-      </div>
-
       <div className="flex gap-[12px] mt-[8px]">
         <Button loading={loading} onClick={handleContinue}>
           {t('agent_media_continue', 'Continue to AgentMedia')}

@@ -37,7 +37,7 @@ describe('api.entitlements: GET /billing/plans features', () => {
       {} as any,
       {} as any,
       { getByAccount: jest.fn(async () => stored) } as any,
-      new PricingService({} as any, {} as any, {} as any),
+      new PricingService({} as any),
       {} as any,
       { getAccountIdForOrganization: jest.fn(async () => ACCOUNT) } as any
     );
@@ -48,40 +48,40 @@ describe('api.entitlements: GET /billing/plans features', () => {
     Object.assign(PRICING, structuredClone(FILE));
   });
 
-  it('gives each tier the features its plan grants, the free ones included, in the order of the feature list', async () => {
+  it('lists every paid plan with the features it grants, the free ones included, in the order of the feature list', async () => {
     const { tiers } = await controller.plans({ id: ORG } as any);
+    const grantedBy = (tier: number) =>
+      FEATURE_KEYS.filter((feature) => FILE.features[feature] <= tier);
 
+    expect(tiers.map((tier) => tier.key)).toEqual([
+      'POST_1',
+      'POST_2',
+      'POST_5',
+      'EDIT_1W',
+      'EDIT_2W',
+      'EDIT_4W',
+      'EDIT_DAILY',
+      'EDIT_TEAMS',
+    ]);
     expect(Object.fromEntries(tiers.map((tier) => [tier.key, tier.features]))).toEqual({
-      STARTER: [
-        'crop_9_16',
-        'floating_cam',
-        'drawing_board',
-        'slide_ink',
-        'auto_publish',
-        'crop_4_5',
-        'crop_1_1',
-        'ai_captions',
-      ],
-      PRO: [
-        'crop_9_16',
-        'floating_cam',
-        'drawing_board',
-        'slide_ink',
-        'auto_publish',
-        'crop_4_5',
-        'crop_1_1',
-        'ai_captions',
-        'bg_replace',
-        'bg_custom',
-      ],
-      AGENCY: [...FEATURE_KEYS],
+      POST_1: grantedBy(1),
+      POST_2: grantedBy(2),
+      POST_5: [...FEATURE_KEYS],
+      EDIT_1W: [...FEATURE_KEYS],
+      EDIT_2W: [...FEATURE_KEYS],
+      EDIT_4W: [...FEATURE_KEYS],
+      EDIT_DAILY: [...FEATURE_KEYS],
+      EDIT_TEAMS: [...FEATURE_KEYS],
     });
   });
 
-  it('keeps every field the plans screen already read, unchanged (additive)', async () => {
+  it('carries the fields of each plan of the file next to its features', async () => {
     const { tiers } = await controller.plans({ id: ORG } as any);
 
-    expect(tiers.map(({ features, ...rest }) => rest)).toEqual(FILE.tiers);
+    expect(tiers.map(({ features, currency, ...rest }) => rest)).toEqual(
+      FILE.plans.filter((plan) => plan.priceCents > 0)
+    );
+    expect(tiers.every((tier) => tier.currency === 'USD')).toBe(true);
   });
 
   it('answers the subscription as before', async () => {
@@ -90,7 +90,7 @@ describe('api.entitlements: GET /billing/plans features', () => {
     stored = {
       accountId: ACCOUNT,
       externalId: 'I-1',
-      tierKey: 'PRO',
+      planKey: 'POST_2',
       status: 'ACTIVE',
       currentPeriodEnd: new Date('2026-11-20T00:00:00.000Z'),
       cancelAtPeriodEnd: false,
@@ -99,40 +99,22 @@ describe('api.entitlements: GET /billing/plans features', () => {
     expect((await controller.plans({ id: ORG } as any)).current).toEqual({
       accountId: ACCOUNT,
       provider: 'paypal',
-      tierKey: 'PRO',
+      planKey: 'POST_2',
       status: 'ACTIVE',
       currentPeriodEnd: '2026-11-20T00:00:00.000Z',
       cancelAtPeriodEnd: false,
     });
   });
 
-  it('follows the file: a feature moved to another plan moves in the lists, with no other change', async () => {
-    PRICING.features.bg_custom = 'AGENCY';
-    PRICING.features.crop_1_1 = 'PRO';
+  it('follows the file: a feature moved to another tier moves in the lists, with no other change', async () => {
+    PRICING.features.bg_custom = 3;
+    PRICING.features.api = 1;
 
     const { tiers } = await controller.plans({ id: ORG } as any);
     const featuresOf = (key: string) => tiers.find((tier) => tier.key === key)!.features;
 
-    expect(featuresOf('STARTER')).not.toContain('crop_1_1');
-    expect(featuresOf('PRO')).toContain('crop_1_1');
-    expect(featuresOf('PRO')).not.toContain('bg_custom');
-    expect(featuresOf('AGENCY')).toContain('bg_custom');
-  });
-
-  it('lists a tier added to the file with the features of its rank', async () => {
-    PRICING.tiers.push({
-      key: 'ENTERPRISE' as any,
-      name: 'Enterprise',
-      monthlyPriceCents: 19900,
-      currency: 'USD',
-      monthlyCredits: 10000,
-    });
-    PRICING.features.bg_custom = 'ENTERPRISE' as any;
-
-    const { tiers } = await controller.plans({ id: ORG } as any);
-
-    expect(tiers.map((tier) => tier.key)).toEqual(['STARTER', 'PRO', 'AGENCY', 'ENTERPRISE']);
-    expect(tiers[3].features).toEqual([...FEATURE_KEYS]);
-    expect(tiers[2].features).not.toContain('bg_custom');
+    expect(featuresOf('POST_1')).toContain('api');
+    expect(featuresOf('POST_2')).not.toContain('bg_custom');
+    expect(featuresOf('POST_5')).toContain('bg_custom');
   });
 });

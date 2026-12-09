@@ -37,7 +37,7 @@ import NotificationComponent from '@gitroom/frontend/components/notifications/no
 import { BrandBadge } from '@gitroom/frontend/components/brand/switcher/brand.badge';
 import { BrandSwitcher } from '@gitroom/frontend/components/brand/switcher/brand.switcher';
 import { StreakComponent } from '@gitroom/frontend/components/layout/streak.component';
-import { BalanceHeader } from '@gitroom/frontend/components/credits/balance/balance.header';
+import { BalanceHeader } from '@gitroom/frontend/components/billing/balance.header';
 import { PreConditionComponent } from '@gitroom/frontend/components/layout/pre-condition.component';
 import { AttachToFeedbackIcon } from '@gitroom/frontend/components/new-layout/sentry.feedback.component';
 import { TrialTracker } from '@gitroom/frontend/components/layout/gtm.component';

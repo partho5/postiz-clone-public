@@ -38,11 +38,7 @@ const SESSION = 'session-1';
 const ORG = 'org-1';
 const OTHER_ORG = 'org-2';
 
-const pricing = () => new PricingService({} as any, {} as any, {} as any);
-const rankOf = (plan: string) =>
-  pricing()
-    .plans()
-    .findIndex((p) => p.key === plan);
+const pricing = () => new PricingService({} as any);
 
 // A workspace of the user as `getOrgsByUserId` lists it
 const workspace = (id: string, disabled = false) => ({
@@ -122,10 +118,12 @@ describe('api.entitlements: GET /entitlements', () => {
       ...(code ? { response: { code } } : {}),
     });
 
-  // The features a plan grants by the pricing file: those whose lowest plan ranks at or below it
+  // The features a plan grants by the pricing file: those whose post tier is at or below the plan's
   const grantedBy = (plan: string) =>
     FEATURE_KEYS.filter(
-      (feature) => rankOf(PRICING.features[feature]) <= rankOf(plan)
+      (feature) =>
+        PRICING.features[feature] <=
+        PRICING.plans.find((p) => p.key === plan)!.postTier
     );
 
   beforeAll(() => {
@@ -146,7 +144,11 @@ describe('api.entitlements: GET /entitlements', () => {
       ENTITLEMENT_KEY_ID: 'k1',
       NODE_ENV: 'test',
     });
-    repo = { ownPlan: jest.fn(), workspacePlan: jest.fn() };
+    repo = {
+      ownPlan: jest.fn(),
+      workspacePlan: jest.fn(),
+      hasValidSingle: jest.fn().mockResolvedValue(false),
+    };
     plans(null, null);
     sessions = {
       findById: jest
@@ -205,19 +207,43 @@ describe('api.entitlements: GET /entitlements', () => {
       expect(organizations.getOrgsByUserId).not.toHaveBeenCalled();
     });
 
-    it('answers the catalogue: the plans, FREE first in rank order, and the lowest plan of each feature', async () => {
+    it('answers C1: plan name, post tier, the features list, refreshAfter and the Plans sheet from the file alone', async () => {
       const response = await call();
 
+      expect(Object.keys(response).sort()).toEqual(
+        ['catalogue', 'features', 'plan', 'planName', 'postTier', 'refreshAfter', 'token'].sort()
+      );
       expect(response.refreshAfter).toBe(6 * 60 * 60);
-      expect(response.catalogue.plans).toEqual(pricing().plans());
-      expect(response.catalogue.plans[0].key).toBe('FREE');
-      expect(response.catalogue.plans.map((p) => p.key)).toEqual([
-        'FREE',
-        ...PRICING.tiers.map((tier) => tier.key),
+      expect(response.plan).toBe('FREE');
+      expect(response.planName).toBe('Free');
+      expect(response.postTier).toBe(0);
+      expect(response.features).toEqual([]);
+      expect(response.catalogue).toEqual(pricing().catalogue('FREE'));
+      expect(Object.keys(response.catalogue).sort()).toEqual(
+        ['currentKey', 'editPlans', 'postPlans', 'singleVideoText'].sort()
+      );
+      expect(response.catalogue.editPlans.map((p) => p.key)).toEqual([
+        'EDIT_1W',
+        'EDIT_2W',
+        'EDIT_4W',
+        'EDIT_DAILY',
+        'EDIT_TEAMS',
       ]);
-      expect(response.catalogue.features).toEqual(PRICING.features);
+      expect(response.catalogue.postPlans.map((p) => p.key)).toEqual(['POST_1', 'POST_2', 'POST_5']);
+      expect(response.catalogue.editPlans[0]).toEqual({
+        key: 'EDIT_1W',
+        name: 'Once a week',
+        big: '4',
+        unit: 'videos a month',
+        priceCents: 3900,
+        priceText: '$39 a month',
+        perVideoText: '$9.75 a video',
+        recommended: false,
+        benefits: PRICING.plans.find((p) => p.key === 'EDIT_1W')!.benefits,
+      });
+      expect(response.catalogue.singleVideoText).toBe('Just one video? $10.');
+      expect(response.catalogue.currentKey).toBe('FREE');
     });
-  });
 
   describe('signed in', () => {
     it('carries the device session id as sid, the user as sub and the default workspace as ws', async () => {
@@ -240,12 +266,37 @@ describe('api.entitlements: GET /entitlements', () => {
     });
 
     it('takes the better of the own plan and the workspace plan, in the response and the token', async () => {
-      plans('FREE', 'AGENCY');
+      plans('FREE', 'POST_5');
 
       const response = await call(`Bearer ${accessToken()}`);
 
-      expect(response.plan).toBe('AGENCY');
-      expect(decode(response.token).payload.plan).toBe('AGENCY');
+      expect(response.plan).toBe('POST_5');
+      expect(decode(response.token).payload.plan).toBe('POST_5');
+    });
+
+    it('names the plan, its post tier, its features and its own card in the Plans sheet', async () => {
+      plans('EDIT_2W', 'FREE');
+
+      const response = await call(`Bearer ${accessToken()}`);
+
+      expect(response.planName).toBe('Twice a week');
+      expect(response.postTier).toBe(3);
+      expect(response.features).toEqual([...FEATURE_KEYS]);
+      expect(response.catalogue.currentKey).toBe('EDIT_2W');
+      expect(decode(response.token).payload.features).toEqual(response.features);
+    });
+
+    it('adds the five tools and the custom background to a FREE token while a single video is valid', async () => {
+      plans('FREE', 'FREE');
+      repo.hasValidSingle.mockResolvedValue(true);
+
+      const response = await call(`Bearer ${accessToken()}`);
+
+      const tools = ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace', 'bg_custom'];
+      expect(response.plan).toBe('FREE');
+      expect(response.features).toEqual(tools);
+      expect(decode(response.token).payload.features).toEqual(tools);
+      expect(repo.hasValidSingle).toHaveBeenCalledWith(USER, ORG);
     });
 
     it('skips a workspace the user is disabled in when it picks the default one', async () => {
@@ -261,18 +312,18 @@ describe('api.entitlements: GET /entitlements', () => {
 
     it('gives a user with no workspace a token without ws and the plan of their own account', async () => {
       organizations.getOrgsByUserId.mockResolvedValue([]);
-      plans('STARTER', null);
+      plans('POST_1', null);
 
       const response = await call(`Bearer ${accessToken()}`);
 
       const { payload } = decode(response.token);
-      expect(response.plan).toBe('STARTER');
+      expect(response.plan).toBe('POST_1');
       expect(payload.ws).toBeUndefined();
       expect(payload.sid).toBe(SESSION);
       expect(payload.sub).toBe(USER);
     });
 
-    it('grants in the token every feature whose lowest plan ranks at or below the plan, on every plan', async () => {
+    it('grants in the token every feature whose post tier is at or below the plan's, on every plan', async () => {
       for (const { key } of pricing().plans()) {
         plans(key, 'FREE');
 
@@ -289,8 +340,8 @@ describe('api.entitlements: GET /entitlements', () => {
     });
 
     it('gives FREE again once a lapsed or refunded account is back on FREE, with no paid feature', async () => {
-      plans('PRO', 'FREE');
-      expect((await call(`Bearer ${accessToken()}`)).plan).toBe('PRO');
+      plans('POST_2', 'FREE');
+      expect((await call(`Bearer ${accessToken()}`)).plan).toBe('POST_2');
 
       plans('FREE', 'FREE');
       const response = await call(`Bearer ${accessToken()}`);
@@ -299,11 +350,11 @@ describe('api.entitlements: GET /entitlements', () => {
       expect(response.plan).toBe('FREE');
       expect(payload.plan).toBe('FREE');
       expect(payload.features).toEqual(grantedBy('FREE'));
-      expect(payload.features).not.toContain('bg_replace');
+      expect(payload.features).not.toContain('calendar');
     });
 
     it('signs with the key, so the public key verifies the token as raw r||s (ieee-p1363)', async () => {
-      plans('PRO', 'FREE');
+      plans('POST_2', 'FREE');
 
       const { token } = await call(`Bearer ${accessToken()}`);
 

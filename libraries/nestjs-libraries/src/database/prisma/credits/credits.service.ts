@@ -19,7 +19,8 @@ export class InsufficientCreditsException extends HttpException {
       {
         statusCode: 402,
         code: 'INSUFFICIENT_CREDITS',
-        message: `This needs ${required} credits and you have ${available}. Top up to continue.`,
+        // shown to the person as it is; the numbers below are for the client's logic only
+        message: 'You do not have enough videos for this.',
         required,
         available,
       },
@@ -50,11 +51,11 @@ export class CreditsService {
     if (!Number.isInteger(quantity) || quantity < 0) {
       throw new HttpException(`Invalid quantity ${quantity}`, 400);
     }
-    const action = await this._creditsRepository.getAction(actionKey, planKey);
+    const action = await this._creditsRepository.getAction(actionKey);
     if (!action) {
-      throw new HttpException(`Unknown credit action ${actionKey}`, 500);
+      throw new HttpException(`Unknown billable action ${actionKey}`, 500);
     }
-    const unitCost = action.planOverrides[0]?.cost ?? action.cost;
+    const unitCost = action.cost;
     return {
       actionKey,
       actionVersion: action.version,
@@ -62,15 +63,6 @@ export class CreditsService {
       quantity,
       amount: unitCost * quantity,
     };
-  }
-
-  async quoteForOrganization(
-    organizationId: string,
-    actionKey: string,
-    quantity = 1
-  ) {
-    const account = await this.getAccount(organizationId);
-    return this.quote(actionKey, quantity, account.planKey);
   }
 
   // Takes the credits now. They are either committed when the action
@@ -201,6 +193,19 @@ export class CreditsService {
       organizationId
     );
     return this._creditsRepository.balance(accountId);
+  }
+
+  // The credits left in the workspace's free AI edits.
+  async trialBalance(organizationId: string) {
+    const accountId = await this._accountsService.getAccountIdForOrganization(
+      organizationId
+    );
+    return this._creditsRepository.trialBalance(accountId);
+  }
+
+  // Writes off the buckets of an account that ran out before `now`; answers how many.
+  expire(accountId: string, now?: Date) {
+    return this._creditsRepository.expire(accountId, now);
   }
 
   reconcile(accountId: string) {

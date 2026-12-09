@@ -8,6 +8,7 @@ export interface NewDeviceSession {
   name: string | null;
   userAgent: string | null;
   ip: string | null;
+  country: string | null;
   refreshHash: string;
   refreshExpiresAt: Date;
   now: Date;
@@ -19,6 +20,7 @@ export interface RotatedRefresh {
   rotatedAt: Date;
   userAgent?: string;
   ip?: string;
+  country?: string | null;
 }
 
 // Reads and writes the `DeviceSession` rows.
@@ -64,7 +66,8 @@ export class DeviceSessionsRepository {
         rotatedAt: next.rotatedAt,
         lastSeenAt: next.rotatedAt,
         ...(next.userAgent ? { userAgent: next.userAgent } : {}),
-        ...(next.ip ? { ip: next.ip } : {}),
+        // the country goes with the address it was looked up from
+        ...(next.ip ? { ip: next.ip, country: next.country ?? null } : {}),
       },
     });
     return count > 0;
@@ -97,6 +100,25 @@ export class DeviceSessionsRepository {
     return this._deviceSession.model.deviceSession.findMany({
       where: { userId, revokedAt: null },
       orderBy: { lastSeenAt: 'desc' },
+    });
+  }
+
+  // Empties the address, country and agent of the sessions not seen since `before`.
+  async clearAudienceBefore(before: Date) {
+    await this._deviceSession.model.deviceSession.updateMany({
+      where: {
+        lastSeenAt: { lt: before },
+        OR: [{ ip: { not: null } }, { userAgent: { not: null } }],
+      },
+      data: { ip: null, country: null, userAgent: null },
+    });
+  }
+
+  // Empties the address, country and agent of every session of the user.
+  async clearAudienceOfUser(userId: string) {
+    await this._deviceSession.model.deviceSession.updateMany({
+      where: { userId },
+      data: { ip: null, country: null, userAgent: null },
     });
   }
 

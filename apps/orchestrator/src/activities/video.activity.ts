@@ -1,6 +1,6 @@
 import { HttpException, Injectable } from '@nestjs/common';
 import { Activity, ActivityMethod } from 'nestjs-temporal-core';
-import { ApplicationFailure, Context } from '@temporalio/activity';
+import { ApplicationFailure } from '@temporalio/activity';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
 import { VideoDto } from '@gitroom/nestjs-libraries/dtos/videos/video.dto';
@@ -24,20 +24,13 @@ export class VideoActivity {
     }
 
     try {
-      // the job id is this workflow's id: its credits were held under it when the job started
-      return await this._mediaService.generateVideo(
-        org,
-        body,
-        MediaService.videoJobKey(
-          Context.current().info.workflowExecution.workflowId
-        )
-      );
+      return await this._mediaService.generateVideo(org, body);
     } catch (err) {
-      // only the message survives the workflow failure
-      if (err instanceof HttpException && err.getStatus() === 402) {
+      // only the message survives the workflow failure; a switched-off generator is not retried
+      if (err instanceof HttpException && err.getStatus() === 403) {
         throw ApplicationFailure.nonRetryable(
           err.message,
-          'insufficient_credits',
+          'feature_unavailable',
           err.getResponse()
         );
       }

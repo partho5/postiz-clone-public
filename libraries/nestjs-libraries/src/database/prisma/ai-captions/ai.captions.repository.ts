@@ -31,10 +31,6 @@ export interface NewAiCaption {
 export interface AiCaptionChanges {
   status?: string;
   error?: string | null;
-  // where the credits held for the caption stand (see the AiCaption model)
-  creditState?: string;
-  // where the credit of the post text stands (see the AiCaption model)
-  textCreditState?: string;
   // the channels and the typed text of a write-later request
   integrationIds?: string[];
   userText?: string | null;
@@ -169,12 +165,12 @@ export class AiCaptionsRepository {
 
   // Ends a job that is still in progress and has not changed since `before` (its workflow died, or never started).
   // The write is guarded on both, so a job that moved on or ended meanwhile is left alone; true when this call
-  // ended it, i.e. the caller alone settles the credits and deletes the audio. `updatedAt` moves with the write.
+  // ended it, i.e. the caller alone deletes the audio. `updatedAt` moves with the write.
   async closeStale(
     organizationId: string,
     id: string,
     before: Date,
-    data: Pick<AiCaptionChanges, 'status' | 'error' | 'creditState'>
+    data: Pick<AiCaptionChanges, 'status' | 'error'>
   ) {
     const { count } = await this._caption.model.aiCaption.updateMany({
       where: {
@@ -189,8 +185,8 @@ export class AiCaptionsRepository {
     return count === 1;
   }
 
-  // Takes a READY caption into a write-later job (ai.video-captions): GENERATING, with the post text's credit held and
-  // the channels and typed text of the request. One write guarded on "still READY and its texts not used yet", so of two
+  // Takes a READY caption into a write-later job (ai.video-captions): GENERATING, with the channels and typed text of
+  // the request. One write guarded on "still READY", so of two
   // requests racing for the same caption only one takes it; true when this call did, i.e. the caller alone starts the
   // workflow.
   async claimTextWrite(
@@ -204,18 +200,10 @@ export class AiCaptionsRepository {
         organizationId,
         deletedAt: null,
         status: 'READY',
-        textCreditState: { not: 'COMMITTED' },
       },
-      data: { ...data, status: 'GENERATING', error: null, textCreditState: 'HELD' },
+      data: { ...data, status: 'GENERATING', error: null },
     });
     return count === 1;
-  }
-
-  // Removes a caption that never started (its credits could not be held), so its audio can try again.
-  deleteCaption(organizationId: string, id: string) {
-    return this._caption.model.aiCaption.deleteMany({
-      where: { id, organizationId },
-    });
   }
 
   // Hides a live caption of the workspace; false when the workspace has no such caption. Its transcript, segments and

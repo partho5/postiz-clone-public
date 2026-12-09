@@ -3,7 +3,7 @@ import { MediaRepository } from '@gitroom/nestjs-libraries/database/prisma/media
 import { MediaSweepService } from '@gitroom/nestjs-libraries/database/prisma/media-retention/media.sweep.service';
 import { OpenaiService } from '@gitroom/nestjs-libraries/openai/openai.service';
 import { generationError } from '@gitroom/nestjs-libraries/openai/generation.error';
-import { AiChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
+import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { Organization } from '@prisma/client';
 import { SaveMediaInformationDto } from '@gitroom/nestjs-libraries/dtos/media/save.media.information.dto';
 import { VideoManager } from '@gitroom/nestjs-libraries/videos/video.manager';
@@ -16,7 +16,6 @@ import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
 import { MediaProcessorJob } from '@gitroom/nestjs-libraries/upload/media.processor.interface';
 import { extname } from 'path';
 import { randomBytes } from 'crypto';
-import { v4 as uuidv4 } from 'uuid';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { ssrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import {
@@ -86,7 +85,7 @@ export class MediaService {
   constructor(
     private _mediaRepository: MediaRepository,
     private _openAi: OpenaiService,
-    private _aiChargingService: AiChargingService,
+    private _pricingService: PricingService,
     private _videoManager: VideoManager,
     private _temporalService: TemporalService,
     private _mediaSweepService: MediaSweepService
@@ -119,33 +118,19 @@ export class MediaService {
     return this._mediaRepository.getPosters(org, ids);
   }
 
-  // The idempotency key of the credits held for a video generation job.
-  static videoJobKey(jobId: string) {
-    return `ai:video:${jobId}`;
-  }
-
-  // Generates one picture, charged as one ai.image; refused with 402 before anything is generated.
+  // Generates one picture; refused (403) while the server keeps AI pictures switched off.
   async generateImage(
     prompt: string,
     org: Organization,
     generatePromptFirst?: boolean
   ) {
+    this._pricingService.assertSwitch('aiImage');
     try {
-      return await this._aiChargingService.charge(
-        {
-          organizationId: org.id,
-          kind: 'image',
-          idempotencyKey: `ai:${uuidv4()}`,
-          metadata: { route: 'media.generateImage' },
-        },
-        async () => {
-          if (generatePromptFirst) {
-            prompt = await this._openAi.generatePromptForPicture(prompt);
-            console.log('Prompt:', prompt);
-          }
-          return this._openAi.generateImage(prompt);
-        }
-      );
+      if (generatePromptFirst) {
+        prompt = await this._openAi.generatePromptForPicture(prompt);
+        console.log('Prompt:', prompt);
+      }
+      return await this._openAi.generateImage(prompt);
     } catch (err) {
       throw generationError(err);
     }
@@ -499,6 +484,7 @@ export class MediaService {
   }
 
   async generateVideoAllowed(org: Organization, type: string) {
+    this._pricingService.assertSwitch('aiVideo');
     const video = this._videoManager.getVideoByName(type);
     if (!video) {
       throw new Error(`Video type ${type} not found`);
@@ -517,41 +503,18 @@ export class MediaService {
     return video;
   }
 
-  // Renders and stores one video, charged as ai.video.per_second for the seconds it really lasts.
-  // A job passes the key its credits are held under; without one the request is charged as it starts.
-  async generateVideo(
-    org: Organization,
-    body: VideoDto,
-    idempotencyKey = `ai:${uuidv4()}`
-  ) {
+  // Renders and stores one video; refused (403) while the server keeps AI videos switched off.
+  async generateVideo(org: Organization, body: VideoDto) {
+    this._pricingService.assertSwitch('aiVideo');
     try {
       const video = await this.validateVideoRequest(org, body);
 
-      const rendered = await this._aiChargingService.charge(
-        {
-          organizationId: org.id,
-          kind: 'video',
-          videoType: body.type,
-          videoParams: body.customParams,
-          idempotencyKey,
-          metadata: { route: 'media.generateVideo' },
-        },
-        async () => {
-          const loadedData = await video.instance.process(
-            body.output,
-            body.customParams
-          );
-          const seconds = video.instance.takeRenderedSeconds(loadedData);
-
-          const file = await this.storage.uploadSimple(loadedData);
-          return {
-            media: await this.saveFile(org.id, file.split('/').pop(), file),
-            seconds,
-          };
-        },
-        (result) => result.seconds
+      const loadedData = await video.instance.process(
+        body.output,
+        body.customParams
       );
-      return rendered.media;
+      const file = await this.storage.uploadSimple(loadedData);
+      return await this.saveFile(org.id, file.split('/').pop(), file);
     } catch (err) {
       throw generationError(err);
     }
@@ -560,6 +523,7 @@ export class MediaService {
   // Generating a video takes minutes, longer than an MCP request can stay open,
   // so the generation runs in a workflow and the caller polls its status by job id
   async startGenerateVideo(org: Organization, body: VideoDto) {
+    this._pricingService.assertSwitch('aiVideo');
     // validated here as well as in the workflow so bad input fails before a job exists
     try {
       await this.validateVideoRequest(org, body);
@@ -573,44 +537,22 @@ export class MediaService {
     }
 
     const jobId = `video_${org.id}_${makeId(10)}`;
-    // The credits are held before the job exists, so a request that cannot be paid for is refused
-    // with 402 and no job starts; the workflow's activity finishes this same reservation
-    const creditsKey = MediaService.videoJobKey(jobId);
-    try {
-      await this._aiChargingService.reserve({
-        organizationId: org.id,
-        kind: 'video',
-        videoType: body.type,
-        videoParams: body.customParams,
-        idempotencyKey: creditsKey,
-        metadata: { route: 'media.startGenerateVideo' },
-      });
-    } catch (err) {
-      throw generationError(err);
-    }
-
-    try {
-      await client.workflow.start('generateVideoWorkflow', {
-        workflowId: jobId,
-        taskQueue: 'main',
-        args: [
-          {
-            organizationId: org.id,
-            body,
-          },
-        ],
-        typedSearchAttributes: new TypedSearchAttributes([
-          {
-            key: organizationId,
-            value: org.id,
-          },
-        ]),
-      });
-    } catch (err) {
-      // no job means nothing will ever finish the reservation
-      await this._aiChargingService.finish(creditsKey, { ok: false }, org.id);
-      throw err;
-    }
+    await client.workflow.start('generateVideoWorkflow', {
+      workflowId: jobId,
+      taskQueue: 'main',
+      args: [
+        {
+          organizationId: org.id,
+          body,
+        },
+      ],
+      typedSearchAttributes: new TypedSearchAttributes([
+        {
+          key: organizationId,
+          value: org.id,
+        },
+      ]),
+    });
 
     return { jobId };
   }

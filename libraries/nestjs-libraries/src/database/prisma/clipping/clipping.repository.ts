@@ -192,7 +192,6 @@ export class ClippingRepository {
       title?: string;
       thumbnail?: string;
       duration?: number;
-      creditsId?: string | null;
     }
   ) {
     return this._clipping.model.clipping.update({

@@ -10,14 +10,7 @@ import {
   ClippingWord,
   ProcessorFailure,
 } from '@gitroom/nestjs-libraries/upload/clipping.processor.interface';
-import {
-  AiCapReachedException,
-  AiChargingService,
-} from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
-import {
-  CreditsService,
-  InsufficientCreditsException,
-} from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
+import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
@@ -31,7 +24,7 @@ import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { timer } from '@gitroom/helpers/utils/timer';
 import dayjs from 'dayjs';
 
-// A reason retrying can't change (private video, no minutes left, no speech):
+// A reason retrying can't change (private video, too long a video, no speech):
 // the workflow stops and the message is what the customer reads
 export class ClippingStop extends ApplicationFailure {
   constructor(message: string) {
@@ -50,8 +43,8 @@ const MIN_CLIP_SECONDS = 10;
 const MAX_CLIP_SECONDS = 90;
 // Longer than this no plan pays for, and the transcript stops fitting one prompt
 const MAX_SOURCE_MINUTES = 180;
-// Every clipping costs real money before its minutes are charged, so an
-// organization runs one at a time and only so many a day
+// Every clipping costs real money, so an organization runs one at a time and
+// only so many a day
 const MAX_RUNNING = 1;
 const MAX_STARTS_PER_DAY = 20;
 // A workflow that died (terminated, a database outage outliving its retries)
@@ -60,7 +53,7 @@ const STALE_HOURS = 4;
 // What the customer reads when the real reason is not theirs to fix. The reason
 // itself (a provider's answer, a stack) is only logged
 const SOMETHING_WENT_WRONG =
-  'Something went wrong while clipping this video, the clipping minutes were given back.';
+  'Something went wrong while clipping this video, please try again.';
 
 @Injectable()
 export class ClippingService {
@@ -70,8 +63,7 @@ export class ClippingService {
 
   constructor(
     private _clippingRepository: ClippingRepository,
-    private _aiChargingService: AiChargingService,
-    private _creditsService: CreditsService,
+    private _pricingService: PricingService,
     private _integrationService: IntegrationService,
     private _postsService: PostsService,
     private _mediaService: MediaService,
@@ -153,29 +145,6 @@ export class ClippingService {
     }
   }
 
-  // The idempotency key of the credits held for a clipping: its id, so a retried poll holds them once.
-  private creditsKey(clippingId: string) {
-    return `ai:clip:${clippingId}`;
-  }
-
-  // Source minutes the workspace can still pay for (its credits and, on the free plan, what is left
-  // of the monthly AI cap), at most MAX_SOURCE_MINUTES, with the numbers that decide it.
-  private async clipRoom(organizationId: string) {
-    const [{ available }, { unitCost, cap }] = await Promise.all([
-      this._creditsService.balance(organizationId),
-      this._aiChargingService.estimate(organizationId, { kind: 'clip' }),
-    ]);
-    const capLeft = cap ? cap.limit - cap.used : Infinity;
-    const minutes =
-      unitCost === 0
-        ? MAX_SOURCE_MINUTES
-        : Math.min(
-            MAX_SOURCE_MINUTES,
-            Math.floor(Math.min(available, capLeft) / unitCost)
-          );
-    return { minutes, unitCost, available, cap };
-  }
-
   private isStale(clipping: { status: string; createdAt: Date }) {
     return (
       !['completed', 'failed'].includes(clipping.status) &&
@@ -184,6 +153,9 @@ export class ClippingService {
   }
 
   async startClipping(org: Organization, body: ClippingDto) {
+    // Clipping is off until the pricing file switches it on
+    this._pricingService.assertSwitch('clipping');
+
     if (
       !this.ingest ||
       !this.clipper ||
@@ -197,14 +169,6 @@ export class ClippingService {
       throw new HttpException('Only YouTube videos can be clipped', 400);
     }
 
-    // Refused with 402 before anything is started when not even one source minute can be paid for
-    const room = await this.clipRoom(org.id);
-    if (room.minutes <= 0) {
-      if (room.cap && room.cap.limit - room.cap.used < room.unitCost) {
-        throw new AiCapReachedException(room.cap.limit, room.cap.used);
-      }
-      throw new InsufficientCreditsException(room.unitCost, room.available);
-    }
 
     const integrations = body.integrations || [];
     for (const integration of integrations) {
@@ -390,19 +354,12 @@ export class ClippingService {
 
   // One job for the whole video: the captions when the video has them, the
   // audio only when it does not, so most videos are analysed without a download.
-  // The remaining minutes are the duration limit, so a video that does not fit
-  // is refused before anything is paid for
+  // The longest source is the duration limit, so a video that does not fit is
+  // refused before anything is paid for
   async submitAnalyse(clippingId: string) {
     const clipping = await this._clippingRepository.getClippingById(clippingId);
     if (!clipping) {
       throw new ClippingStop('Clipping not found');
-    }
-
-    const { minutes } = await this.clipRoom(clipping.organizationId);
-    if (minutes <= 0) {
-      throw new ClippingStop(
-        'There are not enough credits left on this account to clip a video.'
-      );
     }
 
     // the first answer had no captions that can be trusted (see checkAnalyse),
@@ -429,13 +386,13 @@ export class ClippingService {
         url: await this.storage.signUploadUrl!(keys.audio, 'audio/ogg'),
         unless_transcript: !audioOnly,
       },
-      limits: { max_duration_seconds: minutes * 60 },
+      limits: { max_duration_seconds: MAX_SOURCE_MINUTES * 60 },
     });
   }
 
   // A video that can't be analysed stops the whole clipping, so this throws
-  // where the clip polls answer "failed". The minutes are charged here, as soon
-  // as the real duration is known and before any media is paid for;
+  // where the clip polls answer "failed". The real duration is stored here,
+  // before any media is paid for;
   // "transcribe" says the video had no captions and only the audio was stored
   async checkAnalyse(
     clippingId: string,
@@ -465,7 +422,7 @@ export class ClippingService {
         throw new ClippingStop(
           `This video is ${Math.ceil(
             (result.source?.duration_seconds || 0) / 60
-          )} minutes long. It has to fit the credits left on this account, and ${MAX_SOURCE_MINUTES} minutes at most.`
+          )} minutes long. A video can be ${MAX_SOURCE_MINUTES} minutes at most.`
         );
       }
 
@@ -495,30 +452,6 @@ export class ClippingService {
       return { state: 'retry' };
     }
 
-    // The credits are held as soon as the real duration is known and before any media is paid for;
-    // the clipping id is the key, so a retried poll holds them once, and two clippings racing each
-    // other are both counted under the account lock before either is let through
-    const minutes = Math.ceil(duration / 60);
-    let credits: string;
-    try {
-      credits = (
-        await this._aiChargingService.reserve({
-          organizationId: clipping.organizationId,
-          kind: 'clip',
-          quantity: minutes,
-          idempotencyKey: this.creditsKey(clippingId),
-          metadata: { route: 'clipping' },
-        })
-      ).id;
-    } catch (err) {
-      if (err instanceof HttpException && err.getStatus() === 402) {
-        throw new ClippingStop(
-          `This video is ${minutes} minutes long. ${err.message}`
-        );
-      }
-      throw err;
-    }
-
     await this._clippingRepository.updateClipping(
       clipping.organizationId,
       clippingId,
@@ -529,7 +462,6 @@ export class ClippingService {
           : {}),
         // rounded up, the window of the last clip must reach the real end
         duration: Math.ceil(duration),
-        creditsId: credits,
       }
     );
 
@@ -1026,12 +958,6 @@ export class ClippingService {
     const keys = this.keys(clippingId);
     await this.removeFiles([keys.transcript, keys.audio]);
     await this.removeUnfinishedClipFiles(clipping.clips);
-    // A clip was rendered: the customer got what the credits were held for
-    await this._aiChargingService.finish(
-      this.creditsKey(clippingId),
-      { ok: true },
-      clipping.organizationId
-    );
     return this._clippingRepository.updateClipping(
       clipping.organizationId,
       clippingId,
@@ -1039,7 +965,6 @@ export class ClippingService {
     );
   }
 
-  // The minutes are given back only when the customer got nothing for them
   async failClipping(clippingId: string, error: string, customer = false) {
     const clipping = await this._clippingRepository.getClippingById(clippingId);
     if (!clipping) {
@@ -1060,15 +985,6 @@ export class ClippingService {
     );
 
     const rendered = clipping.clips.some((clip) => clip.status === 'completed');
-    // the credits are held under the id of the clipping, so they are found even when the
-    // poll that held them died before it could store creditsId; a clip was rendered: the
-    // customer got what they were held for, none was: they are given back
-    await this._aiChargingService.finish(
-      this.creditsKey(clippingId),
-      rendered ? { ok: true } : { ok: false },
-      clipping.organizationId
-    );
-
     return this._clippingRepository.updateClipping(
       clipping.organizationId,
       clippingId,
@@ -1079,7 +995,6 @@ export class ClippingService {
           : rendered
           ? 'Something went wrong after the clips were made.'
           : SOMETHING_WENT_WRONG,
-        ...(rendered ? {} : { creditsId: null }),
       }
     );
   }

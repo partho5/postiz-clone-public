@@ -317,7 +317,7 @@ describe('QuickStart', () => {
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     });
     await screen.findByText(
-      'Pick the social account you want to post to. Your free monthly credits are added when your first channel connects.'
+      'Pick the social account you want to post to.'
     );
   });
 

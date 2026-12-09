@@ -21,7 +21,7 @@ import {
 } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { PricingController } from '@gitroom/backend/api/routes/pricing.controller';
 import { HttpException, RequestMethod } from '@nestjs/common';
-import { Organization, PrismaClient } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 
 // The file under test is a copy each test may edit; the checked-in values stay in FILE.
@@ -43,76 +43,130 @@ const FILE: PricingConfig = jest.requireActual(
 const url = process.env.TEST_DATABASE_URL;
 const describeDb = url ? describe : describe.skip;
 
-// Only Date is faked: Prisma keeps its real timers.
-const atTime = (iso: string) =>
-  jest.useFakeTimers({
-    now: new Date(iso),
-    doNotFake: [
-      'hrtime',
-      'nextTick',
-      'performance',
-      'queueMicrotask',
-      'requestAnimationFrame',
-      'cancelAnimationFrame',
-      'requestIdleCallback',
-      'cancelIdleCallback',
-      'setImmediate',
-      'clearImmediate',
-      'setInterval',
-      'clearInterval',
-      'setTimeout',
-      'clearTimeout',
-    ],
-  });
-
 describe('pricing file', () => {
   it('holds the starting values', () => {
-    expect(FILE).toEqual({
-      actions: [
-        { key: 'post.publish', cost: 1, unit: 'ITEM', description: expect.any(String) },
-        { key: 'ai.text', cost: 1, unit: 'CALL', description: expect.any(String) },
-        { key: 'ai.image', cost: 5, unit: 'ITEM', description: expect.any(String) },
-        { key: 'ai.video.per_second', cost: 2, unit: 'SECOND', description: expect.any(String) },
-        { key: 'ai.clip.per_minute', cost: 5, unit: 'ITEM', description: expect.any(String) },
-        { key: 'ai.captions.per_minute', cost: 1, unit: 'ITEM', description: expect.any(String) },
-        { key: 'ai.captions.post', cost: 1, unit: 'ITEM', description: expect.any(String) },
-        { key: 'ai.edit.basic', cost: 1, unit: 'ITEM', description: expect.any(String) },
-        { key: 'ai.edit.standard', cost: 2, unit: 'ITEM', description: expect.any(String) },
-        { key: 'ai.edit.heavy', cost: 3, unit: 'ITEM', description: expect.any(String) },
-        { key: 'brand.create', cost: 0, unit: 'CALL', description: expect.any(String) },
-        { key: 'channel.connect', cost: 0, unit: 'CALL', description: expect.any(String) },
-        { key: 'plan.setup_round', cost: 0, unit: 'CALL', description: expect.any(String) },
-        { key: 'plan.proposal', cost: 0, unit: 'CALL', description: expect.any(String) },
-        { key: 'plan.instant', cost: 0, unit: 'CALL', description: expect.any(String) },
-        { key: 'plan.week', cost: 0, unit: 'CALL', description: expect.any(String) },
-        { key: 'plan.day', cost: 0, unit: 'CALL', description: expect.any(String) },
-        { key: 'plan.roadmap', cost: 0, unit: 'CALL', description: expect.any(String) },
-      ],
-      free: { monthlyGrant: 50, monthlyAiCap: 25 },
-      tiers: [
-        { key: 'STARTER', name: expect.any(String), monthlyPriceCents: 900, currency: 'USD', monthlyCredits: 300 },
-        { key: 'PRO', name: expect.any(String), monthlyPriceCents: 2900, currency: 'USD', monthlyCredits: 1200 },
-        { key: 'AGENCY', name: expect.any(String), monthlyPriceCents: 7900, currency: 'USD', monthlyCredits: 4000 },
-      ],
-      topupPacks: [
-        { key: 'pack.100', credits: 100, priceCents: 500, currency: 'USD' },
-        { key: 'pack.500', credits: 500, priceCents: 2000, currency: 'USD' },
-        { key: 'pack.2000', credits: 2000, priceCents: 7000, currency: 'USD' },
-      ],
-      lowBalanceRatio: 0.2,
-      features: {
-        crop_9_16: 'FREE',
-        floating_cam: 'FREE',
-        drawing_board: 'FREE',
-        slide_ink: 'FREE',
-        auto_publish: 'FREE',
-        crop_4_5: 'STARTER',
-        crop_1_1: 'STARTER',
-        ai_captions: 'STARTER',
-        bg_replace: 'PRO',
-        bg_custom: 'PRO',
-      },
+    expect(FILE.currency).toBe('USD');
+    expect(FILE.actions).toEqual([
+      { key: 'ai.edit.basic', cost: 700, unit: 'ITEM', description: expect.any(String) },
+      { key: 'ai.edit.standard', cost: 800, unit: 'ITEM', description: expect.any(String) },
+      { key: 'ai.edit.heavy', cost: 1000, unit: 'ITEM', description: expect.any(String) },
+      { key: 'brand.create', cost: 0, unit: 'CALL', description: expect.any(String) },
+      { key: 'channel.connect', cost: 0, unit: 'CALL', description: expect.any(String) },
+      { key: 'plan.setup_round', cost: 0, unit: 'CALL', description: expect.any(String) },
+      { key: 'plan.proposal', cost: 0, unit: 'CALL', description: expect.any(String) },
+      { key: 'plan.instant', cost: 0, unit: 'CALL', description: expect.any(String) },
+      { key: 'plan.week', cost: 0, unit: 'CALL', description: expect.any(String) },
+      { key: 'plan.day', cost: 0, unit: 'CALL', description: expect.any(String) },
+      { key: 'plan.roadmap', cost: 0, unit: 'CALL', description: expect.any(String) },
+    ]);
+    expect(
+      FILE.plans.map((p) => [
+        p.key,
+        p.name,
+        p.kind,
+        p.priceCents,
+        p.platforms,
+        p.postsPerDay,
+        p.postTier,
+        p.videos,
+        !!p.recommended,
+      ])
+    ).toEqual([
+      ['FREE', 'Free', 'free', 0, 0, 0, 0, 0, false],
+      ['POST_1', 'Once a day', 'post', 500, 5, 1, 1, 0, false],
+      ['POST_2', 'Twice a day', 'post', 1000, 10, 2, 2, 0, false],
+      ['POST_5', '5 times a day', 'post', 1500, null, 5, 3, 0, false],
+      ['EDIT_1W', 'Once a week', 'edit', 3900, null, 5, 3, 4, false],
+      ['EDIT_2W', 'Twice a week', 'edit', 6900, null, 5, 3, 8, false],
+      ['EDIT_4W', '3–4 times a week', 'edit', 12000, null, 5, 3, 15, true],
+      ['EDIT_DAILY', 'Every day', 'edit', 21000, null, 5, 3, 30, false],
+      ['EDIT_TEAMS', 'Teams', 'edit', 50000, null, 5, 3, 100, false],
+    ]);
+    expect(FILE.levels).toEqual({ basic: 700, standard: 800, heavy: 1000 });
+    expect(FILE.video).toEqual({
+      blockSeconds: 180,
+      toleranceRatio: 0.15,
+      singlePriceCents: 1000,
+      singleValidDays: 90,
+      extrasStep: 3,
+      singleStep: 1,
+      buyMax: 100,
+      carryOverPeriods: 1,
+      singleFeatures: ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace', 'bg_custom'],
     });
+    expect(FILE.free).toEqual({
+      aiEditVideos: 3,
+      toolRecordings: 3,
+      tools: ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace'],
+    });
+    expect(FILE.switches).toEqual({
+      aiImage: false,
+      aiVideo: false,
+      clipping: false,
+      missedSlot: true,
+    });
+    expect(FILE.posting).toEqual({ freePaidEditPlatforms: 5 });
+    expect(FILE.teamsNote).toBe('Need more than 100? Write to us.');
+    expect(FILE.catalogue).toEqual({
+      editUnit: 'videos a month',
+      postUnit: 'platforms',
+      allPlatforms: 'All',
+      freeBig: 'Unlimited',
+      freeUnit: 'recording',
+      priceText: '{price} a month',
+      perVideoText: '{price} a video',
+      singleVideoText: 'Just one video? {price}.',
+    });
+    expect(FILE.docs).toEqual({
+      levelsText:
+        'Advanced uses {advanced} video, Standard uses {standard} and Basic uses {basic}.',
+      lengthText:
+        'One video is up to {minutes} minutes of recording. A longer recording counts once for every started {minutes} minutes.',
+      carryOverText: {
+        one: 'Videos you do not use carry over for {count} month.',
+        many: 'Videos you do not use carry over for {count} months.',
+      },
+      singleValidText: 'A video you buy on its own stays usable for {days} days.',
+      freeToolsText:
+        'The pen, the drawing board, website slides, YouTube slides and background replace are free for {count} recordings each.',
+      freeEditsText:
+        'You get {count} AI-edited videos free, once. They never expire.',
+    });
+    expect(FILE.billing).toEqual({
+      cancelText:
+        'Your plan runs until {date}. Every video you have stays usable until its date.',
+      upText:
+        'Pay {pay} now and get {videos} today. From {date}, {next} a month.',
+      upNoVideosText: 'Pay {pay} now. From {date}, {next} a month.',
+      downText:
+        'From {date} you move to {plan}, {next} a month. Every video you have stays.',
+      keepText: 'You stay on {plan}. From {date}, {next} a month.',
+      moreVideos: { one: '{count} more video', many: '{count} more videos' },
+      samePlanText: 'You are already on this plan.',
+      toFreeText: 'To move to Free, cancel your plan.',
+    });
+    expect(FILE.buying).toEqual({
+      extraText:
+        'As per your active plan ({plan}), you get every extra video for {price}.',
+      singleText: 'One video: {price}. Usable for {days} days. Includes posting.',
+      orderText: { one: '{count} video', many: '{count} videos' },
+      countText: 'Choose between 1 and {max} videos.',
+    });
+  });
+
+  it('derives the edit action prices from the levels', () => {
+    for (const level of ['basic', 'standard', 'heavy'] as const) {
+      expect(FILE.actions.find((a) => a.key === `ai.edit.${level}`)!.cost).toBe(
+        FILE.levels[level]
+      );
+    }
+  });
+
+  it('writes the number of posts into the first benefit of each post plan', () => {
+    const line = (key: string) => FILE.plans.find((p) => p.key === key)!.benefits[0];
+    expect(line('POST_1')).toBe('1 post a day');
+    expect(line('POST_2')).toBe('2 posts a day');
+    expect(line('POST_5')).toBe('5 posts a day');
   });
 });
 
@@ -135,11 +189,7 @@ describeDb('PricingService (Postgres)', () => {
       scope
     );
     return {
-      pricing: new PricingService(
-        new PricingRepository(new PrismaTransaction(prisma), repo, repo),
-        creditsService,
-        accountsService
-      ),
+      pricing: new PricingService(new PricingRepository(repo)),
       credits: creditsService,
       accounts: accountsService,
     };
@@ -178,8 +228,7 @@ describeDb('PricingService (Postgres)', () => {
 
   const fileAction = (key: string) => PRICING.actions.find((a) => a.key === key)!;
 
-  const registry = (key: string) =>
-    worker.creditAction.findUnique({ where: { key }, include: { planOverrides: true } });
+  const registry = (key: string) => worker.creditAction.findUnique({ where: { key } });
 
   // A user with a workspace, billed to the user's own account
   const workspace = async () => {
@@ -211,7 +260,7 @@ describeDb('PricingService (Postgres)', () => {
       });
       await pricing.sync();
 
-      const stored = await worker.creditAction.findMany({ include: { planOverrides: true } });
+      const stored = await worker.creditAction.findMany();
       expect(stored.map((a) => a.key).sort()).toEqual(FILE.actions.map((a) => a.key).sort());
       for (const action of FILE.actions) {
         const row = stored.find((a) => a.key === action.key)!;
@@ -220,19 +269,17 @@ describeDb('PricingService (Postgres)', () => {
           unit: action.unit,
           description: action.description,
         });
-        expect(row.planOverrides).toEqual([]);
         const quote = await credits.quote(action.key, 1, 'FREE');
         expect(quote.unitCost).toBe(action.cost);
       }
     });
 
-    it('creates an action that is new in the file at version 1, with its plan costs', async () => {
+    it('creates an action that is new in the file at version 1', async () => {
       const { key } = addAction({
         key: actionKey(),
         cost: 3,
         unit: 'CALL',
         description: 'new',
-        planCosts: { PRO: 2 },
       });
 
       const report = await pricing.sync();
@@ -241,7 +288,7 @@ describeDb('PricingService (Postgres)', () => {
       expect(report.repriced).toEqual([]);
       expect(await registry(key)).toMatchObject({ cost: 3, unit: 'CALL', version: 1 });
       expect((await credits.quote(key, 1, 'FREE')).unitCost).toBe(3);
-      expect(await credits.quote(key, 1, 'PRO')).toMatchObject({ unitCost: 2, actionVersion: 1 });
+      expect(await credits.quote(key, 1, 'POST_2')).toMatchObject({ unitCost: 3, actionVersion: 1 });
     });
 
     it('bumps the version by exactly 1 on a cost change, and quotes use the new price', async () => {
@@ -273,24 +320,6 @@ describeDb('PricingService (Postgres)', () => {
       expect(await registry(key)).toMatchObject({ unit: 'ITEM', version: 2 });
     });
 
-    it('bumps the version by exactly 1 when a plan cost is added, changed or removed', async () => {
-      const { key } = addAction({ key: actionKey(), cost: 3, unit: 'CALL', description: 'd' });
-      await pricing.sync();
-
-      fileAction(key).planCosts = { PRO: 2 };
-      expect((await pricing.sync()).repriced).toEqual([{ key, version: 2 }]);
-      expect(await credits.quote(key, 1, 'PRO')).toMatchObject({ unitCost: 2, actionVersion: 2 });
-
-      fileAction(key).planCosts = { PRO: 1 };
-      expect((await pricing.sync()).repriced).toEqual([{ key, version: 3 }]);
-      expect(await credits.quote(key, 1, 'PRO')).toMatchObject({ unitCost: 1, actionVersion: 3 });
-
-      fileAction(key).planCosts = {};
-      expect((await pricing.sync()).repriced).toEqual([{ key, version: 4 }]);
-      expect(await credits.quote(key, 1, 'PRO')).toMatchObject({ unitCost: 3, actionVersion: 4 });
-      expect((await registry(key))!.planOverrides).toEqual([]);
-    });
-
     it('updates a description-only change without bumping the version', async () => {
       const { key } = addAction({ key: actionKey(), cost: 3, unit: 'CALL', description: 'old' });
       await pricing.sync();
@@ -302,13 +331,12 @@ describeDb('PricingService (Postgres)', () => {
       expect(await registry(key)).toMatchObject({ description: 'new', version: 1 });
     });
 
-    it('removes an action missing from the file with its plan overrides, and quoting it fails closed', async () => {
+    it('removes an action missing from the file, and quoting it fails closed', async () => {
       const { key } = addAction({
         key: actionKey(),
         cost: 3,
         unit: 'CALL',
         description: 'd',
-        planCosts: { PRO: 1, AGENCY: 0 },
       });
       await pricing.sync();
 
@@ -317,7 +345,6 @@ describeDb('PricingService (Postgres)', () => {
 
       expect(report.removed).toEqual([key]);
       expect(await registry(key)).toBeNull();
-      expect(await worker.creditPlanOverride.count({ where: { actionKey: key } })).toBe(0);
       const quote = credits.quote(key, 1, 'FREE');
       await expect(quote).rejects.toBeInstanceOf(HttpException);
       await expect(quote).rejects.toMatchObject({ status: 500 });
@@ -329,23 +356,21 @@ describeDb('PricingService (Postgres)', () => {
         cost: 3,
         unit: 'CALL',
         description: 'd',
-        planCosts: { PRO: 2 },
       });
       await pricing.sync();
       await worker.creditAction.update({ where: { key }, data: { cost: 99 } });
-      await worker.creditPlanOverride.deleteMany({ where: { actionKey: key } });
 
       await pricing.sync();
 
       expect(await registry(key)).toMatchObject({ cost: 3, version: 2 });
-      expect((await credits.quote(key, 1, 'PRO')).unitCost).toBe(2);
+      expect((await credits.quote(key, 1, 'POST_2')).unitCost).toBe(3);
     });
 
     it('commits a reservation made before a price change at its snapshot price', async () => {
       const { key } = addAction({ key: actionKey(), cost: 4, unit: 'CALL', description: 'd' });
       await pricing.sync();
       const { accountId, organizationId } = await workspace();
-      await credits.grant(accountId, { type: 'GRANT', amount: 100 });
+      await credits.grant(accountId, { type: 'PLAN', amount: 100 });
       const idempotencyKey = 'test:' + randomUUID();
       const reserved = await credits.reserve({ organizationId, actionKey: key, idempotencyKey });
       expect(reserved).toMatchObject({ unitCost: 4, actionVersion: 1 });
@@ -375,15 +400,13 @@ describeDb('PricingService (Postgres)', () => {
       expect((await registry(created.key))!.version).toBe(1);
 
       fileAction(created.key).cost = 5;
-      fileAction(created.key).planCosts = { STARTER: 4 };
       const second = await syncAll();
       expect(second.flatMap((report) => report.repriced)).toEqual([
         { key: created.key, version: 2 },
       ]);
       expect(await registry(created.key)).toMatchObject({ cost: 5, version: 2 });
-      expect((await registry(created.key))!.planOverrides).toHaveLength(1);
-      expect(await credits.quote(created.key, 1, 'STARTER')).toMatchObject({
-        unitCost: 4,
+      expect(await credits.quote(created.key, 1, 'POST_1')).toMatchObject({
+        unitCost: 5,
         actionVersion: 2,
       });
     });
@@ -395,20 +418,40 @@ describeDb('PricingService (Postgres)', () => {
       ['a malformed action key', (c) => (c.actions[0].key = 'Post Publish')],
       ['a non-integer cost', (c) => (c.actions[0].cost = 1.5)],
       ['a negative cost', (c) => (c.actions[0].cost = -1)],
-      ['a negative plan cost', (c) => (c.actions[0].planCosts = { PRO: -1 })],
-      ['an unknown plan in planCosts', (c) => (c.actions[0].planCosts = { ENTERPRISE: 1 } as any)],
-      ['a non-integer free grant', (c) => (c.free.monthlyGrant = 10.5)],
-      ['a negative free AI cap', (c) => (c.free.monthlyAiCap = -1)],
-      ['a duplicate tier', (c) => c.tiers.push({ ...c.tiers[0] })],
-      ['an unknown tier key', (c) => (c.tiers[0].key = 'FREE' as any)],
-      ['negative tier credits', (c) => (c.tiers[0].monthlyCredits = -300)],
-      ['a non-integer tier price', (c) => (c.tiers[0].monthlyPriceCents = 9.99)],
-      ['a duplicate pack', (c) => c.topupPacks.push({ ...c.topupPacks[0] })],
-      ['a malformed pack key', (c) => (c.topupPacks[0].key = '')],
-      ['negative pack credits', (c) => (c.topupPacks[0].credits = -1)],
-      ['a non-integer pack price', (c) => (c.topupPacks[0].priceCents = 4.5)],
-      ['a ratio of 0', (c) => (c.lowBalanceRatio = 0)],
-      ['a ratio of 1', (c) => (c.lowBalanceRatio = 1)],
+      ['a duplicate plan', (c) => c.plans.push({ ...c.plans[0] })],
+      ['an unknown plan key', (c) => (c.plans[0].key = 'GOLD' as any)],
+      ['a missing plan', (c) => c.plans.splice(1, 1)],
+      ['a non-integer plan price', (c) => (c.plans[1].priceCents = 4.99)],
+      ['a free plan with a price', (c) => (c.plans[0].priceCents = 100)],
+      ['a post plan with videos', (c) => (c.plans[1].videos = 2)],
+      ['an edit plan with no videos', (c) => (c.plans[4].videos = 0)],
+      ['a post tier of 4', (c) => (c.plans[1].postTier = 4 as any)],
+      ['levels that fall', (c) => (c.levels.basic = 1200)],
+      ['a tolerance of 1', (c) => (c.video.toleranceRatio = 1)],
+      ['a block of 0 seconds', (c) => (c.video.blockSeconds = 0)],
+      ['a negative free count', (c) => (c.free.aiEditVideos = -1)],
+      ['an unknown feature', (c) => ((c.features as any).teleport = 1)],
+      ['a feature with a tier of 5', (c) => ((c.features as any).pen = 5)],
+      ['a missing feature', (c) => delete (c.features as any).pen],
+      ['an empty Teams note', (c) => (c.teamsNote = '')],
+      ['a single-video feature that does not exist', (c) => c.video.singleFeatures = ['teleport' as any]],
+      ['a levels sentence with no {basic}', (c) => (c.docs.levelsText = 'Advanced {advanced}, Standard {standard}.')],
+      ['a length sentence with no {minutes}', (c) => (c.docs.lengthText = 'One video is a few minutes.')],
+      ['a carry-over word with no {count}', (c) => (c.docs.carryOverText.many = 'Videos carry over.')],
+      ['a single-video validity sentence with no {days}', (c) => (c.docs.singleValidText = 'It stays usable.')],
+      ['a free-tools sentence with no {count}', (c) => (c.docs.freeToolsText = 'The tools are free.')],
+      ['a free-edits sentence with no {count}', (c) => (c.docs.freeEditsText = 'Some edits are free.')],
+      ['a price sentence with no {price}', (c) => (c.catalogue.priceText = 'a month')],
+      ['a cancel sentence with no {date}', (c) => (c.billing.cancelText = 'Your plan runs on.')],
+      ['an upgrade sentence with no {pay}', (c) => (c.billing.upText = 'Get {videos} on {date}, then {next}.')],
+      ['a downgrade sentence with no {plan}', (c) => (c.billing.downText = 'From {date}, {next} a month.')],
+      ['a video word with no {count}', (c) => (c.billing.moreVideos.one = 'one more video')],
+      ['an empty same-plan sentence', (c) => (c.billing.samePlanText = '')],
+      ['an extra-video sentence with no {price}', (c) => (c.buying.extraText = 'Every extra video, {plan}.')],
+      ['a single-video sentence with no {days}', (c) => (c.buying.singleText = 'One video: {price}.')],
+      ['an order word with no {count}', (c) => (c.buying.orderText.many = 'videos')],
+      ['a count sentence with no {max}', (c) => (c.buying.countText = 'Choose a number.')],
+      ['a buying maximum of 0', (c) => (c.video.buyMax = 0)],
     ];
 
     it.each(invalid)('with %s fails with PricingConfigError and writes nothing', async (_, breakIt) => {
@@ -420,197 +463,83 @@ describeDb('PricingService (Postgres)', () => {
     });
 
     it('stops the process at start-up: the service cannot be built', () => {
-      PRICING.lowBalanceRatio = 2;
+      PRICING.levels.basic = 5000;
       expect(() => pricingOn(api)).toThrow(PricingConfigError);
     });
   });
 
-  describe('free monthly grant and AI cap', () => {
-    beforeEach(async () => {
-      await worker.creditSetting.deleteMany();
-    });
-
-    afterAll(async () => {
-      await worker.creditSetting.deleteMany();
-    });
-
-    it('are in effect now after the first sync', async () => {
-      atTime('2030-05-10T12:00:00Z');
-      const report = await pricing.sync();
-
-      expect(report.scheduled).toEqual([]);
-      expect(await pricing.freeMonthlyGrant()).toBe(50);
-      expect(await pricing.freeMonthlyAiCap()).toBe(25);
-      expect(await pricing.freeMonthlyGrant(new Date('2030-05-01T00:00:00Z'))).toBe(50);
-    });
-
-    it('take a changed value from the next UTC month', async () => {
-      atTime('2030-05-31T23:30:00Z');
-      await pricing.sync();
-      PRICING.free = { monthlyGrant: 80, monthlyAiCap: 40 };
-
-      const report = await pricing.sync();
-
-      const june = new Date('2030-06-01T00:00:00Z');
-      expect(report.scheduled).toEqual([
-        { key: 'free.monthlyGrant', value: 80, effectiveFrom: june },
-        { key: 'free.monthlyAiCap', value: 40, effectiveFrom: june },
-      ]);
-      expect(await pricing.freeMonthlyGrant()).toBe(50);
-      expect(await pricing.freeMonthlyAiCap()).toBe(25);
-      expect(await pricing.freeMonthlyGrant(june)).toBe(80);
-      expect(await pricing.freeMonthlyAiCap(new Date('2030-06-30T23:59:59Z'))).toBe(40);
-
-      atTime('2030-06-01T00:00:01Z');
-      expect(await pricing.freeMonthlyGrant()).toBe(80);
-      expect(await pricing.freeMonthlyAiCap()).toBe(40);
-      expect((await pricing.sync()).scheduled).toEqual([]);
-    });
-
-    it('keep one pending change when the same change is synced again', async () => {
-      atTime('2030-05-10T12:00:00Z');
-      await pricing.sync();
-      PRICING.free.monthlyGrant = 80;
-      await pricing.sync();
-
-      expect((await pricing.sync()).scheduled).toEqual([]);
-      expect(await worker.creditSetting.count({ where: { key: 'free.monthlyGrant' } })).toBe(2);
-    });
-
-    it('cancel a pending change when the file is set back before the next month', async () => {
-      atTime('2030-05-10T12:00:00Z');
-      await pricing.sync();
-      PRICING.free.monthlyGrant = 80;
-      await pricing.sync();
-
-      PRICING.free.monthlyGrant = 50;
-      await pricing.sync();
-
-      expect(await pricing.freeMonthlyGrant(new Date('2030-06-15T00:00:00Z'))).toBe(50);
-      expect(await pricing.freeMonthlyGrant(new Date('2030-07-15T00:00:00Z'))).toBe(50);
-    });
-
-    it('replace a pending change with a newer one', async () => {
-      atTime('2030-05-10T12:00:00Z');
-      await pricing.sync();
-      PRICING.free.monthlyGrant = 80;
-      await pricing.sync();
-      PRICING.free.monthlyGrant = 90;
-
-      const report = await pricing.sync();
-
-      expect(report.scheduled).toEqual([
-        { key: 'free.monthlyGrant', value: 90, effectiveFrom: new Date('2030-06-01T00:00:00Z') },
-      ]);
-      expect(await pricing.freeMonthlyGrant(new Date('2030-06-15T00:00:00Z'))).toBe(90);
-    });
-
-    it('give a month before the first sync the first value', async () => {
-      atTime('2030-05-10T12:00:00Z');
-      await pricing.sync();
-
-      expect(await pricing.freeMonthlyGrant(new Date('2029-01-15T00:00:00Z'))).toBe(50);
-    });
-
-    it('converge when several processes sync a change at once', async () => {
-      atTime('2030-05-10T12:00:00Z');
-      await pricing.sync();
-      PRICING.free.monthlyAiCap = 30;
-
-      await Promise.all(
-        [api, ...clients, api].map((client) => pricingOn(client).pricing.sync())
-      );
-
-      expect(
-        await worker.creditSetting.findMany({
-          where: { key: 'free.monthlyAiCap' },
-          orderBy: { effectiveFrom: 'asc' },
-          select: { value: true, effectiveFrom: true },
-        })
-      ).toEqual([
-        { value: 25, effectiveFrom: new Date('2030-05-01T00:00:00Z') },
-        { value: 30, effectiveFrom: new Date('2030-06-01T00:00:00Z') },
-      ]);
-    });
-  });
-
-  describe('file values', () => {
-    beforeAll(async () => {
-      await pricing.sync();
-    });
-
-    it('serves tiers, packs and the low-balance ratio from the file', () => {
-      expect(pricing.tiers()).toEqual(FILE.tiers);
-      expect(pricing.tier('PRO')).toEqual(FILE.tiers[1]);
-      expect(pricing.tier('FREE')).toBeUndefined();
-      expect(pricing.topupPacks()).toEqual(FILE.topupPacks);
-      expect(pricing.topupPack('pack.500')).toEqual(FILE.topupPacks[1]);
-      expect(pricing.topupPack('pack.1')).toBeUndefined();
-      expect(pricing.lowBalanceRatio()).toBe(0.2);
-    });
-
-    it('reads a tier or pack change from the file directly', () => {
-      PRICING.tiers[0].monthlyCredits = 350;
-      PRICING.topupPacks[0].priceCents = 600;
-
-      expect(pricing.tier('STARTER')!.monthlyCredits).toBe(350);
-      expect(pricing.topupPack('pack.100')!.priceCents).toBe(600);
-    });
-
-    it('gives each plan its monthly allotment', async () => {
-      expect(await pricing.monthlyAllotment('FREE')).toBe(await pricing.freeMonthlyGrant());
-      expect(await pricing.monthlyAllotment('STARTER')).toBe(300);
-      expect(await pricing.monthlyAllotment('PRO')).toBe(1200);
-      expect(await pricing.monthlyAllotment('AGENCY')).toBe(4000);
-      await expect(pricing.monthlyAllotment('ENTERPRISE')).rejects.toBeInstanceOf(HttpException);
-    });
-  });
-
-  describe('GET /credits/pricing', () => {
-    it('is served by the credits controller', () => {
-      expect(Reflect.getMetadata('path', PricingController)).toBe('/credits');
+  describe('GET /pricing', () => {
+    it('is a public GET on /pricing', () => {
+      expect(Reflect.getMetadata('path', PricingController)).toBe('/pricing');
       const handler = PricingController.prototype.getPricing;
-      expect(Reflect.getMetadata('path', handler)).toBe('/pricing');
+      expect(Reflect.getMetadata('path', handler)).toBe('/');
       expect(Reflect.getMetadata('method', handler)).toBe(RequestMethod.GET);
     });
 
-    it("returns the workspace account's plan, its prices, the tiers, the packs and the free values", async () => {
-      const { key } = addAction({
-        key: actionKey(),
-        cost: 3,
-        unit: 'SECOND',
-        description: 'priced per plan',
-        planCosts: { PRO: 1 },
-      });
-      await pricing.sync();
-      const { accountId, organizationId } = await workspace();
-      const controller = new PricingController(pricing);
-      const org = { id: organizationId } as Organization;
+    it('returns the whole file for the website, with the per-video price of each plan and no action registry', () => {
+      const view = new PricingController(pricing).getPricing();
 
-      const free = await controller.getPricing(org);
-
-      expect(free).toEqual({
-        plan: 'FREE',
-        actions: PRICING.actions.map((action) => ({
-          key: action.key,
-          unit: action.unit,
-          unitCost: action.cost,
-          description: action.description,
+      expect(view).toEqual({
+        currency: 'USD',
+        plans: FILE.plans.map((plan) => ({
+          ...plan,
+          perVideoCents: plan.videos ? Math.floor(plan.priceCents / plan.videos) : null,
+          big: expect.any(String),
+          unit: expect.any(String),
+          priceText: expect.any(String),
         })),
-        tiers: FILE.tiers,
-        topupPacks: FILE.topupPacks,
-        free: { monthlyGrant: 50, monthlyAiCap: 25 },
+        levels: FILE.levels,
+        video: FILE.video,
+        free: FILE.free,
+        features: FILE.features,
+        switches: FILE.switches,
+        posting: FILE.posting,
+        teamsNote: FILE.teamsNote,
+        singleVideoText: 'Just one video? $10.',
+        docs: expect.any(Object),
       });
+      expect(view).not.toHaveProperty('actions');
+    });
 
-      await worker.account.update({ where: { id: accountId }, data: { planKey: 'PRO' } });
-      const pro = await controller.getPricing(org);
-      expect(pro.plan).toBe('PRO');
-      expect(pro.actions.find((a) => a.key === key)).toEqual({
-        key,
-        unit: 'SECOND',
-        unitCost: 1,
-        description: 'priced per plan',
+    it('gives each plan its card words: the big number, its unit and the price sentence', () => {
+      const cards = new PricingController(pricing)
+        .getPricing()
+        .plans.map(({ key, big, unit, priceText }) => [key, big, unit, priceText]);
+
+      expect(cards).toEqual([
+        ['FREE', 'Unlimited', 'recording', '$0 a month'],
+        ['POST_1', '5', 'platforms', '$5 a month'],
+        ['POST_2', '10', 'platforms', '$10 a month'],
+        ['POST_5', 'All', 'platforms', '$15 a month'],
+        ['EDIT_1W', '4', 'videos a month', '$39 a month'],
+        ['EDIT_2W', '8', 'videos a month', '$69 a month'],
+        ['EDIT_4W', '15', 'videos a month', '$120 a month'],
+        ['EDIT_DAILY', '30', 'videos a month', '$210 a month'],
+        ['EDIT_TEAMS', '100', 'videos a month', '$500 a month'],
+      ]);
+    });
+
+    it('fills the documentation sentences from the file', () => {
+      expect(new PricingController(pricing).getPricing().docs).toEqual({
+        levelsText: 'Advanced uses 1 video, Standard uses 0.8 and Basic uses 0.7.',
+        lengthText:
+          'One video is up to 3 minutes of recording. A longer recording counts once for every started 3 minutes.',
+        carryOverText: 'Videos you do not use carry over for 1 month.',
+        singleValidText: 'A video you buy on its own stays usable for 90 days.',
+        freeToolsText:
+          'The pen, the drawing board, website slides, YouTube slides and background replace are free for 3 recordings each.',
+        freeEditsText: 'You get 3 AI-edited videos free, once. They never expire.',
       });
+    });
+
+    it('follows the file: a price change shows at once', () => {
+      PRICING.plans.find((plan) => plan.key === 'EDIT_2W')!.priceCents = 7000;
+
+      const eight = new PricingController(pricing)
+        .getPricing()
+        .plans.find((plan) => plan.key === 'EDIT_2W')!;
+
+      expect(eight).toMatchObject({ priceCents: 7000, perVideoCents: 875 });
     });
   });
 });

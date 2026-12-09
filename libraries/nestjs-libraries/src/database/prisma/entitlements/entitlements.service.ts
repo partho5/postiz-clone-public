@@ -1,11 +1,13 @@
 // Paid features (api.entitlements): which plan a request has, and so which features it may use.
 import { Injectable } from '@nestjs/common';
 import {
+  FEATURE_KEYS,
   FeatureKey,
   PlanKey,
+  PostTier,
 } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import {
-  PlanSummary,
+  PlansCatalogue,
   PricingService,
 } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { EntitlementsRepository } from '@gitroom/nestjs-libraries/database/prisma/entitlements/entitlements.repository';
@@ -24,15 +26,15 @@ export interface EntitlementsCaller {
   organizationId: string | null;
 }
 
-// What GET /entitlements answers: the signed token, and the plan and feature map the app shows.
+// What GET /entitlements answers (C1): the signed token, the plan, the features it grants and the Plans sheet.
 export interface EntitlementsResponse {
   token: string;
   plan: PlanKey;
+  planName: string;
+  postTier: PostTier;
+  features: FeatureKey[];
   refreshAfter: number;
-  catalogue: {
-    plans: PlanSummary[];
-    features: Record<FeatureKey, PlanKey>;
-  };
+  catalogue: PlansCatalogue;
 }
 
 @Injectable()
@@ -71,29 +73,56 @@ export class EntitlementsService {
     return best;
   }
 
-  // Whether the plan of this request grants the feature.
+  // Every feature this request may use: those the plan grants, plus the five tools and the custom background
+  // while the user's account or the workspace's holds a valid single video (R22). An anonymous call has no
+  // account to read, so it has the plan's features alone.
+  async featuresFor(
+    userId: string | null,
+    organizationId: string | null,
+    plan: PlanKey
+  ): Promise<FeatureKey[]> {
+    const granted = this._pricingService.featuresFor(plan);
+    if (
+      (!userId && !organizationId) ||
+      !(await this._entitlementsRepository.hasValidSingle(
+        userId,
+        organizationId
+      ))
+    ) {
+      return granted;
+    }
+    const single = this._pricingService.singleFeatures();
+    return FEATURE_KEYS.filter(
+      (feature) => granted.includes(feature) || single.includes(feature)
+    );
+  }
+
+  // Whether this request may use the feature.
   async has(
     userId: string | null,
     organizationId: string | null,
     feature: FeatureKey
   ): Promise<boolean> {
     const plan = await this.planFor(userId, organizationId);
-    return this._pricingService.featuresFor(plan).includes(feature);
+    // A plan that grants it needs no read of the single videos
+    if (this._pricingService.featuresFor(plan).includes(feature)) {
+      return true;
+    }
+    return (await this.featuresFor(userId, organizationId, plan)).includes(
+      feature
+    );
   }
 
-  // The signed token for a device and the catalogue it goes with; no caller is an anonymous request, which
+  // The signed token for a device and the answer that goes with it; no caller is an anonymous request, which
   // gets FREE and a token without session, user or workspace. A signed-in token always carries its session.
   async issue(
     caller: EntitlementsCaller | null
   ): Promise<EntitlementsResponse> {
-    const plan = await this.planFor(
-      caller?.userId ?? null,
-      caller?.organizationId ?? null
-    );
-    const claims: EntitlementClaims = {
-      plan,
-      features: this._pricingService.featuresFor(plan),
-    };
+    const userId = caller?.userId ?? null;
+    const organizationId = caller?.organizationId ?? null;
+    const plan = await this.planFor(userId, organizationId);
+    const features = await this.featuresFor(userId, organizationId, plan);
+    const claims: EntitlementClaims = { plan, features };
     if (caller) {
       claims.sid = caller.sessionId;
       claims.sub = caller.userId;
@@ -101,14 +130,15 @@ export class EntitlementsService {
         claims.ws = caller.organizationId;
       }
     }
+    const { name, postTier } = this._pricingService.requirePlan(plan);
     return {
       token: this._entitlementTokenSigner.sign(claims),
       plan,
+      planName: name,
+      postTier,
+      features,
       refreshAfter: REFRESH_AFTER_SECONDS,
-      catalogue: {
-        plans: this._pricingService.plans(),
-        features: this._pricingService.features(),
-      },
+      catalogue: this._pricingService.catalogue(plan),
     };
   }
 }

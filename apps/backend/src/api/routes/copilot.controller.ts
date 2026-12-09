@@ -15,13 +15,11 @@ import {
 } from '@copilotkit/runtime';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
 import { Organization } from '@prisma/client';
-import { AiChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
-import { CreditsService } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
-import { v4 as uuidv4 } from 'uuid';
 import { MastraAgent } from '@ag-ui/mastra';
 import { MastraService } from '@gitroom/nestjs-libraries/chat/mastra.service';
 import { Request, Response } from 'express';
 import { RequestContext } from '@mastra/core/di';
+import { PermissionsService } from '@gitroom/backend/services/auth/permissions/permissions.service';
 import { CheckPolicies } from '@gitroom/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@gitroom/backend/services/auth/permissions/permission.exception.class';
 
@@ -57,9 +55,8 @@ const copilotCors = () => ({
 @Controller('/copilot')
 export class CopilotController {
   constructor(
-    private _aiChargingService: AiChargingService,
-    private _creditsService: CreditsService,
-    private _mastraService: MastraService
+    private _mastraService: MastraService,
+    private _permissionsService: PermissionsService
   ) {}
 
   @Post('/chat')
@@ -85,7 +82,7 @@ export class CopilotController {
       }),
     });
 
-    return this.chargeRun(organization, req, 'copilot.chat', () =>
+    return this.runKnown(organization, req, () =>
       copilotRuntimeHandler(req, res)
     );
   }
@@ -133,16 +130,9 @@ export class CopilotController {
       }),
     });
 
-    return this.chargeRun(organization, req, 'copilot.agent', () =>
+    return this.runKnown(organization, req, () =>
       copilotRuntimeHandler(req, res)
     );
-  }
-
-  // The account's available credits.
-  @Get('/credits')
-  async calculateCredits(@GetOrgFromRequest() organization: Organization) {
-    const { available } = await this._creditsService.balance(organization.id);
-    return { credits: available };
   }
 
   @Get('/:thread/list')
@@ -184,31 +174,17 @@ export class CopilotController {
     };
   }
 
-  // A generation request (`agent/run` or `agent/suggest`) is one ai.text, charged before the stream opens and
-  // released if the handler throws; the runtime's other known calls generate nothing and are free. The runtime
-  // reads the raw stream when express did not parse the body, so a request whose envelope express did not parse
-  // as JSON, or whose method is unknown, never reaches it.
-  private chargeRun(
-    org: Organization,
-    req: Request,
-    route: string,
-    run: () => unknown
-  ) {
+  // Runs a request of a method the runtime is known to have. A request that generates comes with the plan's AI
+  // assistant (`ai_agent`) and is free; the runtime's other known calls generate nothing and are open to every plan.
+  // The runtime reads the raw stream when express did not parse the body, so a request whose envelope express did
+  // not parse as JSON, or whose method is unknown, never reaches it.
+  private async runKnown(org: Organization, req: Request, run: () => unknown) {
     const method = req.is('json') ? req.body?.method : undefined;
-    if (FREE_METHODS.includes(method)) {
-      return run();
-    }
-    if (!GENERATING_METHODS.includes(method)) {
+    if (GENERATING_METHODS.includes(method)) {
+      await this._permissionsService.assertFeature(org.id, 'ai_agent');
+    } else if (!FREE_METHODS.includes(method)) {
       throw new BadRequestException('Unsupported copilot request');
     }
-    return this._aiChargingService.charge(
-      {
-        organizationId: org.id,
-        kind: 'text',
-        idempotencyKey: `ai:${uuidv4()}`,
-        metadata: { route },
-      },
-      async () => run()
-    );
+    return run();
   }
 }

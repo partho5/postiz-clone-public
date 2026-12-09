@@ -57,7 +57,10 @@ import { postContentPlainText } from '@gitroom/helpers/utils/sanitize.post.conte
 import { CreatePublicCommentDto } from '@gitroom/nestjs-libraries/dtos/comments/add.comment.dto';
 import { countLength } from '@gitroom/helpers/utils/count.length';
 import { mediaUrl } from '@gitroom/helpers/utils/media.base.url';
-import { PublishChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/publish/publish.charging.service';
+import {
+  PostLimitService,
+  PostStamp,
+} from '@gitroom/nestjs-libraries/database/prisma/posts/post.limit.service';
 import { MediaRetentionService } from '@gitroom/nestjs-libraries/database/prisma/media-retention/media.retention.service';
 import { AppCredentialsService } from '@gitroom/nestjs-libraries/database/prisma/app-credentials/app.credentials.service';
 
@@ -78,7 +81,7 @@ export class PostsService {
     private _openaiService: OpenaiService,
     private _temporalService: TemporalService,
     private _refreshIntegrationService: RefreshIntegrationService,
-    private _publishChargingService: PublishChargingService,
+    private _postLimitService: PostLimitService,
     private _mediaRetentionService: MediaRetentionService,
     private _appCredentialsService: AppCredentialsService
   ) {}
@@ -750,9 +753,6 @@ export class PostsService {
       } catch (err) {}
     }
 
-    // Publish charging: a deleted post's reservations are given back
-    await this._publishChargingService.releaseGroup(orgId, group);
-
     return { error: true };
   }
 
@@ -978,7 +978,9 @@ export class PostsService {
     orgId: string,
     body: CreatePostDto,
     creationMethod: CreationMethod,
-    keepGroup = false
+    keepGroup = false,
+    // Where the posts come from when not the calendar; a 'missed_slot' post never counts toward the day
+    source?: string
   ): Promise<any[]> {
     // Media retention (RET-B2): a post that can publish is refused (410 MEDIA_PURGED) before
     // anything is reserved or written when its file was purged from storage.
@@ -991,36 +993,33 @@ export class PostsService {
       );
     }
 
-    // Publish charging: the whole request is reserved before any
-    // row is written (402 leaves everything as it was); after the write, what the
-    // rows no longer need is released.
-    const charge = await this._publishChargingService.reserveRequest(
-      orgId,
-      body,
-      keepGroup
-    );
-    try {
-      return await this.writePosts(
-        orgId,
-        body,
-        creationMethod,
-        charge.keepGroup
-      );
-    } finally {
-      await this._publishChargingService.settleRequest(orgId, charge);
-    }
+    // Daily post limit (R26, R27): the request is checked as a whole before any row is written (402 leaves
+    // everything as it was); the rows are stamped with their batch and the paid AI edit they publish.
+    const stamp = await this._postLimitService.check(orgId, {
+      type: body.type,
+      date:
+        body.type === 'now' ? dayjs().format('YYYY-MM-DDTHH:mm:00') : body.date,
+      aiEditId: body.aiEditId,
+      source,
+      entries: body.posts.map((post) => ({
+        group: post.group,
+        integrationId: post.integration.id,
+      })),
+    });
+    return this.writePosts(orgId, body, creationMethod, keepGroup, stamp, source);
   }
 
-  // Writes each channel entry of a createPost request and starts its workflow;
-  // keepGroup is per entry.
+  // Writes each channel entry of a createPost request and starts its workflow.
   private async writePosts(
     orgId: string,
     body: CreatePostDto,
     creationMethod: CreationMethod,
-    keepGroup: boolean[]
+    keepGroup: boolean,
+    stamp: PostStamp,
+    source?: string
   ): Promise<any[]> {
     const postList = [];
-    for (const post of body.posts) {
+    for (const [index, post] of body.posts.entries()) {
       if (
         (body.type === 'schedule' || body.type === 'now') &&
         !body.republish &&
@@ -1059,7 +1058,8 @@ export class PostsService {
         body.tags,
         creationMethod,
         body.inter,
-        keepGroup[postList.length]
+        keepGroup,
+        { batchId: stamp.batchIds[index], aiEditId: stamp.aiEditId, source }
       );
 
       if (!posts?.length) {
@@ -1259,6 +1259,19 @@ export class PostsService {
     return this._postRepository.changeState(id, state, err, body);
   }
 
+  // Asks the daily post limit about a saved post that will publish on `date` (R26).
+  private async checkScheduledPost(
+    orgId: string,
+    post: { group: string; integrationId: string },
+    date: string | Date
+  ) {
+    await this._postLimitService.check(orgId, {
+      type: 'schedule',
+      date,
+      entries: [{ group: post.group, integrationId: post.integrationId }],
+    });
+  }
+
   async changePostStatus(
     orgId: string,
     id: string,
@@ -1270,15 +1283,12 @@ export class PostsService {
     }
 
     const state: State = status === 'draft' ? 'DRAFT' : 'QUEUE';
-    // Publish charging: scheduling holds the credits before anything changes
+    // Daily post limit: scheduling a draft makes it a post, so the day it is on must have room for it
     if (state === 'QUEUE') {
       await this.assertPostMediaNotPurged(orgId, getPostById.image);
-      await this._publishChargingService.reservePost(orgId, getPostById);
+      await this.checkScheduledPost(orgId, getPostById, getPostById.publishDate);
     }
     await this._postRepository.changeState(id, state);
-    if (state === 'DRAFT') {
-      await this._publishChargingService.releaseUnneeded(orgId, [id]);
-    }
 
     try {
       await this.startWorkflow(
@@ -1305,15 +1315,11 @@ export class PostsService {
       this.guardAgainstRepublish(getPostById, 'changeDate');
     }
 
-    // Publish charging: rescheduling holds the credits before anything
-    // changes; a reservation already held is kept. A draft only moves (it stays
-    // a draft), so neither the purged-media guard (RET-B2) nor credits apply.
+    // Rescheduling moves a post to another day, which must have room for it. A draft only moves (it stays a
+    // draft), so neither the purged-media guard (RET-B2) nor the day limit apply.
     if (action === 'schedule' && getPostById.state !== 'DRAFT') {
       await this.assertPostMediaNotPurged(orgId, getPostById.image);
-      await this._publishChargingService.reservePost(orgId, {
-        ...getPostById,
-        publishDate: date,
-      });
+      await this.checkScheduledPost(orgId, getPostById, date);
     }
 
     // schedule: Set status to QUEUE and change date (reschedule the post)

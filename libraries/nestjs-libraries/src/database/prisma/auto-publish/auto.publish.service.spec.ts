@@ -17,6 +17,7 @@ import {
   AutoPublishService,
   MAX_STATUS_IDS,
 } from '@gitroom/nestjs-libraries/database/prisma/auto-publish/auto.publish.service';
+import { AutoPublishRequestDto } from '@gitroom/nestjs-libraries/dtos/auto-publish/auto.publish.request.dto';
 import { countLength } from '@gitroom/helpers/utils/count.length';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
@@ -128,11 +129,9 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
   let sets: Record<string, any>;
   let integrations: any[];
   let posts: any[];
-  let charged: any[];
   let slotCalls: any[][];
   let postingTimes: number[];
   let statusCalls: Array<[string, string[]]>;
-  let available: number;
   let applyToPosts: jest.Mock;
   let mediaStatus: (org: string, id: string) => Promise<any>;
   let service: AutoPublishService;
@@ -143,11 +142,9 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
     sets = {};
     integrations = [];
     posts = [];
-    charged = [];
     slotCalls = [];
     postingTimes = [120, 400, 700];
     statusCalls = [];
-    available = 100;
     // the captions service with no caption to apply: the posts come back as they are
     applyToPosts = jest.fn(async (_org: string, _id: string, posts: any[]) => posts);
     mediaStatus = async (org, id) => {
@@ -220,13 +217,6 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
         findFreeDateTime: async () => postingTimes,
       } as any,
       {
-        preview: async (_org: string, req: { integrationIds: string[] }) => {
-          charged.push(req.integrationIds);
-          return { amount: req.integrationIds.length * 7 };
-        },
-      } as any,
-      { view: async () => ({ available }) } as any,
-      {
         findFreeDateTime: async (...args: any[]) => {
           slotCalls.push(args);
           return '2030-05-06T09:30:00';
@@ -275,14 +265,11 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
         setName: '',
         timing: 'now',
         channels: [],
-        cost: 0,
-        available: 100,
         setupUrl: `https://app.test/w/${ORG}/settings?tab=sets`,
       });
-      expect(charged).toEqual([]);
     });
 
-    it('with no Set, lists every eligible channel (automatic mode) and charges them', async () => {
+    it('with no Set, lists every eligible channel (automatic mode)', async () => {
       integrations = [
         channel('yt', 'youtube'),
         channel('tt', 'tiktok'),
@@ -313,8 +300,6 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
         picture: 'https://cdn.test/yt.png',
         disabled: false,
       });
-      expect(charged).toEqual([['yt', 'tt']]);
-      expect(info.cost).toBe(14);
     });
 
     it('skips the excluded channels of a Set', async () => {
@@ -326,7 +311,6 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
 
       expect(info.mode).toBe('preset');
       expect(info.channels.map((c) => c.id)).toEqual(['a']);
-      expect(charged).toEqual([['a']]);
     });
 
     it("lists the Set's channels, charges only the usable ones and reports the timing", async () => {
@@ -369,9 +353,6 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
           disabled: true,
         },
       ]);
-      expect(charged).toEqual([['a', 'b']]);
-      expect(info.cost).toBe(14);
-      expect(info.available).toBe(100);
     });
 
     it('is not configured when no channel of the Set is usable', async () => {
@@ -381,8 +362,6 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
       const info = await service.info(ORG);
 
       expect(info.configured).toBe(false);
-      expect(info.cost).toBe(0);
-      expect(charged).toEqual([]);
     });
 
     it('is not configured when the Set holds something that is not post data', async () => {
@@ -417,6 +396,17 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
       const err = await failure(service.buildPostBody(ORG, request));
 
       expect(err?.getStatus()).toBe(409);
+    });
+
+    it('carries the AI edit the phone names at the top of the body, and no field when it names none', async () => {
+      integrations = [channel('a', 'x')];
+      choose([{ id: 'a' }]);
+
+      const named = await service.buildPostBody(ORG, { ...request, aiEditId: 'edit-1' });
+      const unnamed = await service.buildPostBody(ORG, request);
+
+      expect(named.aiEditId).toBe('edit-1');
+      expect('aiEditId' in unnamed).toBe(false);
     });
 
     it('posts now to the usable channels with {title} replaced and the recording as the only media', async () => {
@@ -637,6 +627,133 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
     });
   });
 
+  describe('buildPostBody with one file per ratio (TSP-17)', () => {
+    const files: Record<string, { id: string; path: string }> = {
+      'media-1': { id: 'media-1', path: 'https://cdn.test/video.mp4' },
+      'm-916': { id: 'm-916', path: 'https://cdn.test/9x16.mp4' },
+      'm-45': { id: 'm-45', path: 'https://cdn.test/4x5.mp4' },
+      'm-11': { id: 'm-11', path: 'https://cdn.test/1x1.mp4' },
+    };
+    const request = {
+      media: { id: 'media-1', path: 'https://other.test/ignored.mp4' },
+      title: FILE_NAME,
+    };
+    // the first media of a channel's first value, by channel id
+    const mediaOf = (body: any) =>
+      Object.fromEntries(
+        body.posts.map((p: any) => [p.integration.id, p.value[0].image[0].id])
+      );
+
+    beforeEach(() => {
+      mediaStatus = async (org, id) => {
+        if (org !== ORG || !files[id]) {
+          throw new HttpException('Media not found', 404);
+        }
+        return files[id];
+      };
+      integrations = [
+        channel('yt', 'youtube'),
+        channel('li', 'linkedin'),
+        channel('x', 'x'),
+      ];
+      choose([{ id: 'yt' }, { id: 'li' }, { id: 'x' }]);
+    });
+
+    it('youtube gets the 9:16 file, linkedin the 4:5 and x the 1:1', async () => {
+      const body = await service.buildPostBody(ORG, {
+        ...request,
+        mediaByRatio: {
+          '9:16': { id: 'm-916', path: 'p' },
+          '4:5': { id: 'm-45', path: 'p' },
+          '1:1': { id: 'm-11', path: 'p' },
+        },
+      });
+
+      expect(mediaOf(body)).toEqual({ yt: 'm-916', li: 'm-45', x: 'm-11' });
+      // the path is the workspace's own, never the one the phone sent
+      expect(body.posts[0].value[0].image[0].path).toBe(files['m-916'].path);
+    });
+
+    it('a channel whose ratio is missing takes the first available ratio in fallback order', async () => {
+      const body = await service.buildPostBody(ORG, {
+        ...request,
+        mediaByRatio: { '1:1': { id: 'm-11', path: 'p' }, '4:5': { id: 'm-45', path: 'p' } },
+      });
+
+      // youtube wants 9:16 (missing): fallback 9:16, 4:5 -> 4:5
+      expect(mediaOf(body)).toEqual({ yt: 'm-45', li: 'm-45', x: 'm-11' });
+    });
+
+    it('only the first value of a channel carries the media', async () => {
+      choose([{ id: 'yt', text: ['one', 'two'] }, { id: 'li' }, { id: 'x' }]);
+
+      const body = await service.buildPostBody(ORG, {
+        ...request,
+        mediaByRatio: { '9:16': { id: 'm-916', path: 'p' } },
+      });
+
+      expect(body.posts[0].value.map((v: any) => v.image.length)).toEqual([1, 0]);
+    });
+
+    it('without mediaByRatio the single media goes to every channel', async () => {
+      const body = await service.buildPostBody(ORG, request);
+
+      expect(mediaOf(body)).toEqual({ yt: 'media-1', li: 'media-1', x: 'media-1' });
+    });
+
+    it('an empty mediaByRatio posts the single media everywhere', async () => {
+      const body = await service.buildPostBody(ORG, { ...request, mediaByRatio: {} });
+
+      expect(mediaOf(body)).toEqual({ yt: 'media-1', li: 'media-1', x: 'media-1' });
+    });
+
+    it('a media id of another workspace in mediaByRatio is a 404 MEDIA_NOT_FOUND', async () => {
+      const err = await failure(
+        service.buildPostBody(ORG, {
+          ...request,
+          mediaByRatio: { '9:16': { id: 'foreign', path: 'p' } },
+        })
+      );
+
+      expect(err?.getStatus()).toBe(404);
+      expect((err?.getResponse() as any).code).toBe('MEDIA_NOT_FOUND');
+    });
+
+    it('checks each distinct media id once', async () => {
+      const seen: string[] = [];
+      mediaStatus = async (org, id) => {
+        seen.push(id);
+        return files[id];
+      };
+
+      await service.buildPostBody(ORG, {
+        ...request,
+        mediaByRatio: {
+          '9:16': { id: 'm-916', path: 'p' },
+          '4:5': { id: 'm-916', path: 'p' },
+          '1:1': { id: 'media-1', path: 'p' },
+        },
+      });
+
+      expect(seen.sort()).toEqual(['m-916', 'media-1']);
+    });
+
+    it('instagram and facebook take their Reel ratio (9:16), not the feed ratio', async () => {
+      integrations = [channel('ig', 'instagram'), channel('fb', 'facebook')];
+      choose([{ id: 'ig' }, { id: 'fb' }]);
+
+      const body = await service.buildPostBody(ORG, {
+        ...request,
+        mediaByRatio: {
+          '9:16': { id: 'm-916', path: 'p' },
+          '4:5': { id: 'm-45', path: 'p' },
+        },
+      });
+
+      expect(mediaOf(body)).toEqual({ ig: 'm-916', fb: 'm-916' });
+    });
+  });
+
   describe('buildPostBody with an AI caption (ai.video-captions)', () => {
     const request = {
       media: { id: 'media-1', path: 'https://other.test/ignored.mp4' },
@@ -844,40 +961,6 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
       expect(body.posts.map((p) => p.integration.id)).toEqual(['yt']);
     });
 
-    it.each([
-      [100, ['yt', 'tt', 'gmb1', 'gmb2']],
-      [28, ['yt', 'tt', 'gmb1', 'gmb2']],
-      [21, ['yt', 'tt', 'gmb1']],
-      [14, ['yt', 'tt']],
-      [0, ['yt', 'tt']],
-    ])(
-      'with %s credits (7 a channel) posts to %j: the text channels the credits cannot pay for are left out, never the video channels',
-      async (credits, expected) => {
-        integrations = [
-          channel('yt', 'youtube'),
-          channel('tt', 'tiktok'),
-          channel('gmb1', 'gmb'),
-          channel('gmb2', 'gmb'),
-        ];
-        automatic(['gmb1', 'gmb2']);
-        available = credits;
-        writes();
-
-        const body = await service.buildPostBody(ORG, request);
-
-        expect(body.posts.map((p) => p.integration.id)).toEqual(expected);
-        expect(charged).toEqual([['yt', 'tt', 'gmb1', 'gmb2']]);
-      }
-    );
-
-    it('asks about the credits only when a text channel is in the body', async () => {
-      integrations = [channel('yt', 'youtube')];
-
-      await service.buildPostBody(ORG, request);
-
-      expect(charged).toEqual([]);
-    });
-
     it('409 AUTO_PUBLISH_NOT_CONFIGURED when nothing is left to post', async () => {
       integrations = [channel('yt', 'youtube')];
       applyToPosts.mockResolvedValue([]);
@@ -902,7 +985,7 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
   });
 
   describe('text channels', () => {
-    it('info counts the switched-on text channels in the cost (the most a publish can cost) and not in the channels', async () => {
+    it('info lists the video channels only, not the switched-on text channels', async () => {
       integrations = [channel('yt', 'youtube'), channel('gmb', 'gmb')];
       preset = {
         setId: null,
@@ -916,11 +999,9 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
 
       expect(info.channels.map((c) => c.id)).toEqual(['yt']);
       expect(info.configured).toBe(true);
-      expect(charged).toEqual([['yt', 'gmb']]);
-      expect(info.cost).toBe(14);
     });
 
-    it('info is not configured with a text channel only, and charges nothing', async () => {
+    it('info is not configured with a text channel only', async () => {
       integrations = [channel('gmb', 'gmb')];
       preset = {
         setId: null,
@@ -933,8 +1014,6 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
       const info = await service.info(ORG);
 
       expect(info.configured).toBe(false);
-      expect(info.cost).toBe(0);
-      expect(charged).toEqual([]);
     });
 
     it('lists no text channel with a Set', async () => {
@@ -1375,5 +1454,45 @@ describeDb('api.mobile-auto-publish: AutoPublishPreset (Postgres)', () => {
 
     expect(await repository.getSet(one.orgId, one.a.id)).not.toBeNull();
     expect(await repository.getSet(two.orgId, one.a.id)).toBeNull();
+  });
+});
+
+describe('AutoPublishRequestDto.mediaByRatio (TSP-17)', () => {
+  const errorsOf = (body: Record<string, unknown>) =>
+    validateSync(
+      plainToInstance(AutoPublishRequestDto, {
+        media: { id: 'm', path: 'p' },
+        title: 't',
+        ...body,
+      })
+    );
+
+  it('is optional', () => {
+    expect(errorsOf({})).toHaveLength(0);
+  });
+
+  it('accepts the four ratio keys with { id, path } values', () => {
+    const file = { id: 'm', path: 'p' };
+
+    expect(
+      errorsOf({
+        mediaByRatio: { '9:16': file, '4:5': file, '1:1': file, original: file },
+      })
+    ).toHaveLength(0);
+  });
+
+  it('refuses an unknown key', () => {
+    const errors = errorsOf({
+      mediaByRatio: { '16:9': { id: 'm', path: 'p' } },
+    });
+
+    expect(errors.map((e) => e.property)).toEqual(['mediaByRatio']);
+  });
+
+  it('refuses a value that is not an { id, path } media, and a value that is not an object', () => {
+    expect(errorsOf({ mediaByRatio: { '9:16': { id: 'm' } } })).toHaveLength(1);
+    expect(errorsOf({ mediaByRatio: { '9:16': 'x' } })).toHaveLength(1);
+    expect(errorsOf({ mediaByRatio: 'x' })).toHaveLength(1);
+    expect(errorsOf({ mediaByRatio: [] })).toHaveLength(1);
   });
 });

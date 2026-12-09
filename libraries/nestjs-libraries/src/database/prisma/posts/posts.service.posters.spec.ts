@@ -15,6 +15,10 @@ jest.mock(
   '@gitroom/nestjs-libraries/integrations/refresh.integration.service',
   () => ({ RefreshIntegrationService: class {} })
 );
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/posts/post.limit.service',
+  () => ({ PostLimitService: class {} })
+);
 jest.mock('@gitroom/helpers/utils/sanitize.post.content', () => ({
   sanitizePostContent: (value: string) => value,
   postContentPlainText: (value: string) => value,

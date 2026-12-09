@@ -18,6 +18,7 @@ import { CreditsRepository } from '@gitroom/nestjs-libraries/database/prisma/cre
 import { CreditsService } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
 import { AccountsRepository } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.repository';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
+import { PRICING } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { PricingRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.repository';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { CreditsReconcileRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/reconcile/credits.reconcile.repository';
@@ -48,6 +49,7 @@ const workflowsPath = resolve(
 );
 
 const HOUR = 60 * 60 * 1000;
+const AI_EDIT_COST = PRICING.actions.find((a) => a.key === 'ai.edit.basic')!.cost;
 
 describeRun('creditsReconcileWorkflow (Temporal + Postgres)', () => {
   let prisma: PrismaService;
@@ -105,11 +107,7 @@ describeRun('creditsReconcileWorkflow (Temporal + Postgres)', () => {
       accounts,
       moneyScope
     );
-    await new PricingService(
-      new PricingRepository(new PrismaTransaction(prisma), repo, repo),
-      credits,
-      accounts
-    ).sync();
+    await new PricingService(new PricingRepository(repo)).sync();
 
     connection = await Connection.connect({ address });
     client = new Client({ connection });
@@ -176,7 +174,8 @@ describeRun('creditsReconcileWorkflow (Temporal + Postgres)', () => {
       },
     });
     const accountId = await accounts.getAccountIdForOrganization(org.id);
-    await credits.grant(accountId, { type: 'GRANT', amount: 10 });
+    // One Basic AI edit (a priced action that still exists) held by reserveAi, with room to spare
+    await credits.grant(accountId, { type: 'PLAN', amount: 10 * AI_EDIT_COST });
     return { organizationId: org.id, accountId };
   };
 
@@ -185,7 +184,7 @@ describeRun('creditsReconcileWorkflow (Temporal + Postgres)', () => {
     const key = `ai:${randomUUID()}`;
     await credits.reserve({
       organizationId,
-      actionKey: 'ai.text',
+      actionKey: 'ai.edit.basic',
       idempotencyKey: key,
     });
     await worker.creditLedger.update({

@@ -4,56 +4,25 @@ import {
   ExceptionFilter,
   HttpException,
 } from '@nestjs/common';
-import { AuthorizationActions, Sections, SubscriptionException } from '@gitroom/backend/services/auth/permissions/permission.exception.class';
+import {
+  FeatureRefusal,
+  SubscriptionException,
+} from '@gitroom/backend/services/auth/permissions/permission.exception.class';
 
+// Answers a request whose plan lacks a feature as `{ statusCode, code, feature, requiredPlan, message, url }`; the
+// message is the sentence the pricing file words for the feature.
 @Catch(SubscriptionException)
 export class SubscriptionExceptionFilter implements ExceptionFilter {
   catch(exception: HttpException, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse();
     const status = exception.getStatus();
-    const error: { section: Sections; action: AuthorizationActions } =
-      exception.getResponse() as any;
-
-    const message = getErrorMessage(error);
+    const refusal = exception.getResponse() as FeatureRefusal;
 
     response.status(status).json({
       statusCode: status,
-      message,
+      ...refusal,
       url: process.env.FRONTEND_URL + '/billing',
     });
   }
 }
-
-const getErrorMessage = (error: {
-  section: Sections;
-  action: AuthorizationActions;
-}) => {
-  switch (error.section) {
-    case Sections.POSTS_PER_MONTH:
-      switch (error.action) {
-        default:
-          return 'You have reached the maximum number of posts for your subscription. Please upgrade your subscription to add more posts.';
-      }
-    case Sections.CHANNEL:
-      switch (error.action) {
-        default:
-          return 'You have reached the maximum number of channels for your subscription. Please upgrade your subscription to add more channels.';
-      }
-    case Sections.WEBHOOKS:
-      switch (error.action) {
-        default:
-          return 'You have reached the maximum number of webhooks for your subscription. Please upgrade your subscription to add more webhooks.';
-      }
-    case Sections.VIDEOS_PER_MONTH:
-      switch (error.action) {
-        default:
-          return 'You have reached the maximum number of generated videos for your subscription. Please upgrade your subscription to generate more videos.';
-      }
-    case Sections.CLIPPING_MINUTES:
-      switch (error.action) {
-        default:
-          return 'You have used all the clipping minutes of your subscription for this month. Please upgrade your subscription to clip more videos.';
-      }
-  }
-};

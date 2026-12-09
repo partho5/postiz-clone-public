@@ -1,6 +1,7 @@
 // Activity tracker (api.activity-tracker): checks each uploaded activity and the envelope against the contract, with no Nest or Prisma.
 import { isUUID } from 'class-validator';
 import {
+  TRACKER_DEVICE_TYPES,
   TRACKER_LIMITS,
   TRACKER_META_KEY_RE,
   TRACKER_META_MAX_KEYS,
@@ -59,6 +60,11 @@ export interface CleanEnvelope {
   manufacturer: string | null;
   model: string | null;
   locale: string | null;
+  deviceType: string | null;
+  screenWidth: number | null;
+  screenHeight: number | null;
+  densityDpi: number | null;
+  timeZone: string | null;
 }
 
 // Whether v is a plain object, not null and not an array.
@@ -234,6 +240,7 @@ export function cleanEnvelope(app: unknown, device: unknown): CleanEnvelope {
   const d: Record<string, unknown> = isObject(device) ? device : {};
   const { version, build, package: appPackage } = a;
   const { os, sdk, manufacturer, model, locale } = d;
+  const { deviceType, screenWidth, screenHeight, densityDpi, timeZone } = d;
   return {
     appVersion: cut(version, TRACKER_LIMITS.appVersion),
     appBuild: isIntFrom(build, 0) ? build : null,
@@ -243,5 +250,12 @@ export function cleanEnvelope(app: unknown, device: unknown): CleanEnvelope {
     manufacturer: cut(manufacturer, TRACKER_LIMITS.manufacturer),
     model: cut(model, TRACKER_LIMITS.model),
     locale: cut(locale, TRACKER_LIMITS.locale),
+    deviceType: TRACKER_DEVICE_TYPES.includes(deviceType as string)
+      ? (deviceType as string)
+      : null,
+    screenWidth: isIntFrom(screenWidth, 1) ? screenWidth : null,
+    screenHeight: isIntFrom(screenHeight, 1) ? screenHeight : null,
+    densityDpi: isIntFrom(densityDpi, 1) ? densityDpi : null,
+    timeZone: cut(timeZone, TRACKER_LIMITS.timeZone),
   };
 }

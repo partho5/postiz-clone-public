@@ -37,7 +37,7 @@ export default function DataDeletionPage() {
           </a>{' '}
           from the email address of the account and ask for it to be deleted. The
           operator will confirm by reply once it is done. You can also ask in the
-          same email for the uploaded media and credit records, which the
+          same email for the uploaded media and balance records, which the
           in-app action does not remove.
         </p>
       </section>
@@ -52,12 +52,24 @@ export default function DataDeletionPage() {
           <li>
             Your sign-in is ended. Your email address, name, provider id and
             profile text are replaced by a hash, and your picture, IP address and
-            browser string are removed.
+            browser string are removed. The IP address, country and app or
+            browser string kept with your sign-ins are emptied.
+          </li>
+          <li>
+            The phone app activity records linked to your account are deleted,
+            including those your phone sent before you signed in. Their sessions
+            and your phone&apos;s device record are deleted too, with the IP
+            address, country and device details in them. On a phone that someone
+            else also used, their records are kept, and so is the device record,
+            without your account and email address. Records that were sent
+            without a sign-in and are not linked to your account are not deleted
+            by this action; they are kept for 365 days, and the newest 300
+            records of each phone longer.
           </li>
           <li>
             The workspaces you own are marked deleted and their posts are marked
             deleted and no longer shown or published; the post content, uploaded
-            media and credit records are kept and are not removed by this action.
+            media and balance records are kept and are not removed by this action.
           </li>
           <li>
             The names, identifiers and access tokens of your connected channels

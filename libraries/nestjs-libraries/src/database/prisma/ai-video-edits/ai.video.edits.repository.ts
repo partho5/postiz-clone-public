@@ -20,8 +20,10 @@ export interface NewAiVideoEdit {
   request: Prisma.InputJsonValue;
   // whole seconds of the recording, rounded up: what the credits were held for
   sourceSeconds: number;
-  // the credits held
+  // the credits held (0 for a free re-run)
   cost: number;
+  // the key of the committed charge that pays for a re-run of this recording and level (R15)
+  creditKey?: string;
 }
 
 // What a job changes on its edit.
@@ -81,6 +83,19 @@ export class AiVideoEditsRepository {
   findBySession(organizationId: string, sessionId: string, level: string) {
     return this._edit.model.aiVideoEdit.findFirst({
       where: { organizationId, sessionId, level },
+    });
+  }
+
+  // Every job of a recording at one level, the set-aside ones included (an edit set aside carries `<session>:<reason>:<id>`
+  // as its session), newest first.
+  editsOfRecording(organizationId: string, sessionId: string, level: string) {
+    return this._edit.model.aiVideoEdit.findMany({
+      where: {
+        organizationId,
+        level,
+        OR: [{ sessionId }, { sessionId: { startsWith: `${sessionId}:` } }],
+      },
+      orderBy: { createdAt: 'desc' },
     });
   }
 

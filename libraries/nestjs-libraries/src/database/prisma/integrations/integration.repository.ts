@@ -214,6 +214,81 @@ export class IntegrationRepository {
     });
   }
 
+  // Whether connecting this channel adds one to the workspace: it has no row yet, or only a deleted one.
+  async isNewChannel(org: string, internalId: string) {
+    const channel = await this._integration.model.integration.findUnique({
+      where: { organizationId_internalId: { organizationId: org, internalId } },
+      select: { deletedAt: true },
+    });
+    return !channel || channel.deletedAt !== null;
+  }
+
+  // The enabled, not deleted channels of every workspace of an account (R25).
+  countEnabledForAccount(accountId: string) {
+    return this._integration.model.integration.count({
+      where: {
+        organization: { accountId },
+        disabled: false,
+        deletedAt: null,
+      },
+    });
+  }
+
+  // The not deleted channels, on or off, of the account's workspaces the user is an active member of.
+  channelsOfAccount(accountId: string, userId: string) {
+    return this._integration.model.integration.findMany({
+      where: {
+        organization: {
+          accountId,
+          users: { some: { userId, disabled: false } },
+        },
+        deletedAt: null,
+      },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true,
+        name: true,
+        providerIdentifier: true,
+        disabled: true,
+        organization: { select: { id: true, name: true } },
+      },
+    });
+  }
+
+  // Disables the newest `total` enabled channels of an account across its workspaces; deletes nothing.
+  async disableNewestForAccount(accountId: string, total: number) {
+    const newest = await this._integration.model.integration.findMany({
+      where: {
+        organization: { accountId },
+        disabled: false,
+        deletedAt: null,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: total,
+      select: { id: true },
+    });
+
+    for (const channel of newest) {
+      await this._integration.model.integration.update({
+        where: {
+          id: channel.id,
+        },
+        data: {
+          disabled: true,
+        },
+      });
+    }
+  }
+
+  // Whether the workspace already has this channel, deleted or not (a reconnect).
+  async hasChannel(org: string, internalId: string) {
+    const channel = await this._integration.model.integration.findUnique({
+      where: { organizationId_internalId: { organizationId: org, internalId } },
+      select: { id: true },
+    });
+    return !!channel;
+  }
+
   getIntegrationByInternalId(org: string, internalId: string) {
     return this._integration.model.integration.findFirst({
       where: {

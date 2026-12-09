@@ -2,23 +2,28 @@
 'use client';
 
 // PayPal subscriptions: the plans screen. It lists the tiers the server returns, marks the
-// current one, sends the owner to PayPal to approve, and confirms on return (?subscription_id=…).
+// current one, shows what a change costs and gives (C6) before it sends the owner to PayPal to approve, and
+// confirms a new subscription on return (?subscription_id=…); an upgrade's payment is confirmed by PaypalReturn.
 // The mobile app's upgrade link opens it on a tier (?tier=…): that card is highlighted, and once the
 // plan is confirmed the page says the person may go back to the app.
 import React, { FC, useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import clsx from 'clsx';
 import { Button } from '@gitroom/react/form/button';
-import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { useToaster } from '@gitroom/react/toaster/toaster';
-import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { LoadingComponent } from '@gitroom/frontend/components/layout/loading';
 import { useWorkspaceRouter } from '@gitroom/frontend/components/layout/workspace.navigation';
-import { useModals } from '@gitroom/frontend/components/layout/new-modal';
-import { useIdempotencyKey } from '@gitroom/frontend/components/layout/use.idempotency.key';
-import { TopupDialog } from '@gitroom/frontend/components/billing/topups/topup.dialog';
+import { useBillingPost } from '@gitroom/frontend/components/billing/use.billing.post';
+import { rememberOrder } from '@gitroom/frontend/components/billing/order.trip';
 import {
+  dayText,
+  formatPrice,
+  videosText,
+} from '@gitroom/frontend/components/billing/billing.format';
+import { mutateVideoBalance } from '@gitroom/frontend/components/billing/videos/use.video.balance';
+import {
+  PlanChangePreview,
   PlanSubscription,
   PlanTier,
   usePlans,
@@ -36,16 +41,23 @@ const APP_INTENT_URL =
 
 // What each app feature is called on a plan card; a feature with no name here is not listed.
 const FEATURE_LABELS: Record<string, string> = {
-  crop_9_16: 'Vertical 9:16 crop',
-  floating_cam: 'Floating camera',
-  drawing_board: 'Drawing board',
-  slide_ink: 'Ink on slides',
-  auto_publish: 'Auto publish',
-  crop_4_5: '4:5 crop',
-  crop_1_1: 'Square 1:1 crop',
-  ai_captions: 'AI captions',
+  pen: 'Pen',
+  board: 'Drawing board',
+  website_slide: 'Website slides',
+  youtube_slide: 'YouTube slides',
   bg_replace: 'Background replace',
   bg_custom: 'Custom backgrounds',
+  ai_post_text: 'Post text written for you',
+  calendar: 'Calendar',
+  analytics: 'Analytics',
+  content_plan: 'Content plan',
+  auto_publish: 'Auto publish',
+  ai_agent: 'AI assistant',
+  missed_slot: 'Missed-slot posting',
+  team_members: 'Team members',
+  api: 'API',
+  webhooks: 'Webhooks',
+  plugs: 'Plugs',
 };
 
 // Records that the person is leaving for PayPal from the app's upgrade link.
@@ -66,11 +78,7 @@ const takeUpgradeTrip = () => {
   }
 };
 
-// A price in cents as the tier's currency writes it.
-const formatPrice = (cents: number, currency: string) =>
-  (cents / 100).toLocaleString(undefined, { style: 'currency', currency });
-
-// One tier: its name, price, credits and app features, and the action the owner can take on it. The
+// One tier: its name, price, videos and app features, and the action the owner can take on it. The
 // card the app's link names is highlighted and brought into view.
 const TierCard: FC<{
   tier: PlanTier;
@@ -79,12 +87,13 @@ const TierCard: FC<{
   busy: boolean;
   onSubscribe: (tier: PlanTier) => void;
   onChange: (tier: PlanTier) => void;
-  onCancel: () => void;
-}> = ({ tier, current, highlighted, busy, onSubscribe, onChange, onCancel }) => {
+}> = ({ tier, current, highlighted, busy, onSubscribe, onChange }) => {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const active = current?.status === 'ACTIVE';
-  const isCurrent = !!current && current.tierKey === tier.key && active;
+  const isCurrent = !!current && current.planKey === tier.key && active;
+  // the plan the account moves to at the next charge
+  const isMoving = active && current?.pendingPlanKey === tier.key;
   const features = (tier.features ?? []).filter((key) => FEATURE_LABELS[key]);
 
   // Scrolls to the card the app's link names.
@@ -97,6 +106,7 @@ const TierCard: FC<{
   return (
     <div
       ref={ref}
+      data-testid={`plan-card-${tier.key}`}
       className={clsx(
         'flex flex-col gap-[16px] w-full sm:w-[280px] sm:flex-1 min-w-0 sm:min-w-[220px] bg-newBgColorInner rounded-[12px] p-[20px] border',
         isCurrent ? 'border-btnPrimary' : 'border-newTableBorder',
@@ -105,15 +115,17 @@ const TierCard: FC<{
     >
       <div className="text-[20px] font-[600]">{tier.name}</div>
       <div className="text-[28px] font-[600]">
-        {formatPrice(tier.monthlyPriceCents, tier.currency)}
+        {formatPrice(tier.priceCents, tier.currency)}
         <span className="text-[14px] font-[400] text-textItemBlur">
           {' '}
           / {t('month', 'month')}
         </span>
       </div>
-      <div className="text-textItemBlur">
-        {tier.monthlyCredits} {t('credits_a_month', 'credits a month')}
-      </div>
+      {tier.videos > 0 && (
+        <div className="text-textItemBlur">
+          {tier.videos} {t('videos_a_month', 'videos a month')}
+        </div>
+      )}
       {features.length > 0 && (
         <ul className="flex flex-col gap-[6px] text-[14px] list-disc ps-[18px]">
           {features.map((key) => (
@@ -129,20 +141,37 @@ const TierCard: FC<{
           <div className="text-[14px] text-textItemBlur">
             {t('your_current_plan', 'Your current plan')}
           </div>
-          <Button
-            secondary={true}
-            loading={busy}
-            onClick={onCancel}
-            className="min-h-[44px] w-full"
-          >
-            {t('cancel_plan', 'Cancel plan')}
-          </Button>
+          {current?.pendingPlanKey && (
+            <Button
+              secondary={true}
+              loading={busy}
+              onClick={() => onChange(tier)}
+              className="min-h-[44px] w-full"
+              data-testid={`plan-stay-${tier.key}`}
+            >
+              {t('stay_on_this_plan', 'Stay on this plan')}
+            </Button>
+          )}
         </>
+      ) : isMoving ? (
+        <div
+          className="text-[14px] text-textItemBlur"
+          data-testid={`plan-moving-${tier.key}`}
+        >
+          {current?.currentPeriodEnd
+            ? t('moving_here_on', 'You move to this plan on {{date}}', {
+                date: dayText(current.currentPeriodEnd, {
+                  dateStyle: 'medium',
+                }),
+              })
+            : t('moving_here', 'You move to this plan at the next charge')}
+        </div>
       ) : active ? (
         <Button
           loading={busy}
           onClick={() => onChange(tier)}
           className="min-h-[44px] w-full"
+          data-testid={`plan-change-${tier.key}`}
         >
           {t('switch_to_this_plan', 'Switch to this plan')}
         </Button>
@@ -151,6 +180,7 @@ const TierCard: FC<{
           loading={busy}
           onClick={() => onSubscribe(tier)}
           className="min-h-[44px] w-full"
+          data-testid={`plan-subscribe-${tier.key}`}
         >
           {t('subscribe', 'Subscribe')}
         </Button>
@@ -182,10 +212,72 @@ const statusNote = (
   if (current.status === 'SUSPENDED' || current.status === 'EXPIRED') {
     return t(
       'plan_not_active',
-      'Your subscription is not active. Subscribe again to get your monthly credits.'
+      'Your subscription is not active. Subscribe again to get your monthly videos.'
     );
   }
   return null;
+};
+
+// What changing to a tier costs and gives, before PayPal: the server's sentence and its amounts (C6).
+const ChangeReview: FC<{
+  tier: PlanTier;
+  preview: PlanChangePreview;
+  busy: boolean;
+  onConfirm: () => void;
+  onBack: () => void;
+}> = ({ tier, preview, busy, onConfirm, onBack }) => {
+  const t = useT();
+  return (
+    <div
+      className="flex flex-col gap-[12px] rounded-[12px] border border-btnPrimary p-[16px]"
+      data-testid="plan-review"
+    >
+      <div className="text-[20px] font-[600]">{tier.name}</div>
+      <div data-testid="plan-review-sentence">{preview.sentence}</div>
+      <ul className="flex flex-col gap-[4px] text-textItemBlur">
+        {preview.payNowCents > 0 && (
+          <li data-testid="plan-review-pay-now">
+            {t('pay_now', 'Pay now {{price}}', {
+              price: formatPrice(preview.payNowCents, tier.currency),
+            })}
+          </li>
+        )}
+        {preview.videosNow > 0 && (
+          <li data-testid="plan-review-videos-now">
+            {t('videos_today', 'Videos added today: {{videos}}', {
+              videos: videosText(preview.videosNow),
+            })}
+          </li>
+        )}
+        <li data-testid="plan-review-next-charge">
+          {t('next_charge', 'Next charge {{price}} on {{date}}', {
+            price: formatPrice(preview.nextChargeCents, tier.currency),
+            date: dayText(preview.nextChargeAt, { dateStyle: 'medium' }),
+          })}
+        </li>
+      </ul>
+      <div className="flex flex-wrap gap-[12px]">
+        <Button
+          loading={busy}
+          className="min-h-[44px]"
+          onClick={onConfirm}
+          data-testid="plan-review-confirm"
+        >
+          {preview.payNowCents > 0
+            ? t('continue_to_paypal', 'Continue to PayPal')
+            : t('confirm_change', 'Confirm change')}
+        </Button>
+        <Button
+          secondary={true}
+          className="min-h-[44px]"
+          onClick={onBack}
+          data-testid="plan-review-back"
+        >
+          {t('back', 'Back')}
+        </Button>
+      </div>
+    </div>
+  );
 };
 
 // Tells the person the app has what it needs once the plan is confirmed, with a button back to the app on Android.
@@ -195,7 +287,9 @@ const BackToApp: FC = () => {
   const android = /Android/i.test(navigator.userAgent);
   return (
     <div className="flex flex-col items-start gap-[12px] rounded-[12px] border border-btnPrimary p-[16px]">
-      <div>{t('plan_done_back_to_app', 'Done. You can go back to the app.')}</div>
+      <div>
+        {t('plan_done_back_to_app', 'Done. You can go back to the app.')}
+      </div>
       {android && (
         <Button
           secondary={true}
@@ -208,59 +302,24 @@ const BackToApp: FC = () => {
   );
 };
 
-// The plans screen of the billing page: tiers, the current plan and the owner's subscribe, switch and cancel.
+// The plans screen of the billing page: tiers, the current plan and the owner's subscribe and change.
 export const PlansComponent: FC = () => {
   const t = useT();
-  const fetch = useFetch();
-  const idempotency = useIdempotencyKey();
   const toaster = useToaster();
   const router = useWorkspaceRouter();
-  const modals = useModals();
   const searchParams = useSearchParams();
   const { data, isLoading, mutate } = usePlans();
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const { post, busy, message, setMessage } = useBillingPost();
   const [backToApp, setBackToApp] = useState(false);
+  // the change the owner is looking at before PayPal
+  const [review, setReview] = useState<{
+    tier: PlanTier;
+    preview: PlanChangePreview;
+  } | null>(null);
   const confirmed = useRef(false);
-  // the tier the mobile app's upgrade link names, in any letter case
+  const opened = useRef(false);
+  // the tier the mobile app's upgrade link or the pricing page names, in any letter case
   const tierParam = searchParams.get('tier');
-
-  // Sends one plan action to the server; the server's answer, or null after showing why it failed.
-  const post = useCallback(
-    async (path: string, body?: object) => {
-      setBusy(true);
-      setMessage(null);
-      try {
-        const response = await fetch(path, {
-          method: 'POST',
-          headers: {
-            'Idempotency-Key': idempotency.key(path + JSON.stringify(body)),
-          },
-          ...(body ? { body: JSON.stringify(body) } : {}),
-        });
-        if (response.status < 500) {
-          idempotency.reset();
-        }
-        const answer = await response.json();
-        if (!response.ok) {
-          setMessage(
-            answer?.code === 'NOT_ACCOUNT_OWNER'
-              ? t(
-                  'only_owner_manages_plan',
-                  'Only the account owner can manage the plan. Ask the owner to do it.'
-                )
-              : answer?.message ||
-                  t('plan_action_failed', 'This did not work. Try again.')
-          );
-          return null;
-        }
-        return answer;
-      } finally {
-        setBusy(false);
-      }
-    },
-    [fetch, idempotency, t]
-  );
 
   // The owner returned from PayPal: reads the subscription's state once, then clears the address bar.
   // When the plan is active and the trip began on the app's upgrade link, it says the person may go back
@@ -278,6 +337,7 @@ export const PlansComponent: FC = () => {
         if (takeUpgradeTrip() || searchParams.get('tier')) {
           setBackToApp(true);
         }
+        await mutateVideoBalance();
       }
       await mutate();
       router.replace('/billing');
@@ -288,7 +348,7 @@ export const PlansComponent: FC = () => {
   const subscribe = useCallback(
     async (tier: PlanTier) => {
       const answer = await post('/billing/plans/subscribe', {
-        tierKey: tier.key,
+        planKey: tier.key,
       });
       if (answer?.approveUrl) {
         if (tierParam) {
@@ -300,55 +360,69 @@ export const PlansComponent: FC = () => {
     [post, tierParam]
   );
 
-  // Moves the active subscription to another tier, through PayPal's approval when it asks for one.
-  const change = useCallback(
+  // Asks the server what moving the active subscription to a tier costs and gives, and shows it; nothing
+  // is changed and nobody is sent to PayPal until the owner confirms.
+  const preview = useCallback(
     async (tier: PlanTier) => {
-      const answer = await post('/billing/plans/change', { tierKey: tier.key });
-      if (!answer) {
-        return;
+      const answer = await post('/billing/plans/change/preview', {
+        planKey: tier.key,
+      });
+      if (answer) {
+        setReview({ tier, preview: answer });
       }
-      if (answer.approveUrl) {
-        if (tierParam) {
-          markUpgradeTrip();
-        }
-        window.location.assign(answer.approveUrl);
-        return;
-      }
-      toaster.show(
-        t('plan_change_next_period', 'Your plan changes from the next billing period'),
-        'success'
-      );
-      await mutate();
     },
-    [post, mutate, toaster, t, tierParam]
+    [post]
   );
 
-  // Cancels the subscription after the owner confirms; the plan stays until the paid period ends.
-  const cancel = useCallback(async () => {
+  // The owner confirmed the change: the server moves the plan, through PayPal's approval or payment when one is due.
+  const change = useCallback(async () => {
+    if (!review) {
+      return;
+    }
+    const answer = await post('/billing/plans/change', {
+      planKey: review.tier.key,
+    });
+    if (!answer) {
+      return;
+    }
+    if (answer.approveUrl) {
+      rememberOrder('plan');
+      if (tierParam) {
+        markUpgradeTrip();
+      }
+      window.location.assign(answer.approveUrl);
+      return;
+    }
+    toaster.show(
+      answer.preview?.sentence ?? review.preview.sentence,
+      'success'
+    );
+    setReview(null);
+    await Promise.all([mutate(), mutateVideoBalance()]);
+  }, [post, review, mutate, toaster, tierParam]);
+
+  // A page opened on a plan (the pricing page's link): an active subscriber sees what moving to it costs.
+  useEffect(() => {
     if (
-      !(await deleteDialog(
-        t(
-          'cancel_plan_question',
-          'Your plan stays active until the end of the period you paid for. Cancel it?'
-        ),
-        t('yes_cancel', 'Yes, cancel'),
-        t('cancel_plan', 'Cancel plan')
-      ))
+      opened.current ||
+      !data ||
+      !tierParam ||
+      searchParams.get('subscription_id')
     ) {
       return;
     }
-    if (await post('/billing/plans/cancel')) {
-      await mutate();
+    const tier = data.tiers.find(
+      (item) => item.key.toLowerCase() === tierParam.toLowerCase()
+    );
+    if (
+      tier &&
+      data.current?.status === 'ACTIVE' &&
+      tier.key !== data.current.planKey
+    ) {
+      opened.current = true;
+      preview(tier);
     }
-  }, [post, mutate, t]);
-
-  // Opens the credit pack dialog; the server lets only the account owner buy.
-  const buyCredits = useCallback(() => {
-    modals.openModal({
-      title: t('buy_credits', 'Buy credits'),
-      children: (close) => <TopupDialog onClose={close} />,
-    });
-  }, [modals, t]);
+  }, [data, tierParam, searchParams, preview]);
 
   if (isLoading || !data) {
     return <LoadingComponent />;
@@ -359,13 +433,22 @@ export const PlansComponent: FC = () => {
     <div className="flex flex-col gap-[20px]">
       <div className="flex flex-wrap gap-[12px] sm:gap-[16px] items-start sm:items-center justify-between">
         <div className="text-[24px] font-[600]">{t('plans', 'Plans')}</div>
-        <Button onClick={buyCredits} className="min-h-[44px] sm:min-h-0">
-          {t('buy_credits', 'Buy credits')}
-        </Button>
       </div>
       {backToApp && <BackToApp />}
       {note && <div className="text-textItemBlur">{note}</div>}
-      {message && <div className="text-red-400">{message}</div>}
+      {message && <div data-testid="plans-message">{message}</div>}
+      {review && (
+        <ChangeReview
+          tier={review.tier}
+          preview={review.preview}
+          busy={busy}
+          onConfirm={change}
+          onBack={() => {
+            setReview(null);
+            setMessage(null);
+          }}
+        />
+      )}
       <div className="flex flex-wrap lg:flex-nowrap gap-[16px] sm:gap-[20px]">
         {data.tiers.map((tier) => (
           <TierCard
@@ -377,8 +460,7 @@ export const PlansComponent: FC = () => {
             }
             busy={busy}
             onSubscribe={subscribe}
-            onChange={change}
-            onCancel={cancel}
+            onChange={preview}
           />
         ))}
       </div>

@@ -536,7 +536,10 @@ export class PostsRepository {
     // Keep the existing group instead of rotating it, so open clients
     // (calendar) holding the group stay valid. Used by out-of-band updates
     // (agent / MCP / public API); the dashboard keeps the rotate-and-sweep.
-    keepGroup = false
+    keepGroup = false,
+    // What the daily post limit stamps on the rows (PostLimitService.check): their batch, the AI edit they
+    // publish, and where a post that is not from the calendar comes from
+    stamp?: { batchId: string; aiEditId: string | null; source?: string | null }
   ) {
     const posts: Post[] = [];
     const uuid = uuidv4();
@@ -572,6 +575,13 @@ export class PostsRepository {
         intervalInDays: inter ? +inter : null,
         approvedSubmitForOrder: APPROVED_SUBMIT_FOR_ORDER.NO,
         ...(type === 'create' ? { creationMethod } : {}),
+        ...(stamp
+          ? {
+              batchId: stamp.batchId,
+              aiEditId: stamp.aiEditId,
+              ...(type === 'create' && stamp.source ? { source: stamp.source } : {}),
+            }
+          : {}),
         ...(state === 'update'
           ? {}
           : {

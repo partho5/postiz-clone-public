@@ -11,8 +11,6 @@ import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { AutoPublishRepository } from '@gitroom/nestjs-libraries/database/prisma/auto-publish/auto.publish.repository';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
-import { PublishChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/publish/publish.charging.service';
-import { CreditBalanceService } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.service';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 import {
@@ -28,6 +26,7 @@ import {
   textPostSupported,
 } from '@gitroom/nestjs-libraries/integrations/auto.publish.defaults';
 import { AiCaptionsService } from '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.service';
+import { ratioMediaFor } from '@gitroom/nestjs-libraries/integrations/publish.ratios';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import {
   fitText,
@@ -72,8 +71,6 @@ export interface AutoPublishInfo {
   setName?: string;
   timing?: AutoPublishTiming;
   channels: AutoPublishChannel[];
-  cost: number;
-  available: number;
   setupUrl: string;
 }
 
@@ -92,6 +89,8 @@ export interface AutoPublishPostBody {
   shortLink: boolean;
   date: string;
   tags: unknown[];
+  // The AI edit the recording is, when the phone names it (R27): it posts without using a daily post
+  aiEditId?: string;
   posts: Array<{
     integration: { id: string };
     settings: Record<string, unknown>;
@@ -211,8 +210,6 @@ export class AutoPublishService {
   constructor(
     private _autoPublishRepository: AutoPublishRepository,
     private _integrationService: IntegrationService,
-    private _publishChargingService: PublishChargingService,
-    private _creditBalanceService: CreditBalanceService,
     private _postsService: PostsService,
     private _mediaService: MediaService,
     private _integrationManager: IntegrationManager,
@@ -314,38 +311,24 @@ export class AutoPublishService {
     return (loaded?.textChannels || []).map((c) => c.id);
   }
 
-  // What the phone reads before it uploads: whether auto-publish has a channel to post to, the
-  // channels, the cost of one publish to the usable ones and the credits available. setName is ''
-  // in automatic mode (kept for older app versions, as is setupUrl). The cost also counts the text
-  // channels the workspace switched on, so it is the most a publish can cost (they post only when the
-  // recording has a caption).
+  // What the phone reads before it uploads: whether auto-publish has a channel to post to and the
+  // channels. setName is '' in automatic mode (kept for older app versions, as is setupUrl).
   async info(
     organizationId: string,
     userId?: string
   ): Promise<AutoPublishInfo> {
-    const { available } = await this._creditBalanceService.view(
-      organizationId,
-      userId ?? ''
-    );
     const setupUrl = this.setupUrl(organizationId);
     const loaded = await this.load(organizationId);
     if (!loaded) {
-      return { configured: false, channels: [], cost: 0, available, setupUrl };
+      return { configured: false, channels: [], setupUrl };
     }
     const usable = loaded.channels.filter((c) => !c.disabled);
-    const { amount } = usable.length
-      ? await this._publishChargingService.preview(organizationId, {
-          integrationIds: [...usable, ...loaded.textChannels].map((c) => c.id),
-        })
-      : { amount: 0 };
     return {
       configured: usable.length > 0,
       mode: loaded.mode,
       setName: loaded.setName,
       timing: loaded.timing,
       channels: loaded.channels,
-      cost: amount,
-      available,
       setupUrl,
     };
   }
@@ -356,9 +339,11 @@ export class AutoPublishService {
   // cut to each channel's provider limit, so one long name cannot fail every channel's validation.
   // With `aiCaptionId` the text is the caption's (AiCaptionsService.applyToPosts, before {title} is
   // replaced), the channels that take no video get the text without it, and the text channels the
-  // workspace switched on are added when the credits pay for them. Without it nothing changes.
+  // workspace switched on are added. Without it nothing changes.
   // The `title` the phone sends is a file name and is never the text: without an AI caption the text is
   // 'New video {today's date}'.
+  // With `mediaByRatio` (TSP-17) each video channel's media is the file of its provider's ratio
+  // (ratioMediaFor), so Instagram and Facebook take their Reel ratio from byProvider, not the feed ratios.
   // 409 when auto-publish is not configured (or nothing is left to post), 404 when the media is not the
   // workspace's.
   async buildPostBody(
@@ -371,6 +356,19 @@ export class AutoPublishService {
       throw new AutoPublishNotConfiguredException();
     }
     const media = await this.ownMedia(organizationId, request.media.id);
+    // With `mediaByRatio` each distinct file is checked once (404 like `media`); the channels pick theirs below.
+    const byRatio: Record<string, { id: string; path: string }> = {};
+    const owned = new Map([[media.id, media]]);
+    for (const [ratio, file] of Object.entries(request.mediaByRatio || {})) {
+      if (!file) {
+        continue;
+      }
+      if (!owned.has(file.id)) {
+        owned.set(file.id, await this.ownMedia(organizationId, file.id));
+      }
+      const own = owned.get(file.id)!;
+      byRatio[ratio] = { id: own.id, path: own.path };
+    }
     const name = recordingName();
     // A workspace without posting times has no slot to take, so next_slot publishes now.
     const scheduled =
@@ -384,15 +382,24 @@ export class AutoPublishService {
     const automatic = loaded.mode === 'automatic';
     const entries: AutoPublishPostBody['posts'] = loaded.content.posts
       .filter((p) => usable.some((c) => c.id === p.integration.id))
-      .map((p) => ({
-        integration: { id: p.integration.id },
-        settings: p.settings,
-        value: p.value.map((value, index) => ({
-          content: String(value.content ?? ''),
-          delay: typeof value.delay === 'number' ? value.delay : 0,
-          image: index === 0 ? [{ id: media.id, path: media.path }] : [],
-        })),
-      }));
+      .map((p) => {
+        const file = request.mediaByRatio
+          ? ratioMediaFor(
+              usable.find((c) => c.id === p.integration.id)!.identifier,
+              byRatio,
+              { id: media.id, path: media.path }
+            )
+          : { id: media.id, path: media.path };
+        return {
+          integration: { id: p.integration.id },
+          settings: p.settings,
+          value: p.value.map((value, index) => ({
+            content: String(value.content ?? ''),
+            delay: typeof value.delay === 'number' ? value.delay : 0,
+            image: index === 0 ? [{ id: file.id, path: file.path }] : [],
+          })),
+        };
+      });
 
     // With an AI caption the caption writes each channel's text (where {title} is) and the text-only channels
     // the workspace switched on get a text post; a channel the caption wrote nothing for keeps today's text.
@@ -414,14 +421,10 @@ export class AutoPublishService {
     // A text channel posts only the text the caption wrote for it: one still holding {title} was not reached (the
     // captions service failed), and the recording's name alone is not a post.
     const textIds = texts.map((p) => p.integration.id);
-    const kept = await this.affordable(
-      organizationId,
-      captioned.filter(
-        (p) =>
-          !textIds.includes(p.integration.id) ||
-          p.value[0]?.content !== TITLE_PLACEHOLDER
-      ),
-      textIds
+    const kept = captioned.filter(
+      (p) =>
+        !textIds.includes(p.integration.id) ||
+        p.value[0]?.content !== TITLE_PLACEHOLDER
     );
     if (!kept.length) {
       throw new AutoPublishNotConfiguredException();
@@ -453,6 +456,7 @@ export class AutoPublishService {
       shortLink: loaded.content.shortLink,
       date,
       tags: loaded.content.tags,
+      ...(request.aiEditId ? { aiEditId: request.aiEditId } : {}),
       posts,
     };
   }
@@ -604,36 +608,6 @@ export class AutoPublishService {
       }
       throw err;
     }
-  }
-
-  // The posts without the extra ones (the text channels switched on, by id) that the workspace's credits cannot
-  // pay for on top of the others, so the recording still goes out to its own channels instead of the whole
-  // request being refused for lack of credits. A publish costs the same on every channel, so the last extra
-  // posts are left out first.
-  private async affordable<P extends { integration: { id: string } }>(
-    organizationId: string,
-    posts: P[],
-    extraIds: string[]
-  ) {
-    const extra = posts.filter((p) => extraIds.includes(p.integration.id));
-    if (!extra.length) {
-      return posts;
-    }
-    const [{ amount }, { available }] = await Promise.all([
-      this._publishChargingService.preview(organizationId, {
-        integrationIds: posts.map((p) => p.integration.id),
-      }),
-      this._creditBalanceService.view(organizationId, ''),
-    ]);
-    if (amount <= available) {
-      return posts;
-    }
-    // how many channels the credits pay for, the others' first
-    const paid = Math.floor(available / (amount / posts.length));
-    const dropped = extra.slice(
-      Math.max(0, paid - (posts.length - extra.length))
-    );
-    return posts.filter((p) => !dropped.includes(p));
   }
 
   // The channel's settings with its `title` filled by the recording's name when the channel's

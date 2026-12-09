@@ -3,7 +3,7 @@
  */
 // Brand profile, the Settings "Brand" tab and the "New brand" dialog: an admin saves the
 // typed fields and the profile, another member sees it read-only, a refused save names its fields,
-// and the dialog holds its Create control until the cost has loaded. Run from the repo root:
+// and the dialog holds its Create control until there is a name. Run from the repo root:
 //   npx jest -c libraries/nestjs-libraries/jest.config.cjs --roots '<rootDir>/apps/frontend/src' \
 //     --transform '{"^.+\\.tsx?$":["ts-jest",{"isolatedModules":true,"tsconfig":{"jsx":"react-jsx","esModuleInterop":true}}]}' \
 //     brand.profile
@@ -21,7 +21,6 @@ const calls: Array<{
 let answers: (path: string, method: string) => Response;
 const toasts: Array<[string, string]> = [];
 let role = 'ADMIN';
-let cost: { amount: number } | undefined;
 
 jest.mock('@gitroom/helpers/utils/custom.fetch', () => ({
   // A fetch that records each call and answers it from `answers`.
@@ -132,23 +131,6 @@ jest.mock(
       // Renews the key after an answer; a no-op here.
       reset: () => {},
     }),
-  }),
-  { virtual: true }
-);
-jest.mock(
-  '@gitroom/frontend/components/credits/cost/use.action.cost',
-  () => ({
-    // The price of `brand.create` as the test has it loaded, or still loading.
-    useActionCost: () => ({ data: cost }),
-  }),
-  { virtual: true }
-);
-jest.mock(
-  '@gitroom/frontend/components/credits/cost/action.cost.note',
-  () => ({
-    // Names the action whose cost the dialog shows.
-    ActionCostNote: (props: any) =>
-      createElement('div', null, `cost note: ${props.actionKey}`),
   }),
   { virtual: true }
 );
@@ -269,25 +251,20 @@ describe('NewBrandDialog', () => {
   beforeEach(() => {
     calls.length = 0;
     toasts.length = 0;
-    cost = undefined;
   });
 
-  it('shows the brand.create cost note and holds Create until the cost has loaded', async () => {
+  it('holds Create until there is a name', () => {
     answers = () => reply(201, { id: 'new' });
     mount(NewBrandDialog, { onClose: () => {} });
-    fireEvent.change(screen.getByLabelText('Name'), {
-      target: { value: 'Fresh' },
-    });
 
-    expect(screen.getByText('cost note: brand.create')).toBeTruthy();
     expect((screen.getByText('Create brand') as HTMLButtonElement).disabled).toBe(
       true
     );
   });
 
-  it('sends the name, colour and the browser time zone, and says so when the credits are short', async () => {
-    cost = { amount: 3 };
-    answers = () => reply(402, { statusCode: 402, code: 'INSUFFICIENT_CREDITS' });
+  it('sends the name, colour and the browser time zone, and shows the server sentence on a 402', async () => {
+    answers = () =>
+      reply(402, { statusCode: 402, message: 'The server says why.' });
     mount(NewBrandDialog, { onClose: () => {} });
     fireEvent.change(screen.getByLabelText('Name'), {
       target: { value: 'Fresh' },
@@ -295,7 +272,7 @@ describe('NewBrandDialog', () => {
 
     fireEvent.click(screen.getByText('Create brand'));
 
-    await screen.findByText('You do not have enough credits to create a brand.');
+    await screen.findByText('The server says why.');
     const post = calls.find((call) => call.method === 'POST')!;
     expect(post.path).toBe('/brands');
     expect(JSON.parse(post.body!)).toEqual({

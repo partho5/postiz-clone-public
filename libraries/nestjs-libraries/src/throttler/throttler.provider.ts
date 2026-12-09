@@ -5,6 +5,7 @@ import {
   MOBILE_UPLOAD_PURPOSE_AUDIO,
   MOBILE_UPLOAD_PURPOSE_EDIT_PROXY,
 } from '@gitroom/nestjs-libraries/dtos/mobile-upload/mobile.upload.create.dto';
+import { clientIpOf } from '@gitroom/nestjs-libraries/user/client.ip';
 
 const isPublicComment = (method: string, url: string) =>
   method === 'POST' && /^\/public\/posts\/[^/]+\/comments/.test(url);
@@ -56,10 +57,7 @@ export class ThrottlerBehindProxyGuard extends ThrottlerGuard {
     req: Record<string, any>
   ): Promise<string> {
     if (!req.org) {
-      const forwarded = String(req.headers?.['x-forwarded-for'] || '')
-        .split(',')[0]
-        .trim();
-      return 'ip_' + (forwarded || req.ip || 'unknown');
+      return 'ip_' + (clientIpOf(req) ?? 'unknown');
     }
 
     if (isPublicUploadCreation(req.method, req.url)) {
@@ -93,14 +91,13 @@ export class ThrottlerBehindProxyGuard extends ThrottlerGuard {
   }
 }
 
-// route-level guard for public endpoints, keyed by the client address the
-// proxy forwards rather than the org the global guard expects
+// route-level guard for public endpoints, keyed by the client address behind
+// our proxies rather than the org the global guard expects
 @Injectable()
 export class ThrottlerRealIpGuard extends ThrottlerGuard {
   protected override async getTracker(
     req: Record<string, any>
   ): Promise<string> {
-    const forwarded = String(req.headers?.['x-forwarded-for'] || '');
-    return forwarded.split(',')[0].trim() || req.ip;
+    return clientIpOf(req) ?? 'unknown';
   }
 }

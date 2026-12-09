@@ -135,6 +135,19 @@ export const localToday = (now: Date, timeZone: string) => {
   }
 };
 
+// The offset of a time zone at an instant, in minutes; a zone this runtime does not know reads as UTC.
+export const zoneOffsetMinutes = (instant: Date, timeZone: string) => {
+  try {
+    const name = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' })
+      .formatToParts(instant)
+      .find((part) => part.type === 'timeZoneName')?.value;
+    const match = /([+-])(\d{2}):(\d{2})/.exec(name ?? '');
+    return match ? (match[1] === '-' ? -1 : 1) * (+match[2] * 60 + +match[3]) : 0;
+  } catch {
+    return 0;
+  }
+};
+
 // A date moved by `n` days (negative goes back), by UTC math on its parts so no time zone or daylight saving shifts it.
 export const addDays = (date: string, n: number) =>
   new Date(utcOf(date) + n * DAY_MS).toISOString().slice(0, 10);

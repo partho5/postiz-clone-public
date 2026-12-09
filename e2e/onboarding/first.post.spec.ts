@@ -12,9 +12,6 @@ import { logSize, mailedCode } from '../support/session.fixture';
 // The budget the goal sets for the whole run
 const BUDGET_MS = 120_000;
 
-// Credits an account holds for the test, so the post can reserve its price
-const GRANTED_CREDITS = 10_000;
-
 test('a new person schedules a first post within two minutes of signing in', async ({
   page,
   db,
@@ -65,14 +62,10 @@ test('a new person schedules a first post within two minutes of signing in', asy
         token: 'first-post-token',
       },
     });
-    await worker.creditBucket.create({
-      data: {
-        accountId: accountId!,
-        type: 'GRANT',
-        initial: GRANTED_CREDITS,
-        remaining: GRANTED_CREDITS,
-        grantKey: `e2e:${randomUUID()}`,
-      },
+    // A paid post plan, so the account may schedule a post at all (the free plan cannot)
+    await worker.account.update({
+      where: { id: accountId! },
+      data: { planKey: 'POST_1' },
     });
     await page.reload();
     lap('channel');

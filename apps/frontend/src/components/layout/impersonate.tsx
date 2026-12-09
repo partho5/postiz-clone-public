@@ -281,9 +281,7 @@ const SwitchUser = () => {
           .filter((org: any) => org?.user?.id === curr?.user?.id)
           .map(
             (org: any) =>
-              `${org?.organization?.name} (${org?.role} / ${
-                org?.organization?.subscription?.subscriptionTier || 'FREE'
-              })`
+              `${org?.organization?.name} (${org?.role})`
           )
           .join(', '),
       }));
@@ -473,7 +471,6 @@ export const ImpersonateUsers = () => {
         email: curr?.user?.email,
         orgName: curr?.organization?.name,
         role: curr?.role,
-        tier: curr?.organization?.subscription?.subscriptionTier || 'FREE',
       }),
       []
     );
@@ -507,7 +504,7 @@ export const ImpersonateUsers = () => {
               >
                 {t('user_1', 'user:')}
                 {user?.id?.split('-')?.at(-1)} - {user?.name} - {user?.email}{' '}
-                - {user?.orgName} ({user?.role} / {user?.tier})
+                - {user?.orgName} ({user?.role})
               </div>
             ))}
           </div>

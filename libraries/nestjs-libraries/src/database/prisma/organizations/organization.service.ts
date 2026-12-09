@@ -5,7 +5,6 @@ import { OrganizationRepository } from '@gitroom/nestjs-libraries/database/prism
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
 import { AddTeamMemberDto } from '@gitroom/nestjs-libraries/dtos/settings/add.team.member.dto';
 import { AdminAddTeamMemberDto } from '@gitroom/nestjs-libraries/dtos/settings/admin.add.team.member.dto';
-import { pricing } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import dayjs from 'dayjs';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
@@ -130,17 +129,6 @@ export class OrganizationService {
   }
 
   async addTeamMemberByEmail(org: Organization, body: AdminAddTeamMemberDto) {
-    const tier =
-      // @ts-ignore
-      org?.subscription?.subscriptionTier || 'ULTIMATE';
-
-    if (!pricing[tier].team_members) {
-      throw new HttpException(
-        'The organization plan does not include team members',
-        400
-      );
-    }
-
     const users = await this._organizationRepository.getUsersByEmail(
       body.email
     );

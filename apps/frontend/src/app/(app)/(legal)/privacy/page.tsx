@@ -40,6 +40,41 @@ export default function PrivacyPage() {
             enabled.
           </li>
           <li>
+            What you do in the phone app, also before you sign in: the screens
+            you open, the buttons you tap, the settings you change, how
+            recordings, edits and posts end, errors and crashes, a device id,
+            and the phone model, Android version, language and app version. When
+            you are signed in, these records, and earlier ones from the same
+            phone that no account has yet, are linked to your account, and your
+            email address is stored in the phone&apos;s device record. Records
+            are kept for 365 days. The newest 300 records of each phone, and its
+            device record, are kept longer. When you delete your account, the
+            records linked to it are deleted.
+          </li>
+          <li>
+            With every sign-in, and every time the phone app uploads its
+            activity, also before you sign in: the IP address the request came
+            from, the country of that address and the app or browser string. The
+            phone app also sends the device type, screen size and density, and
+            time zone name. The IP address, country and app or browser string
+            are emptied after 90 days; for a sign-in, 90 days after it was last
+            used. The device type, screen size and density, and time zone name
+            are emptied after 90 days without an upload from the phone. The
+            country is looked up on our own server, without sending your address
+            to anyone, with{' '}
+            <a className="underline" href="https://db-ip.com">
+              IP Geolocation by DB-IP
+            </a>{' '}
+            (
+            <a
+              className="underline"
+              href="https://creativecommons.org/licenses/by/4.0/"
+            >
+              CC BY 4.0
+            </a>
+            ).
+          </li>
+          <li>
             Your brands, scheduled and published posts, and the media you upload.
           </li>
           <li>
@@ -48,8 +83,8 @@ export default function PrivacyPage() {
             analytics for you.
           </li>
           <li>
-            Your credit balance and a ledger of every credit granted, reserved and
-            spent, and your payment records.
+            Your video balance and a history of every video added, held and used,
+            and your payment records.
           </li>
           <li>
             The prompts you send to the AI tools and the results they return.
@@ -81,9 +116,7 @@ export default function PrivacyPage() {
             you make are sent to the platform of each channel.
           </li>
           <li>
-            Payments: PayPal receives your plan and top-up payments. In a mobile
-            app, in-app subscriptions are handled by the Apple App Store or
-            Google Play and reported to us through RevenueCat.
+            Payments: PayPal receives your plan and video payments.
           </li>
           <li>
             Sign-in: if you sign in with Google, GitHub, Apple, Farcaster

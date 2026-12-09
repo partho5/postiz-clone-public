@@ -1,9 +1,8 @@
 // AI video editing (ai.video-editing): the AI edit jobs of a workspace. The phone asks for an edit of a recording at
 // one level: the credits for its started 3-minute blocks are held, and a workflow gets the words (from a READY
 // caption, else by transcribing the uploaded speech audio), plans the edit with the pure planner core, validates it
-// and commits the credits (or gives them back when no plan was made). A caption it reuses has its held credits given
-// back once the plan is made (the transcript is paid for in the edit). The workflow's steps are the `...Edit` methods
-// at the end, one per activity. The server never touches video: the phone renders the plan.
+// and commits the credits (or gives them back when no plan was made). The transcript is part of the edit and costs
+// nothing of its own. The workflow's steps are the `...Edit` methods at the end, one per activity. The server never touches video: the phone renders the plan.
 import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
@@ -20,7 +19,6 @@ import {
 } from '@gitroom/nestjs-libraries/ai-video-edit/assets/edit.assets.service';
 import { CONTRACT_MASTER } from '@gitroom/nestjs-libraries/ai-video-edit/v2/data/contract.master';
 import {
-  EDIT_LEVELS,
   EditLevel,
   LEVEL_RULES,
   EditRequest,
@@ -108,8 +106,12 @@ import {
   bundleOf,
   requestForTrace,
 } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.bundle';
-import { AiCaptionsService } from '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.service';
-import { AiChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
+import {
+  AiChargingService,
+  AiEditQuote,
+  editChargeKey,
+  editCreditsKey,
+} from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
 import { AiVideoEditCreateDto } from '@gitroom/nestjs-libraries/dtos/ai-video-edits/ai.video.edit.create.dto';
 import { AiVideoEditRenderReportDto } from '@gitroom/nestjs-libraries/dtos/ai-video-edits/ai.video.edit.render.report.dto';
 import {
@@ -177,7 +179,7 @@ const FAILED_TEXT = 'The AI edit could not be made for this recording.';
 const AUDIO_FAILED_TEXT = 'The audio of this recording could not be transcribed.';
 const NO_SPEECH_TEXT = 'No speech was found in this recording.';
 const NOT_STARTED_TEXT = 'The AI edit could not be started.';
-const HOLD_FAILED_TEXT = 'The credits for the AI edit could not be held.';
+const HOLD_FAILED_TEXT = 'The video for the AI edit could not be set aside.';
 // The error code an edit whose credit hold was refused is kept FAILED with (TSD-02).
 const HOLD_FAILED_CODE = 'credits_hold_failed';
 
@@ -198,8 +200,8 @@ export interface AiVideoEditView {
   assets?: PlanAsset[];
 }
 
-// What each level costs this workspace for one length of recording.
-export type AiVideoEditQuote = Record<EditLevel, number>;
+// What each level costs this workspace for one length of recording (contract C2).
+export type AiVideoEditQuote = AiEditQuote;
 
 // An error of the edit routes, in the public API's shape { statusCode, code, message }.
 export class AiVideoEditsException extends HttpException {
@@ -216,9 +218,6 @@ export class AiVideoEditsStop extends ApplicationFailure {
     super(message, 'ai_video_edit_stop', true);
   }
 }
-
-// The idempotency key of the credits held for an edit: its id, so the job holds them once.
-const creditsKey = (editId: string) => `ai:edit:${editId}`;
 
 // The id of the workflow that runs an edit.
 export const workflowIdOf = (editId: string) => `ai_video_edit_${editId}`;
@@ -300,7 +299,6 @@ export class AiVideoEditsService {
     private _editLlm: EditLlmService,
     private _brands: BrandsService,
     private _assets: EditAssetsService,
-    private _aiCaptions: AiCaptionsService,
     private _trace: TraceService,
     private _stages: AiVideoEditStageRepository
   ) {}
@@ -401,7 +399,10 @@ export class AiVideoEditsService {
     }
 
     const seconds = chargedSeconds(sourceSeconds);
-    const cost = await this.costOf(orgId, body.level, seconds);
+    // The same level of the same recording run again (a crash, a retry) is free (R15): it points at the charge of the
+    // earlier run that was committed. Another level is a new edit.
+    const paidKey = await this.committedChargeOf(orgId, body.sessionId, body.level);
+    const cost = paidKey ? 0 : await this.costOf(orgId, body.level, seconds);
     const data: NewAiVideoEdit = {
       organizationId: orgId,
       userId,
@@ -414,6 +415,7 @@ export class AiVideoEditsService {
       request: body.request as unknown as Prisma.InputJsonValue,
       sourceSeconds: seconds,
       cost,
+      ...(paidKey ? { creditKey: paidKey } : {}),
     };
     const edit = await this._aiVideoEditsRepository.createEdit(data);
     if (!edit) {
@@ -473,15 +475,17 @@ export class AiVideoEditsService {
 
     let hold: { id?: string } | undefined;
     try {
-      hold = await this._aiChargingService.reserve({
-        organizationId: orgId,
-        userId,
-        kind: 'edit',
-        editLevel: body.level,
-        quantity: seconds,
-        idempotencyKey: creditsKey(edit.id),
-        metadata: { route: 'ai-edits' },
-      });
+      hold = paidKey
+        ? undefined
+        : await this._aiChargingService.reserve({
+            organizationId: orgId,
+            userId,
+            kind: 'edit',
+            editLevel: body.level,
+            quantity: seconds,
+            idempotencyKey: editCreditsKey(edit.id),
+            metadata: { route: 'ai-edits', editId: edit.id },
+          });
     } catch (err) {
       // Nothing is held, so the job never starts: it is kept FAILED and set aside, so the recording may ask again (402
       // passes on as it came). Nothing else runs on it: no credits to give back, no workflow, no upload deleted.
@@ -500,7 +504,7 @@ export class AiVideoEditsService {
         payload: {
           status: 'PENDING',
           cost,
-          credit_key_id: creditsKey(edit.id),
+          credit_key_id: editChargeKey(edit),
           holdId: hold?.id ?? null,
           workflowId: workflowIdOf(edit.id),
         },
@@ -510,7 +514,7 @@ export class AiVideoEditsService {
 
     try {
       // the flow v2 request (guide D6.14) gets its own versioned workflow, every other request today's
-      await client.workflow.start(v2 ? 'aiVideoEditWorkflowV200' : 'aiVideoEditWorkflowV101', {
+      await client.workflow.start(v2 ? 'aiVideoEditWorkflowV201' : 'aiVideoEditWorkflowV101', {
         workflowId: workflowIdOf(edit.id),
         taskQueue: 'main',
         args: [v2 ? { editId: edit.id, level: body.level, switches: body.request.switches } : { editId: edit.id }],
@@ -796,15 +800,23 @@ export class AiVideoEditsService {
     });
   }
 
-  // What an edit of a recording this many seconds long costs this workspace now, at every level.
-  async quote(orgId: string, seconds: number): Promise<AiVideoEditQuote> {
-    const charged = chargedSeconds(seconds);
-    const costs = await Promise.all(
-      EDIT_LEVELS.map((level) => this.costOf(orgId, level, charged))
-    );
-    return Object.fromEntries(
-      EDIT_LEVELS.map((level, index) => [level, costs[index]])
-    ) as AiVideoEditQuote;
+  // What an edit of a recording this many seconds long costs this workspace now, at every level, and what it can
+  // spend (contract C2). The same count of blocks the charge uses.
+  quote(orgId: string, seconds: number): Promise<AiVideoEditQuote> {
+    return this._aiChargingService.editQuote(orgId, chargedSeconds(seconds));
+  }
+
+  // The key of the committed charge of an earlier edit of this recording at this level, or undefined when there is
+  // none (a first run, or earlier runs that failed and gave their credits back).
+  private async committedChargeOf(orgId: string, sessionId: string, level: string) {
+    const earlier = await this._aiVideoEditsRepository.editsOfRecording(orgId, sessionId, level);
+    for (const edit of earlier) {
+      const key = editChargeKey(edit);
+      if (await this._aiChargingService.isCommitted(orgId, key)) {
+        return key;
+      }
+    }
+    return undefined;
   }
 
   // The first activity: gets the words of the recording, from its caption or by transcribing its audio, and keeps
@@ -1277,8 +1289,7 @@ export class AiVideoEditsService {
 
   // The last activity: checks the plan for what the phone may draw badly (`client_check`), commits the credits (the plan
   // was made, so the customer got what they were held for), marks the job READY with the exact body the phone will be
-  // served (`delivered`, traced as `deliver`), gives back the credits of the caption it reused and deletes the uploads
-  // it read. With `AI_EDIT_CLIENT_CHECK_BLOCK=1` a plan the phone cannot draw at all (an unknown effect, look, zone or
+  // served (`delivered`, traced as `deliver`) and deletes the uploads it read. With `AI_EDIT_CLIENT_CHECK_BLOCK=1` a plan the phone cannot draw at all (an unknown effect, look, zone or
   // asset, an item with no time range) is not delivered: the credits are given back and the job is FAILED; by default the
   // findings are only kept. Nothing happens to a job that ended without a plan.
   async finishEdit(editId: string) {
@@ -1315,7 +1326,6 @@ export class AiVideoEditsService {
     if (!foundReady) {
       await this.traceUsage(edit);
     }
-    await this.includeCaption(edit);
     await this.removeUploads(edit);
   }
 
@@ -1379,9 +1389,6 @@ export class AiVideoEditsService {
       );
       await this.trace(edit, { step: 'fail', kind: 'error', ok: false, payload: failure });
       await this.traceUsage(edit, log);
-      if (planned) {
-        await this.includeCaption(edit);
-      }
     }
     await this.removeUploads(edit);
   }
@@ -2088,18 +2095,8 @@ export class AiVideoEditsService {
         `Could not settle the credits of edit ${id}: ${(err as Error).message}`
       );
     }
-    if (planned) {
-      await this.includeCaption(edit);
-    }
     await this.removeUploads(edit);
     return next.status;
-  }
-
-  // The edit that reused a caption has the transcript's held credits given back (the caption is INCLUDED); never fails.
-  private includeCaption(edit: { organizationId: string; aiCaptionId: string | null }) {
-    return edit.aiCaptionId
-      ? this._aiCaptions.includeInEdit(edit.organizationId, edit.aiCaptionId)
-      : undefined;
   }
 
   // What an edit at this level of a recording this many whole seconds long costs this workspace now.
@@ -2282,15 +2279,24 @@ export class AiVideoEditsService {
   // always goes with the key. `reason` is the code of why this way (`plan_made`, `no_speech`, `no_plan`, ...), written
   // to the trace with what was settled; a settle that fails is traced as an error and rethrown, as before.
   private async settle(
-    edit: { id: string; sessionId: string; organizationId: string },
+    edit: { id: string; sessionId: string; organizationId: string; creditKey: string | null },
     ok: boolean,
     reason: string,
     requestId?: string
   ) {
     const started = Date.now();
+    // a free re-run (R15) holds nothing: the charge it points at is committed and stays so
+    if (edit.creditKey) {
+      await this.trace(
+        edit,
+        { step: 'settle', kind: 'decision', payload: { decision: 'reused_charge', reason_code: reason, credit_key_id: edit.creditKey } },
+        requestId
+      );
+      return;
+    }
     try {
       await this._aiChargingService.finish(
-        creditsKey(edit.id),
+        editCreditsKey(edit.id),
         ok ? { ok: true } : { ok: false },
         edit.organizationId
       );
@@ -2305,7 +2311,7 @@ export class AiVideoEditsService {
         kind: 'output',
         durationMs: Date.now() - started,
         ok: true,
-        payload: { action_kind: ok ? 'commit' : 'release', credit_key_id: creditsKey(edit.id) },
+        payload: { action_kind: ok ? 'commit' : 'release', credit_key_id: editChargeKey(edit) },
       },
       requestId
     );

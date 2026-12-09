@@ -15,8 +15,6 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { object, string } from 'zod';
 import { Select } from '@gitroom/react/form/select';
 import { LoadingComponent } from '@gitroom/frontend/components/layout/loading';
-import { AiCostLine } from '@gitroom/frontend/components/credits/cost/ai.cost.line';
-import { useAiCost } from '@gitroom/frontend/components/credits/cost/use.ai.cost';
 
 const aspectRatio = [
   { key: 'portrait', value: 'Portrait' },
@@ -105,8 +103,6 @@ const HeygenProviderComponent = () => {
   const send = useThirdPartySubmit();
   const [hideVoiceGenerator, setHideVoiceGenerator] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
-  // Generating the voice text is one text request; the button waits until the server has stated the cost.
-  const voiceCost = useAiCost({ kind: 'text' });
 
   const form = useForm({
     values: {
@@ -199,11 +195,9 @@ const HeygenProviderComponent = () => {
           <div className="text-lg mb-3">Voice to generate</div>
           {!hideVoiceGenerator && (
             <div className="flex items-center gap-[12px]">
-              <AiCostLine estimate={voiceCost.data} error={voiceCost.error} />
               <Button
                 onClick={generateVoice}
                 loading={voiceLoading}
-                disabled={!voiceCost.data}
                 className="flex-1"
               >
                 Generate Voice From My Post Text

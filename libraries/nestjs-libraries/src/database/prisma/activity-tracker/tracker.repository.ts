@@ -34,10 +34,26 @@ export type TrackerSessionRow = {
   activityCount: number;
   errorCount: number;
   appBuild: number | null;
+  ip: string | null;
+  country: string | null;
+  userAgent: string | null;
 };
 
 // The features left out of the top features: the screens and the app going to the background or coming back.
 const HIDDEN_FEATURES = ['screen', 'app_foreground', 'app_background'];
+
+// The audience columns of a session and of a device, emptied.
+const NO_SESSION_AUDIENCE = { ip: null, country: null, userAgent: null };
+const NO_DEVICE_AUDIENCE = {
+  deviceType: null,
+  screenWidth: null,
+  screenHeight: null,
+  densityDpi: null,
+  timeZone: null,
+};
+
+// The rows that are not this user's: another account's, or nobody's.
+const notOf = (userId: string) => [{ userId: null }, { userId: { not: userId } }];
 
 // The columns of an activity row as the log reads it. The error stack and causes are left out: the detail call loads them.
 const ACTIVITY_ROW_SELECT = {
@@ -106,6 +122,11 @@ export class TrackerRepository implements PersonReads {
       manufacturer: envelope.manufacturer ?? undefined,
       model: envelope.model ?? undefined,
       locale: envelope.locale ?? undefined,
+      deviceType: envelope.deviceType ?? undefined,
+      screenWidth: envelope.screenWidth ?? undefined,
+      screenHeight: envelope.screenHeight ?? undefined,
+      densityDpi: envelope.densityDpi ?? undefined,
+      timeZone: envelope.timeZone ?? undefined,
     };
     await this._device.model.trackerDevice.upsert({
       where: { deviceId },
@@ -161,16 +182,7 @@ export class TrackerRepository implements PersonReads {
     });
   }
 
-  // The email of a user, or null when there is no such user.
-  async userEmail(userId: string) {
-    const user = await this._user.model.user.findUnique({
-      where: { id: userId },
-      select: { email: true },
-    });
-    return user?.email ?? null;
-  }
-
-  // The user with this id, or whose email is this (any case), for the video timeline's header; null when none.
+  // The user with this id, or whose email is this (any case), unless the account is deleted; null when none.
   findUser(by: { id: string } | { email: string }) {
     return this._user.model.user.findFirst({
       where: {
@@ -339,7 +351,8 @@ export class TrackerRepository implements PersonReads {
     }));
   }
 
-  // The user with this id (deleted ones too: their log is kept), for the log of one person; null when none.
+  // The user with this id (deleted ones too: the server rows of their videos are kept), for the log of one person;
+  // null when none.
   userById(id: string) {
     return this._user.model.user.findUnique({
       where: { id },
@@ -658,5 +671,145 @@ export class TrackerRepository implements PersonReads {
     await this._session.model.trackerSession.deleteMany({
       where: { key: { in: keys } },
     });
+  }
+
+  // Empties the audience info of the sessions started before `before` and of the devices that have not uploaded since.
+  async clearAudienceBefore(before: Date) {
+    await this._session.model.trackerSession.updateMany({
+      where: {
+        startedAt: { lt: before },
+        OR: [{ ip: { not: null } }, { userAgent: { not: null } }],
+      },
+      data: NO_SESSION_AUDIENCE,
+    });
+    await this._device.model.trackerDevice.updateMany({
+      where: {
+        lastSeenAt: { lt: before },
+        OR: [
+          { deviceType: { not: null } },
+          { screenWidth: { not: null } },
+          { screenHeight: { not: null } },
+          { densityDpi: { not: null } },
+          { timeZone: { not: null } },
+        ],
+      },
+      data: NO_DEVICE_AUDIENCE,
+    });
+  }
+
+  // The devices whose record or one of whose sessions names the user.
+  async deviceIdsNaming(userId: string) {
+    const [devices, sessions] = await Promise.all([
+      this._device.model.trackerDevice.findMany({
+        where: { userId },
+        select: { deviceId: true },
+      }),
+      this._session.model.trackerSession.findMany({
+        where: { userId },
+        distinct: ['deviceId'],
+        select: { deviceId: true },
+      }),
+    ]);
+    return [...devices, ...sessions].map((row) => row.deviceId);
+  }
+
+  // The keys of the user's sessions.
+  async sessionKeysOfUser(userId: string) {
+    const rows = await this._session.model.trackerSession.findMany({
+      where: { userId },
+      select: { key: true },
+    });
+    return rows.map((row) => row.key);
+  }
+
+  // The session keys of the activities this filter keeps.
+  async sessionKeysOf(where: Prisma.TrackerActivityWhereInput) {
+    const rows = await this._activity.model.trackerActivity.findMany({
+      where,
+      distinct: ['sessionKey'],
+      select: { sessionKey: true },
+    });
+    return rows.map((row) => row.sessionKey);
+  }
+
+  // The keys, out of `keys`, of the sessions that hold an activity that is not this user's: not under their id and not
+  // among the anonymous rows that are theirs.
+  async sessionKeysSharedWith(
+    keys: string[],
+    userId: string,
+    anonymous: Prisma.TrackerActivityWhereInput
+  ) {
+    const rows = await this._activity.model.trackerActivity.findMany({
+      where: { sessionKey: { in: keys }, OR: notOf(userId), NOT: anonymous },
+      distinct: ['sessionKey'],
+      select: { sessionKey: true },
+    });
+    return rows.map((row) => row.sessionKey);
+  }
+
+  // Takes the user off these sessions and empties their audience info; sessions of another user stay as they are.
+  async releaseSessions(keys: string[], userId: string) {
+    await this._session.model.trackerSession.updateMany({
+      where: { key: { in: keys }, userId },
+      data: { userId: null, ...NO_SESSION_AUDIENCE },
+    });
+  }
+
+  // Deletes the activities this filter keeps.
+  async deleteActivities(where: Prisma.TrackerActivityWhereInput) {
+    await this._activity.model.trackerActivity.deleteMany({ where });
+  }
+
+  // How many activities and errors of a device are not this user's.
+  async countOthersOnDevice(deviceId: string, userId: string) {
+    const where = { deviceId, OR: notOf(userId) };
+    const [activities, errors] = await Promise.all([
+      this._activity.model.trackerActivity.count({ where }),
+      this._activity.model.trackerActivity.count({
+        where: { ...where, kind: 'error' },
+      }),
+    ]);
+    return { activities, errors };
+  }
+
+  // Deletes the record of one device.
+  async deleteDevice(deviceId: string) {
+    await this._device.model.trackerDevice.deleteMany({ where: { deviceId } });
+  }
+
+  // Replaces the stored counts of one device.
+  async setDeviceCounts(
+    deviceId: string,
+    counts: { activities: number; errors: number }
+  ) {
+    await this._device.model.trackerDevice.updateMany({
+      where: { deviceId },
+      data: { activityCount: counts.activities, errorCount: counts.errors },
+    });
+  }
+
+  // Takes the user, their email and the audience info off a device record that names them.
+  async unlinkDevice(deviceId: string, userId: string) {
+    await this._device.model.trackerDevice.updateMany({
+      where: { deviceId, userId },
+      data: { userId: null, email: null, ...NO_DEVICE_AUDIENCE },
+    });
+  }
+
+  // The ids of up to `take` deleted accounts that still have activities, activity batches or a device record.
+  async deletedUsersWithRecords(take: number) {
+    const rows = await this._user.model.user.findMany({
+      where: {
+        deletedAt: { not: null },
+        OR: [
+          { trackerActivities: { some: {} } },
+          { trackerDevices: { some: {} } },
+          { activityLogs: { some: {} } },
+        ],
+      },
+      select: { id: true },
+      take,
+    });
+    return rows.map((row) => row.id);
   }
 }

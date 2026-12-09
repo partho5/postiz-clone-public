@@ -146,6 +146,7 @@ describeDb('api.token-auth sign-in routes and logout (Postgres, Redis)', () => {
       {} as any,
       limiter,
       otp,
+      {} as any,
       {} as any
     );
     // What the super admin switch hands to the user service, and to the payment service after it

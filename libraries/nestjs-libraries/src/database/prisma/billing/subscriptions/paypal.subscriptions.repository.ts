@@ -8,19 +8,29 @@ import { PAYPAL_PROVIDER } from '@gitroom/nestjs-libraries/services/payment/paym
 export interface StoredSubscription {
   accountId: string;
   externalId: string;
-  tierKey: string;
+  planKey: string;
   status: string;
   currentPeriodEnd: Date | null;
   cancelAtPeriodEnd: boolean;
+  // What the subscriber was promised when they subscribed (see BillingSubscription in the schema).
+  lockedPriceCents: number;
+  lockedVideos: number;
+  periodStart?: Date | null;
+  pricePaidCents?: number | null;
+  // The plan PayPal bills from the next period after a change (see BillingSubscription in the schema).
+  pendingPlanKey?: string | null;
 }
 
 export interface StoredPlan {
-  tierKey: string;
+  planKey: string;
   // The PayPal API host the plan was created on; null for a plan stored before it was recorded.
   environment: string | null;
   productId: string;
   planId: string;
+  // The price the plan was created at (with its key it names the plan)
   priceCents: number;
+  // The price PayPal charges on it now: never above `priceCents`, lowered when the config price drops
+  chargedCents: number;
   currency: string;
 }
 
@@ -71,34 +81,26 @@ export class PaypalSubscriptionsRepository {
     }
   }
 
-  // The PayPal plan created for a tier in a PayPal environment, or null.
-  getPlanByTier(tierKey: string, environment: string) {
+  // The PayPal plan created for a plan key at a price in a PayPal environment, or null.
+  getPlanAt(planKey: string, priceCents: number, environment: string) {
     return this._plan.model.paypalPlan.findUnique({
-      where: { tierKey_environment: { tierKey, environment } },
+      where: {
+        planKey_priceCents_environment: { planKey, priceCents, environment },
+      },
     });
   }
 
-  // The tier's plan stored before environments were recorded, or null.
-  getUnrecordedPlan(tierKey: string) {
-    return this._plan.model.paypalPlan.findFirst({
-      where: { tierKey, environment: null },
+  // The plans of a plan key in an environment and currency that charge more than a price.
+  getPlansChargingMoreThan(
+    planKey: string,
+    environment: string,
+    currency: string,
+    priceCents: number
+  ) {
+    return this._plan.model.paypalPlan.findMany({
+      where: { planKey, environment, currency, chargedCents: { gt: priceCents } },
+      orderBy: { createdAt: 'asc' },
     });
-  }
-
-  // Records the environment of a plan stored without one; when a concurrent writer already stored
-  // the tier's plan for that environment, that plan is returned instead.
-  async recordEnvironment(id: string, tierKey: string, environment: string) {
-    try {
-      return await this._plan.model.paypalPlan.update({
-        where: { id },
-        data: { environment },
-      });
-    } catch (err) {
-      if (!isUniqueViolation(err)) {
-        throw err;
-      }
-      return this.getPlanByTier(tierKey, environment);
-    }
   }
 
   // The PayPal plan with this PayPal plan id, or null.
@@ -106,12 +108,13 @@ export class PaypalSubscriptionsRepository {
     return this._plan.model.paypalPlan.findUnique({ where: { planId } });
   }
 
-  // Stores the PayPal plan of a tier in its environment; a concurrent writer's row is updated to
-  // these values.
+  // Stores the PayPal plan of a plan key at its price in its environment; a concurrent writer's row
+  // is updated to these values.
   async savePlan(plan: StoredPlan & { environment: string }) {
     const where = {
-      tierKey_environment: {
-        tierKey: plan.tierKey,
+      planKey_priceCents_environment: {
+        planKey: plan.planKey,
+        priceCents: plan.priceCents,
         environment: plan.environment,
       },
     };
@@ -127,6 +130,64 @@ export class PaypalSubscriptionsRepository {
       }
       return this._plan.model.paypalPlan.update({ where, data: plan });
     }
+  }
+
+  // Records the price PayPal now charges on a stored plan.
+  setChargedCents(id: string, chargedCents: number) {
+    return this._plan.model.paypalPlan.update({
+      where: { id },
+      data: { chargedCents },
+    });
+  }
+
+  // Records the period a sale paid for and what it cost, on the subscription it belongs to.
+  recordSale(
+    externalId: string,
+    sale: { periodStart: Date; pricePaidCents: number }
+  ) {
+    return this._subscription.model.billingSubscription.update({
+      where: { externalId },
+      data: sale,
+    });
+  }
+
+  // Records the plan PayPal will bill from the next period, or null when there is none.
+  setPendingPlan(accountId: string, pendingPlanKey: string | null) {
+    return this._subscription.model.billingSubscription.update({
+      where: { accountId },
+      data: { pendingPlanKey },
+    });
+  }
+
+  // Puts a subscription on a richer plan now (R9): its plan, price and videos are the new plan's, and the
+  // new plan is what PayPal bills from the next period. What the upgrade cost (`paidCents`) is added to the
+  // price paid for the period (R7), once: a repeat finds the plan already moved and only sets the plan again.
+  async moveUp(
+    accountId: string,
+    plan: {
+      planKey: string;
+      lockedPriceCents: number;
+      lockedVideos: number;
+      paidCents: number;
+    }
+  ) {
+    const { paidCents, ...locks } = plan;
+    const data = { ...locks, pendingPlanKey: plan.planKey };
+    const moved = await this._subscription.model.billingSubscription.updateMany({
+      where: {
+        accountId,
+        pricePaidCents: { not: null },
+        NOT: { planKey: plan.planKey },
+      },
+      data: { ...data, pricePaidCents: { increment: paidCents } },
+    });
+    if (!moved.count) {
+      await this._subscription.model.billingSubscription.update({
+        where: { accountId },
+        data,
+      });
+    }
+    await this.setPlanKey(accountId, plan.planKey);
   }
 
   // Sets the plan key an account is on.

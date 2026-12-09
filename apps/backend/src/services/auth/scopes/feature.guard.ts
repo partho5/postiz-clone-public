@@ -11,8 +11,9 @@ import { FeatureNotInPlanException } from '@gitroom/backend/services/auth/scopes
 
 // Refuses a request whose plan is below the lowest plan of the feature the route names. The plan is the
 // better of the user's own account and the workspace's account; an API key or an OAuth-app token carries no
-// user, so only the workspace's account counts. A route that names no feature, or a feature every plan has
-// (FREE in the pricing file), passes without a read.
+// user, so only the workspace's account counts. A request authenticated by an API key also needs the `api`
+// feature (R29), whatever route it calls. A route that names no feature, or a feature every plan has (FREE in
+// the pricing file), passes without a read.
 @Injectable()
 export class FeatureGuard implements CanActivate {
   // Receives the reflector that reads the route's feature, and the services that tell the plan of the request.
@@ -24,30 +25,46 @@ export class FeatureGuard implements CanActivate {
 
   // Lets the request through, or throws FEATURE_NOT_IN_PLAN naming the feature and its lowest plan.
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context
+      .switchToHttp()
+      .getRequest<
+        Request & { user?: User; org?: Organization; apiKeyScopes?: unknown }
+      >();
+    if (request.apiKeyScopes) {
+      await this.assertFeature('api', request);
+    }
     const required = this._reflector.get<FeatureKey | undefined>(
       REQUIRE_FEATURE_KEY,
       context.getHandler()
     );
-    if (!required) {
-      return true;
+    if (required) {
+      await this.assertFeature(required, request);
     }
-    // Every plan grants a free feature, so no plan is read for it.
-    const requiredPlan = this._pricingService.features()[required];
+    return true;
+  }
+
+  // Throws when the plan of the request lacks the feature; every plan grants a free feature, so no plan is read
+  // for it.
+  private async assertFeature(
+    feature: FeatureKey,
+    { user, org }: { user?: User; org?: Organization }
+  ) {
+    const requiredPlan = this._pricingService.requiredPlan(feature);
     if (requiredPlan === 'FREE') {
-      return true;
+      return;
     }
-    const { user, org } = context
-      .switchToHttp()
-      .getRequest<Request & { user?: User; org?: Organization }>();
     if (
       !(await this._entitlementsService.has(
         user?.id ?? null,
         org?.id ?? null,
-        required
+        feature
       ))
     ) {
-      throw new FeatureNotInPlanException(required, requiredPlan);
+      throw new FeatureNotInPlanException(
+        feature,
+        requiredPlan,
+        this._pricingService.featureRefusal(feature).message
+      );
     }
-    return true;
   }
 }

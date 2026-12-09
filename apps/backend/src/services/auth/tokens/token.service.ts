@@ -9,6 +9,7 @@ import {
 } from 'crypto';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import { DeviceSessionsRepository } from '@gitroom/nestjs-libraries/database/prisma/device-sessions/device.sessions.repository';
+import { countryOfIp } from '@gitroom/nestjs-libraries/user/ip.country';
 import { tokenConfig } from '@gitroom/backend/services/auth/tokens/token.config';
 import {
   InvalidAccessTokenException,
@@ -90,6 +91,7 @@ export class TokenService {
       name: device.name?.slice(0, MAX_NAME) || null,
       userAgent: device.userAgent?.slice(0, MAX_USER_AGENT) || null,
       ip: device.ip || null,
+      country: countryOfIp(device.ip),
       refreshHash: hashOf(refreshToken),
       refreshExpiresAt: this.refreshExpiry(now),
       now,
@@ -122,6 +124,7 @@ export class TokenService {
         rotatedAt: now,
         userAgent: device.userAgent?.slice(0, MAX_USER_AGENT),
         ip: device.ip,
+        country: countryOfIp(device.ip),
       });
       if (rotated) {
         return this.pairOf(session.userId, session.id, next, now);

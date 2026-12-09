@@ -419,7 +419,7 @@ describe('BrandSwitcher', () => {
   });
 
   it('drops the query string and anything after the section root', async () => {
-    pathname = `/w/${ACME}/billing/topup-return`;
+    pathname = `/w/${ACME}/billing/return`;
     search = '?token=x';
     hash = '#h';
     await openPalette();

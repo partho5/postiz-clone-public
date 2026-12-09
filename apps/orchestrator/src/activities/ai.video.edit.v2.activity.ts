@@ -6,7 +6,7 @@ import {
   AiVideoEditFlowService,
 } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.flow.service';
 
-// The steps of the AI video edit workflow of flow v2 (ai.video-editing, aiVideoEditWorkflowV200). Like the activities of
+// The steps of the AI video edit workflow of flow v2 (ai.video-editing, aiVideoEditWorkflowV201). Like the activities of
 // AiVideoEditActivity, every one takes a single object: the state lives on the edit record and its stage rows, so a field can be added
 // to the object without a new activity. The phone's hand-overs are read from the stage rows, never carried by the workflow.
 @Injectable()

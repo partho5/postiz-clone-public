@@ -129,6 +129,7 @@ describeDb('tenancy.account-attach (Postgres)', () => {
       {} as any,
       limiter,
       otp,
+      {} as any,
       {} as any
     );
     enterprise = new EnterpriseController(

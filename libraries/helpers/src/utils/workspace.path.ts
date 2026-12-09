@@ -17,6 +17,8 @@ const UNSCOPED = [
   '/terms',
   '/privacy',
   '/data-deletion',
+  '/pricing',
+  '/documentation',
   '/logout',
   '/api/',
   '/w/',

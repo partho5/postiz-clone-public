@@ -12,11 +12,7 @@ import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import { VideoContextWrapper } from '@gitroom/frontend/components/videos/video.context.wrapper';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { useModals } from '@gitroom/frontend/components/layout/new-modal';
-import { createPortal } from 'react-dom';
 import { useIdempotencyKey } from '@gitroom/frontend/components/layout/use.idempotency.key';
-import { useDebouncedValue } from '@mantine/hooks';
-import { AiCostLine } from '@gitroom/frontend/components/credits/cost/ai.cost.line';
-import { useAiCost } from '@gitroom/frontend/components/credits/cost/use.ai.cost';
 
 export const Modal: FC<{
   close: () => void;
@@ -31,23 +27,6 @@ export const Modal: FC<{
   const form = useForm();
   const [position, setPosition] = useState('vertical');
   const toaster = useToaster();
-  // The price depends on the video type and its settings; asked again shortly after they change.
-  const [settings] = useDebouncedValue(JSON.stringify(form.watch()), 400);
-  const cost = useAiCost({
-    kind: 'video',
-    videoType: type.identifier,
-    videoParams: JSON.parse(settings),
-  });
-
-  const loadCredits = useCallback(async () => {
-    return (
-      await fetch(`/copilot/credits?type=ai_videos`, {
-        method: 'GET',
-      })
-    ).json();
-  }, []);
-
-  const { data } = useSWR('copilot-credits', loadCredits);
 
   const generate = useCallback(async () => {
     await fetch(`/media/generate-video/${type.identifier}/allowed`);
@@ -98,11 +77,6 @@ export const Modal: FC<{
         onSubmit={form.handleSubmit(generate)}
         className="flex flex-col gap-[10px]"
       >
-        {createPortal(
-          <>{data?.credits || 0} credits left</>,
-          document.querySelector('.top-title-content') ||
-            document.createElement('div')
-        )}
         <FormProvider {...form}>
           <div>
             <div className="relative h-[400px]">
@@ -131,8 +105,7 @@ export const Modal: FC<{
               </div>
             </div>
             <div className="flex items-center gap-[12px]">
-              <AiCostLine estimate={cost.data} error={cost.error} />
-              <Button type="submit" className="flex-1" disabled={!cost.data}>
+              <Button type="submit" className="flex-1">
                 Generate
               </Button>
             </div>

@@ -196,7 +196,8 @@ export class ActivityLogService {
   constructor(private _activityLogRepository: ActivityLogRepository) {}
 
   // Stores the valid events of a batch (400 when none is valid). With a `userId` the batch is the user's
-  // and the device's earlier anonymous rows become theirs too. A batch already stored is not stored again.
+  // and the device's earlier anonymous rows become theirs too. A batch already stored is not stored again, and a batch
+  // of a deleted account is not stored.
   async store(batch: ActivityBatchDto, userId?: string, now = new Date()) {
     const events = batch.events
       .map((event) => cleanEvent(event, now.getTime()))
@@ -204,6 +205,12 @@ export class ActivityLogService {
       .sort((a, b) => a.t - b.t);
     if (!events.length) {
       throw new HttpException({ msg: 'No valid events' }, 400);
+    }
+    if (
+      userId &&
+      !(await this._activityLogRepository.findUser({ id: userId }))
+    ) {
+      return;
     }
     await this._activityLogRepository.create({
       batchId: batch.batchId,

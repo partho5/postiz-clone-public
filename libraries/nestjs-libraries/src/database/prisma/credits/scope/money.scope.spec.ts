@@ -14,6 +14,7 @@ import { CreditsRepository } from '@gitroom/nestjs-libraries/database/prisma/cre
 import { CreditsService } from '@gitroom/nestjs-libraries/database/prisma/credits/credits.service';
 import { AccountsRepository } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.repository';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
+import { PRICING } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { PricingRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.repository';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { HttpException } from '@nestjs/common';
@@ -27,6 +28,10 @@ import { randomUUID } from 'crypto';
 // Runs against a real Postgres, migrated and given the API role by the jest global setup.
 const url = process.env.TEST_DATABASE_URL;
 const describeDb = url ? describe : describe.skip;
+
+// A priced action that still exists: one Basic AI edit. Amounts below are multiples of its real cost.
+const ACTION = 'ai.edit.basic';
+const COST = PRICING.actions.find((a) => a.key === ACTION)!.cost;
 
 const PRISMA = ['dlx', 'prisma@6.5.0'];
 const MIGRATIONS = join(__dirname, '..', '..', 'migrations');
@@ -66,11 +71,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
     accounts = new AccountsService(new AccountsRepository(repo, repo, repo));
     scope = new MoneyScope(new PrismaTransaction(api), accounts);
     credits = creditsOn(api);
-    await new PricingService(
-      new PricingRepository(new PrismaTransaction(api), repo, repo),
-      credits,
-      accounts
-    ).sync();
+    await new PricingService(new PricingRepository(repo)).sync();
   });
 
   afterAll(async () => {
@@ -106,11 +107,11 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
   // An account with a grant and a reservation, so every money table has a row of it.
   const fundedAccount = async () => {
     const ws = await workspace();
-    await credits.grant(ws.accountId, { type: 'GRANT', amount: 10 });
+    await credits.grant(ws.accountId, { type: 'PLAN', amount: 10 * COST });
     const reservation = key();
     await credits.reserve({
       organizationId: ws.organizationId,
-      actionKey: 'post.publish',
+      actionKey: ACTION,
       idempotencyKey: reservation,
     });
     return { ...ws, reservation };
@@ -189,7 +190,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
     const before = await rowsOf(accountId);
     await expect(
       api.creditBucket.create({
-        data: { accountId, type: 'PROMO', initial: 5, remaining: 5 },
+        data: { accountId, type: 'TRIAL', initial: 5, remaining: 5 },
       })
     ).rejects.toThrow();
     expect(
@@ -246,7 +247,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
         tx.creditBucket.create({
           data: {
             accountId: other.accountId,
-            type: 'PROMO',
+            type: 'TRIAL',
             initial: 5,
             remaining: 5,
           },
@@ -335,7 +336,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
   const expectOtherReservationUnknown = async (service: CreditsService) => {
     const other = await fundedAccount();
     const mine = await workspace();
-    await credits.grant(mine.accountId, { type: 'GRANT', amount: 10 });
+    await credits.grant(mine.accountId, { type: 'PLAN', amount: 10 });
     const before = await rowsOf(other.accountId);
 
     const err = await service
@@ -369,14 +370,14 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
     const mine = await workspace();
     const grantKey = 'grant:' + randomUUID();
     const { bucket } = await credits.grant(owner.accountId, {
-      type: 'PROMO',
+      type: 'TRIAL',
       amount: 3,
       grantKey,
     });
     const before = await rowsOf(owner.accountId);
 
     const err = await service
-      .grant(mine.accountId, { type: 'PROMO', amount: 3, grantKey })
+      .grant(mine.accountId, { type: 'TRIAL', amount: 3, grantKey })
       .catch((e) => e);
     expect(err).toBeInstanceOf(HttpException);
     expect(err.getStatus()).toBe(409);
@@ -388,7 +389,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
       entries: [],
     });
     expect(
-      await service.grant(owner.accountId, { type: 'PROMO', amount: 3, grantKey })
+      await service.grant(owner.accountId, { type: 'TRIAL', amount: 3, grantKey })
     ).toEqual({ bucket, created: false });
   };
 
@@ -408,13 +409,13 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
     const other = await fundedAccount();
     const broke = await workspace();
     const funded = await workspace();
-    await credits.grant(funded.accountId, { type: 'GRANT', amount: 10 });
+    await credits.grant(funded.accountId, { type: 'PLAN', amount: 10 * COST });
     const before = await rowsOf(other.accountId);
     const brokeBefore = await rowsOf(broke.accountId);
     const fundedBefore = await rowsOf(funded.accountId);
     const request = (organizationId: string) => ({
       organizationId,
-      actionKey: 'post.publish',
+      actionKey: ACTION,
       idempotencyKey: other.reservation,
     });
 
@@ -451,7 +452,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
     const { organizationId, accountId } = await workspace();
     const reservation = key();
     const err = await credits
-      .reserve({ organizationId, actionKey: 'post.publish', idempotencyKey: reservation })
+      .reserve({ organizationId, actionKey: ACTION, idempotencyKey: reservation })
       .catch((e) => e);
     expect(err).toBeInstanceOf(HttpException);
     expect(err.getStatus()).toBe(402);
@@ -461,12 +462,12 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
       entries: [],
     });
 
-    await credits.grant(accountId, { type: 'GRANT', amount: 1 });
+    await credits.grant(accountId, { type: 'PLAN', amount: COST });
     expect(
       (
         await credits.reserve({
           organizationId,
-          actionKey: 'post.publish',
+          actionKey: ACTION,
           idempotencyKey: reservation,
         })
       ).status
@@ -481,14 +482,14 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
     const other = key();
     await credits.reserve({
       organizationId,
-      actionKey: 'post.publish',
+      actionKey: ACTION,
       idempotencyKey: other,
     });
     expect((await credits.release(other, organizationId))!.status).toBe(
       'RELEASED'
     );
     expect(await credits.balance(organizationId)).toEqual({
-      available: 9,
+      available: 9 * COST,
       reserved: 0,
     });
   });
@@ -535,7 +536,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
       const other = key();
       await credits.reserve({
         organizationId,
-        actionKey: 'post.publish',
+        actionKey: ACTION,
         idempotencyKey: other,
       });
       expect((await workerCredits.release(other))!.status).toBe('RELEASED');
@@ -545,7 +546,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
       );
     });
     expect(await credits.balance(organizationId)).toEqual({
-      available: 9,
+      available: 9 * COST,
       reserved: 0,
     });
   });
@@ -637,7 +638,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
         const bucket = await before.creditBucket.create({
           data: {
             accountId: account.id,
-            type: 'GRANT',
+            type: 'PLAN',
             initial: 5,
             remaining: 4,
           },
@@ -653,7 +654,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
         await before.creditLedger.create({
           data: {
             accountId: account.id,
-            actionKey: 'post.publish',
+            actionKey: ACTION,
             actionVersion: 1,
             quantity: 1,
             unitCost: 1,

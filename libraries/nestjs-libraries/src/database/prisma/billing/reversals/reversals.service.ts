@@ -16,8 +16,9 @@ import {
 import {
   AccountSubscriptionView,
   PaypalSubscriptionsService,
+  planGrantKey,
 } from '@gitroom/nestjs-libraries/database/prisma/billing/subscriptions/paypal.subscriptions.service';
-import { TopupsService } from '@gitroom/nestjs-libraries/database/prisma/billing/topups/topups.service';
+import { VideosPurchaseService } from '@gitroom/nestjs-libraries/database/prisma/billing/videos/videos.purchase.service';
 import { ReversalsRepository } from '@gitroom/nestjs-libraries/database/prisma/billing/reversals/reversals.repository';
 import { CreditGrantsService } from '@gitroom/nestjs-libraries/database/prisma/credits/grants/credit.grants.service';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
@@ -74,7 +75,7 @@ export class ReversalsService implements OnModuleInit {
     private readonly _client: PaypalClient,
     private readonly _intake: PaypalWebhookIntake,
     private readonly _subscriptions: PaypalSubscriptionsService,
-    private readonly _topups: TopupsService,
+    private readonly _orders: VideosPurchaseService,
     private readonly _grants: CreditGrantsService,
     private readonly _accounts: AccountsService
   ) {}
@@ -166,8 +167,8 @@ export class ReversalsService implements OnModuleInit {
     return { replayed: processed, checked, lapsed };
   }
 
-  // A top-up capture refunded or reversed: takes back this refund's share of the order's credits,
-  // so that in total, in any event order, the credits taken equal credits × refunded ÷ paid.
+  // The payment of bought videos (or of an upgrade) refunded or reversed: takes back the refunded share of the
+  // videos the order granted; a whole reversal takes back all of them. The plan an upgrade moved to stays.
   private async onCaptureReturned(event: PaypalEvent) {
     const captureId = captureIdOf(event);
     const reversalId = event.resource?.id;
@@ -175,92 +176,28 @@ export class ReversalsService implements OnModuleInit {
       this._logger.warn(`paypal: event ${event.id} names no capture`);
       return;
     }
-    const topup = await this._topups.findByCapture(captureId);
-    if (!topup) {
-      this._logger.log(`paypal: event ${event.id} is not about a top-up`);
-      return;
-    }
-    const grantKey = `paypal:capture:${captureId}`;
-    const grant = await this._grants.getGrant(topup.accountId, grantKey);
-    if (!grant) {
-      this._logger.log(`paypal: nothing to revoke under ${grantKey}`);
-      return;
-    }
-    const total = await this.paid(
+    const capture = await this._client.request<any>(
+      'GET',
       `/v2/payments/captures/${encodeURIComponent(captureId)}`
     );
-    const refunds = await this.orderRefunds(topup.orderId, captureId, total);
-    const creditsOf = (cents: number) =>
-      Math.ceil((topup.credits * cents) / total.cents);
-    // What the grant left out when it was granted net of refunds already on the order.
-    const leftOut = topup.credits - grant.initial;
-    let owed: number;
-    if (event.event_type === 'PAYMENT.CAPTURE.REVERSED') {
-      owed = topup.credits - Math.max(leftOut, creditsOf(refunds.cents));
-    } else {
-      const step = refunds.steps.find((s) => s.id === reversalId);
-      if (!step && !refunds.ignored.has(reversalId)) {
-        throw new Error(`The order does not list refund ${reversalId} yet`);
-      }
-      owed = step
-        ? creditsOf(step.after) - Math.max(creditsOf(step.before), leftOut)
-        : 0;
-    }
-    const amount = Math.min(grant.initial, owed);
-    if (amount < 1) {
-      this._logger.log(`paypal: refund ${reversalId} takes back no credits`);
+    const row = await this._orders.findOfCapture(capture);
+    if (!row) {
+      this._logger.log(`paypal: event ${event.id} is not about our orders`);
       return;
     }
-    await this._grants.revokeGrant(
-      topup.accountId,
-      grantKey,
-      `paypal:reversal:${reversalId}`,
-      amount
-    );
-  }
-
-  // The refunds PayPal lists on a top-up's order, oldest first, each with the money refunded before
-  // and after it (capped at what was paid); refunds that were cancelled or failed are only named.
-  private async orderRefunds(orderId: string, captureId: string, total: Money) {
-    const order = await this._client.request<any>(
-      'GET',
-      `/v2/checkout/orders/${encodeURIComponent(orderId)}`
-    );
-    const payments = order?.purchase_units?.[0]?.payments;
-    const listed: any[] = payments?.refunds || [];
-    const counted = listed
-      .filter((refund) => !['CANCELLED', 'FAILED'].includes(refund.status))
-      .sort(
-        (a, b) =>
-          (Date.parse(a.create_time) || 0) - (Date.parse(b.create_time) || 0) ||
-          String(a.id).localeCompare(String(b.id))
-      );
-    let cents = 0;
-    const steps = counted.map((refund) => {
-      const money = moneyOf(refund.amount);
-      if (!money || money.currency !== total.currency || total.cents <= 0) {
-        throw new Error(`Refund ${refund.id} does not match its payment`);
-      }
-      const before = cents;
-      cents = Math.min(total.cents, cents + money.cents);
-      return { id: String(refund.id), before, after: cents };
-    });
-    const capture = (payments?.captures || []).find(
-      (c: any) => c.id === captureId
-    );
-    if (capture?.status === 'REFUNDED') {
-      cents = total.cents;
-      if (steps.length) {
-        steps[steps.length - 1].after = cents;
-      }
+    const total = moneyOf(capture.amount);
+    if (!total) {
+      throw new Error('PayPal answered a payment without an amount');
     }
-    return {
-      steps,
-      cents,
-      ignored: new Set(
-        listed.filter((r) => !counted.includes(r)).map((r) => String(r.id))
-      ),
-    };
+    await this.revokeShare(
+      row.accountId,
+      `order:${row.id}`,
+      reversalId,
+      event.event_type === 'PAYMENT.CAPTURE.REVERSED'
+        ? null
+        : moneyOf(event.resource.amount),
+      async () => total
+    );
   }
 
   // A plan payment refunded or reversed: takes back the credits its renewal granted, in proportion;
@@ -300,7 +237,7 @@ export class ReversalsService implements OnModuleInit {
     }
     await this.revokeShare(
       subscription.accountId,
-      `paypal:event:${renewal.id}`,
+      planGrantKey(renewal),
       reversalId,
       moneyOf(event.resource.amount),
       () => this.paid(`/v1/payments/sale/${encodeURIComponent(saleId)}`)

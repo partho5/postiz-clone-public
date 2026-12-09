@@ -19,12 +19,16 @@ import { PostValidationExceptionFilter } from '@gitroom/backend/api/routes/posts
 import { HttpExceptionFilter } from '@gitroom/nestjs-libraries/services/exception.filter';
 import { ConfigurationChecker } from '@gitroom/helpers/configuration/configuration.checker';
 import { startMcp } from '@gitroom/nestjs-libraries/chat/start.mcp';
+import { loadIpCountry } from '@gitroom/nestjs-libraries/user/ip.country';
 
 // How long Node may take to receive one whole request. Its default (300 s) cuts a 1 GB upload from a
 // phone on mobile data: nginx hands the body over only as fast as storage takes it.
 const REQUEST_TIMEOUT_MS = 60 * 60 * 1000;
 
 async function start() {
+  // Reads the country database once, before the first request (audience info).
+  loadIpCountry();
+
   const app = await NestFactory.create(AppModule, {
     rawBody: true,
     cors: {

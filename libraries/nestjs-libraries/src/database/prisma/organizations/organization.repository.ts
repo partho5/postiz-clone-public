@@ -23,14 +23,6 @@ export class OrganizationRepository {
       data: {
         name: name ? `${name}###${id}` : `Unnamed User###${id}`,
         isTrailing: false,
-        subscription: {
-          create: {
-            totalChannels: 1000000,
-            subscriptionTier: 'ULTIMATE',
-            isLifetime: true,
-            period: 'YEARLY',
-          },
-        },
         users: {
           create: {
             role: Role.SUPERADMIN,
@@ -102,13 +94,6 @@ export class OrganizationRepository {
                 userId: true,
               },
             },
-            subscription: {
-              select: {
-                subscriptionTier: true,
-                totalChannels: true,
-                isLifetime: true,
-              },
-            },
           },
         },
       },
@@ -130,13 +115,6 @@ export class OrganizationRepository {
                 {
                   paymentId: {
                     equals: name,
-                  },
-                },
-                {
-                  subscription: {
-                    identifier: {
-                      equals: name,
-                    },
                   },
                 },
                 {
@@ -191,15 +169,6 @@ export class OrganizationRepository {
             name: true,
             paymentId: true,
             deletedAt: true,
-            subscription: {
-              select: {
-                subscriptionTier: true,
-                identifier: true,
-                isLifetime: true,
-                period: true,
-                cancelAt: true,
-              },
-            },
           },
         },
         user: {
@@ -236,14 +205,6 @@ export class OrganizationRepository {
             role: true,
           },
         },
-        subscription: {
-          select: {
-            subscriptionTier: true,
-            totalChannels: true,
-            isLifetime: true,
-            createdAt: true,
-          },
-        },
       },
     });
   }
@@ -261,16 +222,6 @@ export class OrganizationRepository {
       where: {
         id,
       },
-      include: {
-        subscription: {
-          select: {
-            subscriptionTier: true,
-            totalChannels: true,
-            isLifetime: true,
-            createdAt: true,
-          },
-        },
-      },
     });
   }
 
@@ -287,19 +238,6 @@ export class OrganizationRepository {
           deletedAt: true,
           allowTrial: true,
           isTrailing: true,
-          subscription: {
-            select: {
-              subscriptionTier: true,
-              period: true,
-              identifier: true,
-              totalChannels: true,
-              isLifetime: true,
-              cancelAt: true,
-              createdAt: true,
-              updatedAt: true,
-              deletedAt: true,
-            },
-          },
         },
       }),
       this._userOrg.model.userOrganization.findMany({
@@ -349,7 +287,6 @@ export class OrganizationRepository {
         allowTrial: organization.allowTrial,
         isTrailing: organization.isTrailing,
       },
-      subscription: organization.subscription || null,
       owner: owner
         ? {
             ...owner.user,

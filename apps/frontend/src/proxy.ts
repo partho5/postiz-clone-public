@@ -14,6 +14,9 @@ acceptLanguage.languages(languages);
 // Legal pages answer every visitor, signed in or not, and belong to no workspace
 const LEGAL_PATHS = ['/terms', '/privacy', '/data-deletion'];
 
+// The pricing and documentation pages answer every visitor the same way: public, in no workspace
+const PRICING_PATHS = ['/pricing', '/documentation'];
+
 // The page the app's one-time web sign-in links open (web handoff, B2)
 const WEB_HANDOFF_PATH = '/auth/continue';
 
@@ -95,7 +98,10 @@ export async function proxy(request: NextRequest) {
     return topResponse;
   }
 
-  if (LEGAL_PATHS.includes(nextUrl.pathname)) {
+  if (
+    LEGAL_PATHS.includes(nextUrl.pathname) ||
+    PRICING_PATHS.includes(nextUrl.pathname)
+  ) {
     return topResponse;
   }
 
