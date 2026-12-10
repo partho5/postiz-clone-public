@@ -17,6 +17,12 @@ const LEGAL_PATHS = ['/terms', '/privacy', '/data-deletion'];
 // The pricing and documentation pages answer every visitor the same way: public, in no workspace
 const PRICING_PATHS = ['/pricing', '/documentation'];
 
+// The browser extension's home page and privacy policy, which the Chrome Web Store links to: public too
+const EXTENSION_PATHS = [
+  '/extension/social-connector',
+  '/extension/social-connector/privacy-policy',
+];
+
 // The page the app's one-time web sign-in links open (web handoff, B2)
 const WEB_HANDOFF_PATH = '/auth/continue';
 
@@ -100,7 +106,8 @@ export async function proxy(request: NextRequest) {
 
   if (
     LEGAL_PATHS.includes(nextUrl.pathname) ||
-    PRICING_PATHS.includes(nextUrl.pathname)
+    PRICING_PATHS.includes(nextUrl.pathname) ||
+    EXTENSION_PATHS.includes(nextUrl.pathname)
   ) {
     return topResponse;
   }
