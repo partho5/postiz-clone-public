@@ -120,6 +120,13 @@ export class PinterestProvider
         value: string;
       }
     | undefined {
+    if (body.indexOf('Trial access may not create Pins') > -1) {
+      return {
+        type: 'bad-body' as const,
+        value:
+          'Your Pinterest app has Trial access only. Ask for Standard access ("Upgrade" on My apps) to publish Pins.',
+      };
+    }
     if (body.indexOf('constraint: maxItems=5') > -1) {
       return {
         type: 'bad-body' as const,
@@ -161,7 +168,7 @@ export class PinterestProvider
   }
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
-    const { access_token, expires_in } = await (
+    const { access_token, expires_in, refresh_token } = await (
       await fetch('https://api.pinterest.com/v5/oauth/token', {
         method: 'POST',
         headers: {
@@ -192,7 +199,8 @@ export class PinterestProvider
       id: id,
       name: username,
       accessToken: access_token,
-      refreshToken: refreshToken,
+      // Pinterest's refresh tokens expire after 60 days unless the renewed one is kept.
+      refreshToken: refresh_token || refreshToken,
       expiresIn: expires_in,
       picture: profile_image || '',
       username,

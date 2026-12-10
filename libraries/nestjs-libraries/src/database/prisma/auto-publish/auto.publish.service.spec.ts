@@ -754,6 +754,56 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
     });
   });
 
+  describe('buildPostBody with the video length (long-video rule)', () => {
+    const files: Record<string, { id: string; path: string }> = {
+      'm-916': { id: 'm-916', path: 'https://cdn.test/9x16.mp4' },
+      'm-45': { id: 'm-45', path: 'https://cdn.test/4x5.mp4' },
+      'm-169': { id: 'm-169', path: 'https://cdn.test/16x9.mp4' },
+    };
+    const request = {
+      media: { id: 'm-916', path: 'p' },
+      title: FILE_NAME,
+      mediaByRatio: {
+        '9:16': { id: 'm-916', path: 'p' },
+        '4:5': { id: 'm-45', path: 'p' },
+        '16:9': { id: 'm-169', path: 'p' },
+      },
+    };
+    const mediaOf = (body: any) =>
+      Object.fromEntries(
+        body.posts.map((p: any) => [p.integration.id, p.value[0].image[0].id])
+      );
+
+    beforeEach(() => {
+      mediaStatus = async (org, id) => {
+        if (org !== ORG || !files[id]) {
+          throw new HttpException('Media not found', 404);
+        }
+        return files[id];
+      };
+      integrations = [channel('yt', 'youtube'), channel('li', 'linkedin')];
+      choose([{ id: 'yt' }, { id: 'li' }]);
+    });
+
+    it('a video over 3 minutes goes to youtube as 16:9, the other channels unchanged', async () => {
+      const body = await service.buildPostBody(ORG, { ...request, durationMs: 180001 });
+
+      expect(mediaOf(body)).toEqual({ yt: 'm-169', li: 'm-45' });
+    });
+
+    it('3 minutes or less goes to youtube as 9:16', async () => {
+      const body = await service.buildPostBody(ORG, { ...request, durationMs: 180000 });
+
+      expect(mediaOf(body)).toEqual({ yt: 'm-916', li: 'm-45' });
+    });
+
+    it('without durationMs it is today: youtube takes 9:16', async () => {
+      const body = await service.buildPostBody(ORG, request);
+
+      expect(mediaOf(body)).toEqual({ yt: 'm-916', li: 'm-45' });
+    });
+  });
+
   describe('buildPostBody with an AI caption (ai.video-captions)', () => {
     const request = {
       media: { id: 'media-1', path: 'https://other.test/ignored.mp4' },
@@ -1471,19 +1521,31 @@ describe('AutoPublishRequestDto.mediaByRatio (TSP-17)', () => {
     expect(errorsOf({})).toHaveLength(0);
   });
 
-  it('accepts the four ratio keys with { id, path } values', () => {
+  it('accepts the five ratio keys with { id, path } values', () => {
     const file = { id: 'm', path: 'p' };
 
     expect(
       errorsOf({
-        mediaByRatio: { '9:16': file, '4:5': file, '1:1': file, original: file },
+        mediaByRatio: {
+          '9:16': file,
+          '4:5': file,
+          '1:1': file,
+          '16:9': file,
+          original: file,
+        },
       })
+    ).toHaveLength(0);
+  });
+
+  it('accepts the 16:9 key on its own', () => {
+    expect(
+      errorsOf({ mediaByRatio: { '16:9': { id: 'm', path: 'p' } } })
     ).toHaveLength(0);
   });
 
   it('refuses an unknown key', () => {
     const errors = errorsOf({
-      mediaByRatio: { '16:9': { id: 'm', path: 'p' } },
+      mediaByRatio: { '3:2': { id: 'm', path: 'p' } },
     });
 
     expect(errors.map((e) => e.property)).toEqual(['mediaByRatio']);
@@ -1494,5 +1556,31 @@ describe('AutoPublishRequestDto.mediaByRatio (TSP-17)', () => {
     expect(errorsOf({ mediaByRatio: { '9:16': 'x' } })).toHaveLength(1);
     expect(errorsOf({ mediaByRatio: 'x' })).toHaveLength(1);
     expect(errorsOf({ mediaByRatio: [] })).toHaveLength(1);
+  });
+});
+
+describe('AutoPublishRequestDto.durationMs (long-video rule)', () => {
+  const errorsOf = (body: Record<string, unknown>) =>
+    validateSync(
+      plainToInstance(AutoPublishRequestDto, {
+        media: { id: 'm', path: 'p' },
+        title: 't',
+        ...body,
+      })
+    );
+
+  it('is optional', () => {
+    expect(errorsOf({})).toHaveLength(0);
+  });
+
+  it('accepts a whole number of milliseconds, 0 included', () => {
+    expect(errorsOf({ durationMs: 180001 })).toHaveLength(0);
+    expect(errorsOf({ durationMs: 0 })).toHaveLength(0);
+  });
+
+  it('refuses a negative, a fraction and a non-number', () => {
+    expect(errorsOf({ durationMs: -1 }).map((e) => e.property)).toEqual(['durationMs']);
+    expect(errorsOf({ durationMs: 1.5 }).map((e) => e.property)).toEqual(['durationMs']);
+    expect(errorsOf({ durationMs: '180001' }).map((e) => e.property)).toEqual(['durationMs']);
   });
 });

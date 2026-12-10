@@ -146,6 +146,17 @@ export const CONTRACT_MASTER: Readonly<Record<string, unknown>> = {
         "y0": 0.08,
         "y1": 0.68
       }
+    },
+    "16:9": {
+      "width": 1920,
+      "height": 1080,
+      "bitrate": 12000000,
+      "safe": {
+        "x0": 0.04,
+        "x1": 0.96,
+        "y0": 0.06,
+        "y1": 0.94
+      }
     }
   },
   "zones": {

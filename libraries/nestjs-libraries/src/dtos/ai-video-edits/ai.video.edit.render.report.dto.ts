@@ -22,8 +22,8 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
-// The ratios the phone renders, 9:16 first.
-export const RENDER_RATIOS = ['9:16', '4:5', '1:1'];
+// The ratios the phone renders, 9:16 first, 16:9 last.
+export const RENDER_RATIOS = ['9:16', '4:5', '1:1', '16:9'];
 
 // The warnings the phone's painters reported when this list was written (`property_not_drawn`: a look property the painter could not draw, so the overlay
 // fell back to the plain look; `text_wrapped`: the text was broken into two lines; `layer_clipped`: a shadow, glow or tilt
@@ -63,7 +63,7 @@ const VERSION = /^[A-Za-z0-9._+-]{1,32}$/;
 // One output the phone rendered (or failed to): its ratio, whether it worked and, when it did not, a code.
 export class AiEditRenderOutputDto {
   @IsIn(RENDER_RATIOS)
-  ratio: '9:16' | '4:5' | '1:1';
+  ratio: '9:16' | '4:5' | '1:1' | '16:9';
 
   @IsBoolean()
   ok: boolean;

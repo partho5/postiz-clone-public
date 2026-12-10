@@ -2,10 +2,12 @@
 import { plainToInstance, Type } from 'class-transformer';
 import {
   IsDefined,
+  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
   MaxLength,
+  Min,
   ValidateBy,
   validateSync,
   ValidateNested,
@@ -23,7 +25,7 @@ export class AutoPublishMediaDto {
 }
 
 // The ratios the phone may send a file for (the keys of `mediaByRatio`).
-export const AUTO_PUBLISH_RATIOS = ['9:16', '4:5', '1:1', 'original'] as const;
+export const AUTO_PUBLISH_RATIOS = ['9:16', '4:5', '1:1', '16:9', 'original'] as const;
 
 // An object whose keys are only AUTO_PUBLISH_RATIOS and whose values are each a valid AutoPublishMediaDto.
 const IsMediaByRatio = () =>
@@ -81,4 +83,11 @@ export class AutoPublishRequestDto {
   mediaByRatio?: Partial<
     Record<(typeof AUTO_PUBLISH_RATIOS)[number], AutoPublishMediaDto>
   >;
+
+  // the video's length in milliseconds (the phone sends it only when known): with it a long video can go to a provider
+  // in another ratio (PUBLISH_RATIOS.longVideo, YouTube over 3 minutes as 16:9); without it nothing changes
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  durationMs?: number;
 }

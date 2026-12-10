@@ -168,6 +168,8 @@ export interface AppCredentialField {
   secret: boolean;
   // the provider has a built-in default and works without it (read with `optionalAppCredential`)
   optional?: boolean;
+  // not needed when the workspace has set this other key of the provider instead
+  alternative?: string;
 }
 
 export interface SocialProvider

@@ -115,7 +115,7 @@ export class AppCredentialsService {
         name: provider.name.replace(/\n/g, ' '),
         callbackUrl: provider.appCallbackUrl(),
         guideUrl: credentialGuideUrl(provider.identifier),
-        configured: fields.every((field) => field.optional || field.set),
+        configured: !this.missingOf(provider.identifier, stored).length,
         fields,
       };
     });
@@ -220,7 +220,12 @@ export class AppCredentialsService {
       this._integrationManager.getSocialIntegration(identifier)
         ?.appCredentials || []
     )
-      .filter((field) => !field.optional && !stored.get(field.key))
+      .filter(
+        (field) =>
+          !field.optional &&
+          !stored.get(field.key) &&
+          !(field.alternative && stored.get(field.alternative))
+      )
       .map((field) => field.key);
   }
 

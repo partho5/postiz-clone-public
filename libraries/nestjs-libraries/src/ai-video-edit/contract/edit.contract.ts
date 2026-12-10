@@ -10,7 +10,7 @@ export type EditLevel = 'basic' | 'standard' | 'heavy';
 export const EDIT_LEVELS: EditLevel[] = ['basic', 'standard', 'heavy'];
 
 // The output ratios, 9:16 first everywhere they are listed.
-export type OutputRatio = '9:16' | '4:5' | '1:1';
+export type OutputRatio = '9:16' | '4:5' | '1:1' | '16:9';
 
 // The four kinds of overlay text (spec section 13).
 export type TextKind = 'keyword_echo' | 'hook' | 'commentary' | 'complementary';
@@ -530,7 +530,7 @@ export const PROTECTION: Protection = {
   merge_gap_ms: 400,
 };
 
-// One entry per ratio, 9:16 first (object key order is the listing order).
+// One entry per ratio, 9:16 first and 16:9 last (object key order is the listing order).
 export const OUTPUTS: Record<OutputRatio, OutputSpec> = {
   '9:16': {
     width: 1080,
@@ -549,6 +549,13 @@ export const OUTPUTS: Record<OutputRatio, OutputSpec> = {
     height: 720,
     bitrate: 6000000,
     safe: { x0: 0.06, x1: 0.94, y0: 0.08, y1: 0.68 },
+  },
+  // 16:9 is last; it is only the top strip of the master, drawn from the same 9:16 plan (the layout's frame planning stays 9:16).
+  '16:9': {
+    width: 1920,
+    height: 1080,
+    bitrate: 12000000,
+    safe: { x0: 0.04, x1: 0.96, y0: 0.06, y1: 0.94 },
   },
 };
 

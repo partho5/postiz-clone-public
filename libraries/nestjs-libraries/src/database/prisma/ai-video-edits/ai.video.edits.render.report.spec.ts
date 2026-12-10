@@ -460,6 +460,17 @@ describe('ai.video-editing: render report body', () => {
     expect(await check(valid)).toEqual([]);
   });
 
+  it('accepts the 16:9 output of a receipt, last, and all four ratios at once (TSW-02)', async () => {
+    const outputs = [
+      { ratio: '9:16', ok: true, duration_ms: 31000, bytes: 9000000 },
+      { ratio: '4:5', ok: true, duration_ms: 31000, bytes: 4000000 },
+      { ratio: '1:1', ok: true, duration_ms: 31000, bytes: 3000000 },
+      { ratio: '16:9', ok: false, error_code: 'encoder_failed' },
+    ];
+    expect(await check({ ...valid, outputs })).toEqual([]);
+    expect(await check({ ...valid, outputs: [{ ratio: '16:9', ok: true, duration_ms: 31000, bytes: 7000000 }] })).toEqual([]);
+  });
+
   it.each(['property_not_drawn', 'text_wrapped', 'layer_clipped'])('accepts the warning code %s with an item id', async (code) => {
     expect(RENDER_WARNING_CODES).toContain(code);
     expect(await check({ ...valid, warnings: [{ code, item_id: 'i3' }] })).toEqual([]);
@@ -527,9 +538,9 @@ describe('ai.video-editing: render report body', () => {
     ['a free text field', { message: 'the text overlay was ugly' }],
     ['a free text warning', { warnings: [{ code: 'the text was cut' }] }],
     ['a free text item id', { warnings: [{ code: 'text_shrunk', item_id: 'Save two hours every week' }] }],
-    ['an unknown ratio', { outputs: [{ ratio: '16:9', ok: true }] }],
+    ['an unknown ratio', { outputs: [{ ratio: '3:4', ok: true }] }],
     ['a hash that is not a sha256', { served_sha256: 'abc' }],
-    ['too many outputs', { outputs: Array.from({ length: 4 }, () => ({ ratio: '9:16', ok: true })) }],
+    ['too many outputs', { outputs: Array.from({ length: 5 }, () => ({ ratio: '9:16', ok: true })) }],
     ['too many warnings', { warnings: Array.from({ length: 1001 }, () => ({ code: 'text_shrunk' })) }],
     ['no attempt id', { attemptId: undefined }],
   ])('rejects %s', async (_name, over) => {

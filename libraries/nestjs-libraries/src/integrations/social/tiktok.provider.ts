@@ -75,7 +75,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     return this.httpsCallbackUrl();
   }
 
-  name = 'Tiktok';
+  name = 'TikTok Personal';
   isBetweenSteps = false;
   convertToJPEG = true;
   scopes = [

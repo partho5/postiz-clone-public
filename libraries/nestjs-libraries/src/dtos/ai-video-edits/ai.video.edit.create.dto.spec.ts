@@ -248,3 +248,35 @@ describe('ai.video-editing: proxyUploadIds of the create body', () => {
     expect(await check(body('basic', undefined, ['up-1']))).toEqual([]);
   });
 });
+
+// TSW-02: the outputs of the engine request. The phone lists the ratios it renders, 9:16 first and 16:9 last (a top strip, 1920 x 1080).
+describe('ai.video-editing: request outputs (16:9)', () => {
+  const request = goldenRequest(GOLDEN_FIXTURES[0]);
+  const wide = { ratio: '16:9', crop: { x: 0, y: 0, w: 1, h: 0.2531 }, caption_band: { y0: 0.78, y1: 0.89 } };
+  const body = (outputs: unknown[]) => ({
+    sessionId: '2f1d1c9e-6f0a-4c55-9a39-0d3c6f1f8a11',
+    level: 'basic',
+    aiCaptionId: 'caption-1',
+    request: { ...request, outputs },
+  });
+  const check = (outputs: unknown[]) => validate(plainToInstance(AiVideoEditCreateDto, body(outputs)));
+
+  it('accepts the four ratios in the order the phone sends them, 16:9 last', async () => {
+    expect(await check([...request.outputs, wide])).toEqual([]);
+  });
+
+  it('accepts 16:9 alone, with and without a caption band', async () => {
+    expect(await check([wide])).toEqual([]);
+    expect(await check([{ ratio: '16:9', crop: wide.crop }])).toEqual([]);
+  });
+
+  it('keeps 16:9 on the instance as the ratio the planner reads', () => {
+    const dto = plainToInstance(AiVideoEditCreateDto, body([wide]));
+    expect(dto.request.outputs[0].ratio).toBe('16:9');
+  });
+
+  it('still refuses another ratio and a fifth output', async () => {
+    expect((await check([{ ...wide, ratio: '3:4' }])).length).toBeGreaterThan(0);
+    expect((await check([...request.outputs, wide, wide])).length).toBeGreaterThan(0);
+  });
+});

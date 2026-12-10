@@ -27,7 +27,8 @@ describe('publish ratios (C10)', () => {
       instagramFeed: '4:5',
       facebookFeed: '4:5',
       default: '1:1',
-      fallback: ['9:16', '4:5', '1:1', 'original'],
+      fallback: ['9:16', '4:5', '1:1', '16:9', 'original'],
+      longVideo: { overSeconds: 180, byProvider: { youtube: '16:9' } },
     });
   });
 
@@ -85,6 +86,16 @@ describe('publish ratios (C10)', () => {
     }
   });
 
+  it('longVideo lists youtube at 16:9 over 180 seconds, and every ratio in it is one the fallback knows', () => {
+    expect(PUBLISH_RATIOS.longVideo).toEqual({
+      overSeconds: 180,
+      byProvider: { youtube: '16:9' },
+    });
+    for (const ratio of Object.values(PUBLISH_RATIOS.longVideo.byProvider)) {
+      expect(PUBLISH_RATIOS.fallback).toContain(ratio);
+    }
+  });
+
   it('the public route GET /public/v1/publish/ratios returns it', () => {
     expect(CONTROLLER).toMatch(
       /@Get\('\/publish\/ratios'\)[\s\S]*?async publishRatios\(\)[\s\S]*?return PUBLISH_RATIOS;/
@@ -113,6 +124,47 @@ describe('ratioMediaFor (TSP-17)', () => {
 
   it('nothing matching gives the fallback media', () => {
     expect(ratioMediaFor('youtube', {}, 'single')).toBe('single');
-    expect(ratioMediaFor('youtube', { '16:9': 'z' }, 'single')).toBe('single');
+    // 16:9 is in the fallback order (before original), so a 16:9-only upload is never lost
+    expect(ratioMediaFor('youtube', { '16:9': 'z' }, 'single')).toBe('z');
+  });
+});
+
+describe('ratioMediaFor with the video length (long-video rule)', () => {
+  const all = { '9:16': 'a', '4:5': 'b', '1:1': 'c', '16:9': 'w', original: 'd' };
+  const noWide = { '9:16': 'a', '4:5': 'b', '1:1': 'c', original: 'd' };
+
+  it('youtube at exactly 180000 ms is still 9:16', () => {
+    expect(ratioMediaFor('youtube', all, 'single', 180000)).toBe('a');
+  });
+
+  it('youtube at 180001 ms with a 16:9 file is 16:9', () => {
+    expect(ratioMediaFor('youtube', all, 'single', 180001)).toBe('w');
+  });
+
+  it('youtube at 180001 ms without a 16:9 file is 9:16', () => {
+    expect(ratioMediaFor('youtube', noWide, 'single', 180001)).toBe('a');
+    expect(ratioMediaFor('youtube', { '4:5': 'b' }, 'single', 999999)).toBe('b');
+  });
+
+  it('a short video is 9:16 even when a 16:9 file exists', () => {
+    expect(ratioMediaFor('youtube', all, 'single', 60000)).toBe('a');
+    expect(ratioMediaFor('youtube', all, 'single', 0)).toBe('a');
+  });
+
+  it('no duration is exactly today', () => {
+    expect(ratioMediaFor('youtube', all, 'single')).toBe('a');
+    expect(ratioMediaFor('youtube', all, 'single', undefined)).toBe('a');
+    expect(ratioMediaFor('youtube', noWide, 'single')).toBe('a');
+  });
+
+  it('other providers never take 16:9, however long the video is', () => {
+    for (const id of ['tiktok', 'instagram', 'facebook', 'linkedin', 'x', 'nope-network']) {
+      expect(ratioMediaFor(id, all, 'single', 3600000)).toBe(
+        ratioMediaFor(id, all, 'single')
+      );
+    }
+    expect(ratioMediaFor('linkedin', all, 'single', 3600000)).toBe('b');
+    expect(ratioMediaFor('x', all, 'single', 3600000)).toBe('c');
+    expect(ratioMediaFor('tiktok', all, 'single', 3600000)).toBe('a');
   });
 });

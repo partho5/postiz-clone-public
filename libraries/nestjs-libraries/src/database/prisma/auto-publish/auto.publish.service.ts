@@ -344,6 +344,7 @@ export class AutoPublishService {
   // 'New video {today's date}'.
   // With `mediaByRatio` (TSP-17) each video channel's media is the file of its provider's ratio
   // (ratioMediaFor), so Instagram and Facebook take their Reel ratio from byProvider, not the feed ratios.
+  // With `durationMs` too, YouTube takes the 16:9 file of a video over 3 minutes (PUBLISH_RATIOS.longVideo).
   // 409 when auto-publish is not configured (or nothing is left to post), 404 when the media is not the
   // workspace's.
   async buildPostBody(
@@ -387,7 +388,8 @@ export class AutoPublishService {
           ? ratioMediaFor(
               usable.find((c) => c.id === p.integration.id)!.identifier,
               byRatio,
-              { id: media.id, path: media.path }
+              { id: media.id, path: media.path },
+              request.durationMs
             )
           : { id: media.id, path: media.path };
         return {

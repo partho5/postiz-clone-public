@@ -48,7 +48,7 @@ export class TiktokBusinessProvider
     return this.redirectUri();
   }
 
-  name = 'TikTok';
+  name = 'TikTok Business';
   isBetweenSteps = false;
   convertToJPEG = true;
   scopes = [

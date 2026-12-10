@@ -40,8 +40,8 @@ export const AI_EDIT_MAX_FACECAM_KEYS = 2000;
 // Most proxy pieces one request may name: the longest video (600 s) in pieces of at most 60 s.
 export const AI_EDIT_MAX_PROXIES = 10;
 
-// The ratios the phone renders, 9:16 first.
-const OUTPUT_RATIOS = ['9:16', '4:5', '1:1'];
+// The ratios the phone renders, 9:16 first, 16:9 last.
+const OUTPUT_RATIOS = ['9:16', '4:5', '1:1', '16:9'];
 
 // Most names the optional capability lists `text_motions` and `text_features` may carry.
 export const AI_EDIT_MAX_TEXT_CAPABILITIES = 50;
@@ -135,7 +135,7 @@ export class AiEditCaptionBandDto {
 // One output the user enabled: its ratio, its crop of the master and its caption band (none when it shows no captions).
 export class AiEditOutputDto {
   @IsIn(OUTPUT_RATIOS)
-  ratio: '9:16' | '4:5' | '1:1';
+  ratio: '9:16' | '4:5' | '1:1' | '16:9';
 
   @IsDefined()
   @Type(() => AiEditRectDto)

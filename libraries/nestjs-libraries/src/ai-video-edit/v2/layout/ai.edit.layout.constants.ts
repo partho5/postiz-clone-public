@@ -1,8 +1,8 @@
 // AI edit flow v2 (TS2-09, guide Step 12): the layout's constants, copied verbatim from the sim (`layout.py`, `cuts.py`). Every number is used by
 // the effects call's NO PICTURE windows and STILL STRETCHES, the top band's checks (TS2-12, TS2-13) or the gates (TS2-15). Do not change one.
 
-// sim: layout.py:RATIOS (9:16 first).
-export const RATIOS = ['9:16', '4:5', '1:1'] as const;
+// sim: layout.py:RATIOS (9:16 first) and 16:9 last (TSW-02: the sim lists three; print_layout.py adds 16:9 to its golden vectors).
+export const RATIOS = ['9:16', '4:5', '1:1', '16:9'] as const;
 export type Ratio = (typeof RATIOS)[number];
 
 export const GRID_MS = 100; // time step of every check

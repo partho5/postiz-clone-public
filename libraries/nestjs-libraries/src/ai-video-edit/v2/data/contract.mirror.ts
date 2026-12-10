@@ -61,7 +61,7 @@ export const CONTRACT_MIRROR: ContractMirror = {
   zones: {"upper_left": [0.22, 0.2], "upper_center": [0.5, 0.2], "upper_right": [0.78, 0.2], "middle_center": [0.5, 0.55], "lower_center": [0.5, 0.85]},
   palette: {"multi": ["#FF3B30", "#FFD60A", "#34C759", "#32D7FF", "#FF2D92"], "ink": "#111111", "paper": "#FFFFFF"},
   speed: {"clip_max_factor": 3, "zoom_curve": {"in_ms": 400, "hold_min_ms": 600, "out_ms": 600, "ease": "in_out_cubic"}},
-  outputs: {"9:16": {"width": 1080, "height": 1920, "safe": {"x0": 0.06, "x1": 0.94, "y0": 0.1, "y1": 0.62}}, "4:5": {"width": 720, "height": 900, "safe": {"x0": 0.06, "x1": 0.94, "y0": 0.08, "y1": 0.66}}, "1:1": {"width": 720, "height": 720, "safe": {"x0": 0.06, "x1": 0.94, "y0": 0.08, "y1": 0.68}}},
+  outputs: {"9:16": {"width": 1080, "height": 1920, "safe": {"x0": 0.06, "x1": 0.94, "y0": 0.1, "y1": 0.62}}, "4:5": {"width": 720, "height": 900, "safe": {"x0": 0.06, "x1": 0.94, "y0": 0.08, "y1": 0.66}}, "1:1": {"width": 720, "height": 720, "safe": {"x0": 0.06, "x1": 0.94, "y0": 0.08, "y1": 0.68}}, "16:9": {"width": 1920, "height": 1080, "safe": {"x0": 0.04, "x1": 0.96, "y0": 0.06, "y1": 0.94}}},
   text_styles: [
     {"id": "sticker", "fill": "accent", "box": null, "bar": null},
     {"id": "label_pill", "fill": "on_accent", "box": {"shape": "pill", "fill": {"kind": "solid", "color": "accent", "alpha": 1}, "border": null, "radius": 0.5, "padding": {"x": 0.35, "y": 0.2}, "shadow": {"style": "soft", "color": "ink", "alpha": 0.35, "dx": 0, "dy": 0.04, "blur": 0.08}, "glow": null}, "bar": null},
