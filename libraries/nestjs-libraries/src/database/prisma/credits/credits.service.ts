@@ -1,5 +1,5 @@
 import { HttpException, Injectable } from '@nestjs/common';
-import { CreditBucketType, Prisma } from '@prisma/client';
+import { CreditBucketSource, CreditBucketType, Prisma } from '@prisma/client';
 import {
   CreditLedgerStateError,
   CreditsRepository,
@@ -165,6 +165,8 @@ export class CreditsService {
     accountId: string,
     params: {
       type: CreditBucketType;
+      source: CreditBucketSource;
+      note?: string;
       amount: number;
       expiresInDays?: number;
       grantKey?: string;
@@ -177,6 +179,8 @@ export class CreditsService {
       return await this._creditsRepository.grant({
         accountId,
         type: params.type,
+        source: params.source,
+        note: params.note,
         amount: params.amount,
         expiresAt: params.expiresInDays
           ? dayjs().add(params.expiresInDays, 'day').toDate()

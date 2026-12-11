@@ -111,6 +111,7 @@ describeDb('BrandsService (Postgres)', () => {
     if (credits > 0) {
       await wire(workerService).credits.grant(accountId, {
         type: 'PLAN',
+        source: 'PLAN_PAYMENT',
         amount: credits,
       });
     }

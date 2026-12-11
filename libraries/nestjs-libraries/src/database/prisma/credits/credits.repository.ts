@@ -6,6 +6,7 @@ import {
 } from '@gitroom/nestjs-libraries/database/prisma/credits/scope/money.scope';
 import {
   CreditBucket,
+  CreditBucketSource,
   CreditBucketType,
   CreditLedger,
   Prisma,
@@ -47,6 +48,9 @@ export interface ReserveCredits {
 export interface GrantCredits {
   accountId: string;
   type: CreditBucketType;
+  // How the lot was obtained, and a free-text note (who or why, the PayPal subscription, the order)
+  source: CreditBucketSource;
+  note?: string | null;
   amount: number;
   expiresAt?: Date | null;
   // The billing month a PLAN or EXTRA grant belongs to, and what one video cost in it (for the history)
@@ -389,6 +393,8 @@ export class CreditsRepository {
         data: {
           accountId: ledger.accountId,
           type: 'REFUND',
+          source: 'REFUND',
+          note: 'videos given back after the lot they were taken from ran out',
           initial: expired,
           remaining: expired,
           expiresAt: dayjs().add(REFUND_BUCKET_DAYS, 'day').toDate(),
@@ -428,6 +434,8 @@ export class CreditsRepository {
           data: {
             accountId: params.accountId,
             type: params.type,
+            source: params.source,
+            note: params.note ?? null,
             initial: params.amount,
             remaining: params.amount,
             expiresAt: params.expiresAt || null,

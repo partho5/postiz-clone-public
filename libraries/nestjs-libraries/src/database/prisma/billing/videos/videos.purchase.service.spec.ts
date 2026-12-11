@@ -252,6 +252,8 @@ describe('VideosPurchaseService', () => {
 
       expect(grants.grantUntil).toHaveBeenCalledWith('acc-1', {
         type: 'EXTRA',
+        source: 'PURCHASE',
+        note: 'extra order row-1',
         amount: 3000,
         expiresAt: order.validUntil,
         periodStart: order.periodStart,
@@ -274,6 +276,8 @@ describe('VideosPurchaseService', () => {
 
       const [, params] = grants.grantUntil.mock.calls[0];
       expect(params.type).toBe('SINGLE');
+      expect(params.source).toBe('PURCHASE');
+      expect(params.note).toBe('single order row-1');
       expect(params.expiresAt.getTime()).toBeGreaterThan(Date.now() + 89 * DAY);
     });
 
@@ -475,6 +479,8 @@ describe('VideosPurchaseService', () => {
 
       expect(grants.grantUntil).toHaveBeenCalledWith('acc-1', {
         type: 'EXTRA',
+        source: 'PURCHASE',
+        note: 'extra order row-1',
         amount: 22 * 1000,
         expiresAt,
         periodStart: new Date('2026-12-03T00:00:00Z'),

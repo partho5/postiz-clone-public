@@ -53,6 +53,8 @@ export class FreeAllowanceService {
     try {
       const { created } = await this._creditGrantsService.grantUntil(accountId, {
         type: 'TRIAL',
+        source: 'TRIAL',
+        note: 'free trial',
         amount:
           this._pricingService.free().aiEditVideos *
           this._pricingService.levelCredits('heavy'),

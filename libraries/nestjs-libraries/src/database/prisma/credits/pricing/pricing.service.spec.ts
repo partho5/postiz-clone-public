@@ -397,7 +397,7 @@ describeDb('PricingService (Postgres)', () => {
       const { key } = addAction({ key: actionKey(), cost: 4, unit: 'CALL', description: 'd' });
       await pricing.sync();
       const { accountId, organizationId } = await workspace();
-      await credits.grant(accountId, { type: 'PLAN', amount: 100 });
+      await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 100 });
       const idempotencyKey = 'test:' + randomUUID();
       const reserved = await credits.reserve({ organizationId, actionKey: key, idempotencyKey });
       expect(reserved).toMatchObject({ unitCost: 4, actionVersion: 1 });

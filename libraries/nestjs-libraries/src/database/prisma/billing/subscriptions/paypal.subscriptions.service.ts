@@ -945,6 +945,8 @@ export class PaypalSubscriptionsService implements OnModuleInit {
     // The videos last to the end of the next billing month (R11).
     await this._grants.grantUntil(state.accountId, {
       type: 'PLAN',
+      source: 'PLAN_PAYMENT',
+      note: `PayPal subscription ${subscriptionId}`,
       amount: effective.videos * this._pricing.levelCredits('heavy'),
       expiresAt: dayjs(periodEnd)
         .add(this._pricing.video().carryOverPeriods, 'month')

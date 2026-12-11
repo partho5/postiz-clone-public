@@ -211,6 +211,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
       const grantKey = key('grant');
       await grants().grantUntil(ws.accountId, {
         type: 'PLAN',
+        source: 'PLAN_PAYMENT',
         amount,
         expiresAt,
         grantKey,
@@ -232,6 +233,8 @@ describeDb('CreditGrantsService (Postgres)', () => {
 
         const result = await grants().grantUntil(ws.accountId, {
           type: 'PLAN',
+          source: 'PLAN_PAYMENT',
+          note: 'PayPal subscription I-TEST',
           amount: 300,
           expiresAt,
           grantKey,
@@ -241,6 +244,8 @@ describeDb('CreditGrantsService (Postgres)', () => {
         expect(result.bucket).toMatchObject({
           accountId: ws.accountId,
           type: 'PLAN',
+          source: 'PLAN_PAYMENT',
+          note: 'PayPal subscription I-TEST',
           initial: 300,
           remaining: 300,
           grantKey,
@@ -265,6 +270,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const ws = await workspace();
         const { bucket, created } = await grants().grantUntil(ws.accountId, {
           type: 'EXTRA',
+          source: 'PURCHASE',
           amount: 100,
           expiresAt: null,
           grantKey: key('paypal:capture'),
@@ -282,6 +288,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const expiresAt = inHours(1);
         await grants().grantUntil(ws.accountId, {
           type: 'TRIAL',
+          source: 'TRIAL',
           amount: 50,
           expiresAt,
           grantKey: key('free'),
@@ -299,6 +306,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const expiresAt = inHours(2);
         const first = await grants().grantUntil(ws.accountId, {
           type: 'TRIAL',
+          source: 'TRIAL',
           amount: 50,
           expiresAt,
           grantKey,
@@ -306,6 +314,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
 
         const again = await grants().grantUntil(ws.accountId, {
           type: 'EXTRA',
+          source: 'PURCHASE',
           amount: 999,
           expiresAt: null,
           grantKey,
@@ -317,6 +326,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         atTime(new Date(expiresAt.getTime() + HOUR));
         const late = await grants().grantUntil(ws.accountId, {
           type: 'TRIAL',
+          source: 'TRIAL',
           amount: 50,
           expiresAt,
           grantKey,
@@ -336,6 +346,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
           Array.from({ length: 10 }, () =>
             grants().grantUntil(ws.accountId, {
               type: 'PLAN',
+              source: 'PLAN_PAYMENT',
               amount: 300,
               expiresAt: inHours(24),
               grantKey,
@@ -355,6 +366,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
           const err = await grants()
             .grantUntil(ws.accountId, {
               type: 'PLAN',
+              source: 'PLAN_PAYMENT',
               amount,
               expiresAt: inHours(1),
               grantKey: key(),
@@ -376,6 +388,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const err = await grants()
           .grantUntil(ws.accountId, {
             type: 'PLAN',
+            source: 'PLAN_PAYMENT',
             amount: 10,
             expiresAt,
             grantKey: key(),
@@ -390,6 +403,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const periodStart = new Date(Date.now() - 24 * HOUR);
         const { bucket } = await grants().grantUntil(ws.accountId, {
           type: 'PLAN',
+          source: 'PLAN_PAYMENT',
           amount: 4000,
           expiresAt: new Date(Date.now() + 24 * HOUR),
           grantKey: key('plan'),
@@ -401,6 +415,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
 
         const plain = await grants().grantUntil(ws.accountId, {
           type: 'EXTRA',
+          source: 'PURCHASE',
           amount: 100,
           expiresAt: null,
           grantKey: key('extra'),
@@ -410,6 +425,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const bad = await grants()
           .grantUntil(ws.accountId, {
             type: 'PLAN',
+            source: 'PLAN_PAYMENT',
             amount: 10,
             expiresAt: null,
             grantKey: key(),
@@ -424,6 +440,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const empty = await grants()
           .grantUntil(ws.accountId, {
             type: 'PLAN',
+            source: 'PLAN_PAYMENT',
             amount: 10,
             expiresAt: null,
             grantKey: '',
@@ -433,12 +450,33 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const reversal = await grants()
           .grantUntil(ws.accountId, {
             type: 'REVERSAL',
+            source: 'REVERSAL',
             amount: 10,
             expiresAt: null,
             grantKey: key(),
           })
           .catch((e) => e);
         expect(statusOf(reversal)).toBe(400);
+        // a lot written by a revoke is not a source a grant may name
+        const reversalSource = await grants()
+          .grantUntil(ws.accountId, {
+            type: 'PLAN',
+            source: 'REVERSAL',
+            amount: 10,
+            expiresAt: null,
+            grantKey: key(),
+          })
+          .catch((e) => e);
+        expect(statusOf(reversalSource)).toBe(400);
+        const noSource = await grants()
+          .grantUntil(ws.accountId, {
+            type: 'PLAN',
+            amount: 10,
+            expiresAt: null,
+            grantKey: key(),
+          } as any)
+          .catch((e) => e);
+        expect(statusOf(noSource)).toBe(400);
         expect((await rowsOf(ws.accountId)).buckets).toEqual([]);
       });
 
@@ -450,6 +488,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const err = await grants()
           .grantUntil(mine.accountId, {
             type: 'PLAN',
+            source: 'PLAN_PAYMENT',
             amount: 10,
             expiresAt: null,
             grantKey: other.grantKey,
@@ -498,6 +537,8 @@ describeDb('CreditGrantsService (Postgres)', () => {
         expect(await bucketOf(reversalKey)).toMatchObject({
           accountId: ws.accountId,
           type: 'REVERSAL',
+          source: 'REVERSAL',
+          note: `takes back ${ws.grantKey}`,
           initial: -100,
           remaining: 0,
           expiresAt: null,
@@ -688,6 +729,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const second = key('paypal:capture');
         await grants().grantUntil(ws.accountId, {
           type: 'EXTRA',
+          source: 'PURCHASE',
           amount: u(15),
           expiresAt: null,
           grantKey: second,
@@ -780,6 +822,7 @@ describeDb('CreditGrantsService (Postgres)', () => {
         const otherGrant = key('grant');
         await grants().grantUntil(ws.accountId, {
           type: 'PLAN',
+          source: 'PLAN_PAYMENT',
           amount: 5,
           expiresAt: null,
           grantKey: otherGrant,

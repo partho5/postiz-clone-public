@@ -168,6 +168,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
     const accountId = await accounts.getAccountIdForOrganization(org.id);
     await roles.worker.credits.grant(accountId, {
       type: 'PLAN',
+      source: 'PLAN_PAYMENT',
       amount: credits,
     });
     const integration = await worker.integration.create({
@@ -588,6 +589,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
         data: {
           accountId: ws.accountId,
           type: 'EXTRA',
+          source: 'PURCHASE',
           initial: remaining,
           remaining,
           expiresAt,

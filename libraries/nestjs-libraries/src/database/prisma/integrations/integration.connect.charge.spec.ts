@@ -243,6 +243,7 @@ describeDb('channel connect: the connect charge (Postgres)', () => {
   const fund = (accountId: string, amount: number) =>
     credits.grant(accountId, {
       type: 'EXTRA',
+      source: 'PURCHASE',
       amount,
       grantKey: `test:${randomUUID()}`,
     });

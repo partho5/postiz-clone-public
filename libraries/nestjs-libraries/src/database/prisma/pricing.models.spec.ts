@@ -217,9 +217,16 @@ describeDb('pricing models (Postgres)', () => {
   });
 
   describe('CreditBucket', () => {
-    it.each(['PLAN', 'EXTRA', 'SINGLE', 'TRIAL', 'REFUND', 'REVERSAL'] as const)(
-      'takes a %s bucket with its period and unit price',
-      async (type) => {
+    it.each([
+      ['PLAN', 'PLAN_PAYMENT'],
+      ['EXTRA', 'PURCHASE'],
+      ['SINGLE', 'PURCHASE'],
+      ['TRIAL', 'TRIAL'],
+      ['REFUND', 'REFUND'],
+      ['REVERSAL', 'REVERSAL'],
+    ] as const)(
+      'takes a %s bucket with its source, period and unit price',
+      async (type, source) => {
         const { id: accountId } = await account();
         const periodStart = new Date('2026-12-03T00:00:00Z');
 
@@ -227,6 +234,8 @@ describeDb('pricing models (Postgres)', () => {
           data: {
             accountId,
             type,
+            source,
+            note: 'a note',
             initial: 1000,
             remaining: 1000,
             periodStart,
@@ -234,7 +243,7 @@ describeDb('pricing models (Postgres)', () => {
           },
         });
 
-        expect(bucket).toMatchObject({ type, periodStart, unitPriceCents: 862 });
+        expect(bucket).toMatchObject({ type, source, note: 'a note', periodStart, unitPriceCents: 862 });
       }
     );
 
@@ -242,10 +251,10 @@ describeDb('pricing models (Postgres)', () => {
       const { id: accountId } = await account();
 
       const bucket = await db.creditBucket.create({
-        data: { accountId, type: 'TRIAL', initial: 1, remaining: 1 },
+        data: { accountId, type: 'TRIAL', source: 'TRIAL', initial: 1, remaining: 1 },
       });
 
-      expect(bucket).toMatchObject({ periodStart: null, unitPriceCents: null });
+      expect(bucket).toMatchObject({ periodStart: null, unitPriceCents: null, note: null });
     });
   });
 });

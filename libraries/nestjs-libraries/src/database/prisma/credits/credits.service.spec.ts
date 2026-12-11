@@ -124,8 +124,8 @@ describeDb('CreditsService (Postgres)', () => {
   it('grants once per grant key', async () => {
     const { accountId, organizationId } = await workspace();
     const grantKey = 'starter:' + accountId;
-    await credits.grant(accountId, { type: 'TRIAL', amount: 10, grantKey });
-    await credits.grant(accountId, { type: 'TRIAL', amount: 10, grantKey });
+    await credits.grant(accountId, { type: 'TRIAL', source: 'TRIAL', amount: 10, grantKey });
+    await credits.grant(accountId, { type: 'TRIAL', source: 'TRIAL', amount: 10, grantKey });
     expect(await credits.balance(organizationId)).toEqual({
       available: 10,
       reserved: 0,
@@ -135,7 +135,7 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('reserves, commits and releases idempotently', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'PLAN', amount: 10 * COST });
+    await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 10 * COST });
 
     const publish = key();
     const request = {
@@ -179,7 +179,7 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('refuses a key reused for another action', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'PLAN', amount: 10 * COST });
+    await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 10 * COST });
     const shared = key();
     await credits.reserve({
       organizationId,
@@ -197,7 +197,7 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('returns 402 with the numbers when credits run out', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'PLAN', amount: COST - 1 });
+    await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: COST - 1 });
     const err = await credits
       .reserve({ organizationId, actionKey: ACTION, idempotencyKey: key() })
       .catch((e) => e);
@@ -213,7 +213,7 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('never overspends under 50 parallel spends', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'PLAN', amount: 30 * COST });
+    await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 30 * COST });
 
     const results = await Promise.allSettled(
       Array.from({ length: 50 }, () =>
@@ -242,7 +242,7 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('charges once when the same key races', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'PLAN', amount: 10 * COST });
+    await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 10 * COST });
     const same = key();
     const ledgers = await Promise.all(
       Array.from({ length: 20 }, () =>
@@ -262,15 +262,18 @@ describeDb('CreditsService (Postgres)', () => {
     const { accountId, organizationId } = await workspace();
     const { bucket: never } = await credits.grant(accountId, {
       type: 'EXTRA',
+      source: 'PURCHASE',
       amount: 10 * COST,
     });
     const { bucket: soon } = await credits.grant(accountId, {
       type: 'PLAN',
+      source: 'PLAN_PAYMENT',
       amount: 2 * COST,
       expiresInDays: 1,
     });
     const { bucket: later } = await credits.grant(accountId, {
       type: 'PLAN',
+      source: 'PLAN_PAYMENT',
       amount: 2 * COST,
       expiresInDays: 20,
     });
@@ -293,6 +296,7 @@ describeDb('CreditsService (Postgres)', () => {
     const { accountId, organizationId } = await workspace();
     const { bucket } = await credits.grant(accountId, {
       type: 'PLAN',
+      source: 'PLAN_PAYMENT',
       amount: 3 * COST,
       expiresInDays: 1,
     });
@@ -323,7 +327,7 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('commits the actual cost of a variable action and returns the rest', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'PLAN', amount: 10 * COST });
+    await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 10 * COST });
     const video = key();
     await credits.reserve({
       organizationId,
@@ -346,7 +350,7 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('keeps the price snapshot when the action is repriced', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'PLAN', amount: 100 });
+    await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 100 });
     // An action of its own, so no other spec sees this price; made just before it is read,
     // because another spec's price sync removes actions that are not in the pricing file.
     const actionKey = 'test.snapshot_' + randomUUID().replace(/-/g, '');
@@ -373,10 +377,10 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('blocks new spends while the balance is negative', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'PLAN', amount: 5 });
+    await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 5 });
     // A reversed payment that was already partly spent
     await worker.creditBucket.create({
-      data: { accountId, type: 'EXTRA', initial: 0, remaining: -8 },
+      data: { accountId, type: 'EXTRA', source: 'PURCHASE', initial: 0, remaining: -8 },
     });
     await expect(
       credits.reserve({
@@ -402,7 +406,7 @@ describeDb('CreditsService (Postgres)', () => {
 
   it('spend() releases when the action throws', async () => {
     const { accountId, organizationId } = await workspace();
-    await credits.grant(accountId, { type: 'PLAN', amount: 2 * COST });
+    await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 2 * COST });
     await expect(
       credits.spend(
         { organizationId, actionKey: ACTION, idempotencyKey: key() },

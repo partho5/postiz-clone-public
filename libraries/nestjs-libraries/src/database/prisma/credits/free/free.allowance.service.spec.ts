@@ -66,6 +66,8 @@ describe('free allowances: FreeAllowanceService', () => {
       expect(grants.grantUntil).toHaveBeenCalledTimes(1);
       expect(grants.grantUntil).toHaveBeenCalledWith('acc-1', {
         type: 'TRIAL',
+        source: 'TRIAL',
+        note: 'free trial',
         amount: PRICING.free.aiEditVideos * heavy,
         expiresAt: null,
         grantKey: 'trial:acc-1',

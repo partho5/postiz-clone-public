@@ -107,7 +107,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
   // An account with a grant and a reservation, so every money table has a row of it.
   const fundedAccount = async () => {
     const ws = await workspace();
-    await credits.grant(ws.accountId, { type: 'PLAN', amount: 10 * COST });
+    await credits.grant(ws.accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 10 * COST });
     const reservation = key();
     await credits.reserve({
       organizationId: ws.organizationId,
@@ -190,7 +190,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
     const before = await rowsOf(accountId);
     await expect(
       api.creditBucket.create({
-        data: { accountId, type: 'TRIAL', initial: 5, remaining: 5 },
+        data: { accountId, type: 'TRIAL', source: 'TRIAL', initial: 5, remaining: 5 },
       })
     ).rejects.toThrow();
     expect(
@@ -248,6 +248,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
           data: {
             accountId: other.accountId,
             type: 'TRIAL',
+            source: 'TRIAL',
             initial: 5,
             remaining: 5,
           },
@@ -336,7 +337,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
   const expectOtherReservationUnknown = async (service: CreditsService) => {
     const other = await fundedAccount();
     const mine = await workspace();
-    await credits.grant(mine.accountId, { type: 'PLAN', amount: 10 });
+    await credits.grant(mine.accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 10 });
     const before = await rowsOf(other.accountId);
 
     const err = await service
@@ -371,13 +372,14 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
     const grantKey = 'grant:' + randomUUID();
     const { bucket } = await credits.grant(owner.accountId, {
       type: 'TRIAL',
+      source: 'TRIAL',
       amount: 3,
       grantKey,
     });
     const before = await rowsOf(owner.accountId);
 
     const err = await service
-      .grant(mine.accountId, { type: 'TRIAL', amount: 3, grantKey })
+      .grant(mine.accountId, { type: 'TRIAL', source: 'TRIAL', amount: 3, grantKey })
       .catch((e) => e);
     expect(err).toBeInstanceOf(HttpException);
     expect(err.getStatus()).toBe(409);
@@ -389,7 +391,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
       entries: [],
     });
     expect(
-      await service.grant(owner.accountId, { type: 'TRIAL', amount: 3, grantKey })
+      await service.grant(owner.accountId, { type: 'TRIAL', source: 'TRIAL', amount: 3, grantKey })
     ).toEqual({ bucket, created: false });
   };
 
@@ -409,7 +411,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
     const other = await fundedAccount();
     const broke = await workspace();
     const funded = await workspace();
-    await credits.grant(funded.accountId, { type: 'PLAN', amount: 10 * COST });
+    await credits.grant(funded.accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 10 * COST });
     const before = await rowsOf(other.accountId);
     const brokeBefore = await rowsOf(broke.accountId);
     const fundedBefore = await rowsOf(funded.accountId);
@@ -462,7 +464,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
       entries: [],
     });
 
-    await credits.grant(accountId, { type: 'PLAN', amount: COST });
+    await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: COST });
     expect(
       (
         await credits.reserve({
@@ -639,6 +641,7 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
           data: {
             accountId: account.id,
             type: 'PLAN',
+            source: 'PLAN_PAYMENT',
             initial: 5,
             remaining: 4,
           },

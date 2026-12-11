@@ -646,6 +646,7 @@ describeDb('ReversalsService (Postgres)', () => {
         });
         await w.grants.grantUntil(ws.accountId, {
           type: kind === 'single' ? 'SINGLE' : 'EXTRA',
+          source: 'PURCHASE',
           amount: 3000,
           expiresAt: inDays(30),
           unitPriceCents: 1000,
@@ -804,7 +805,7 @@ describeDb('ReversalsService (Postgres)', () => {
         const key = 'post:' + randomUUID();
         // One Basic AI edit held (a priced action that still exists), paid by a grant of its own
         const cost = PRICING.actions.find((x) => x.key === 'ai.edit.basic')!.cost;
-        await w.credits.grant(s.accountId, { type: 'EXTRA', amount: cost });
+        await w.credits.grant(s.accountId, { type: 'EXTRA', source: 'PURCHASE', amount: cost });
         await w.credits.reserve({
           organizationId: s.organizationId,
           actionKey: 'ai.edit.basic',

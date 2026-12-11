@@ -87,6 +87,8 @@ export class CreditGrantsRepository {
             data: {
               accountId: params.accountId,
               type: 'REVERSAL',
+              source: 'REVERSAL',
+              note: `takes back ${params.grantKey}`,
               initial: -amount,
               remaining: -debt,
               expiresAt: null,

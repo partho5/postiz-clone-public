@@ -2678,6 +2678,10 @@ model CreditBucket {
   accountId String
   account   Account          @relation(fields: [accountId], references: [id])
   type      CreditBucketType
+  // How this lot was obtained (free trial, plan payment, purchase, bonus, refund, reversal)
+  source    CreditBucketSource
+  // Free text: who or why ("admin: launch bonus"), the PayPal subscription of a plan payment, the order of a purchase
+  note      String?
   initial   Int
   remaining Int
   expiresAt DateTime?
@@ -2753,6 +2757,15 @@ enum CreditBucketType {
   EXTRA
   SINGLE
   TRIAL
+  REFUND
+  REVERSAL
+}
+
+enum CreditBucketSource {
+  TRIAL
+  PLAN_PAYMENT
+  PURCHASE
+  BONUS
   REFUND
   REVERSAL
 }

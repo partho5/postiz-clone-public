@@ -334,7 +334,14 @@ describeDb('api.entitlements: EntitlementsRepository (Postgres)', () => {
       update: {},
     });
     await worker.creditBucket.create({
-      data: { accountId: account.id, type, initial: 1000, remaining, expiresAt },
+      data: {
+        accountId: account.id,
+        type,
+        source: type === 'PLAN' ? 'PLAN_PAYMENT' : 'PURCHASE',
+        initial: 1000,
+        remaining,
+        expiresAt,
+      },
     });
   };
 

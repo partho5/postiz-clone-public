@@ -151,6 +151,7 @@ describeDb('AiChargingService (Postgres)', () => {
     if (credits > 0) {
       await roles.worker.credits.grant(accountId, {
         type: 'PLAN',
+        source: 'PLAN_PAYMENT',
         amount: credits,
       });
     }
@@ -518,16 +519,19 @@ describeDb('AiChargingService (Postgres)', () => {
       const ws = await workspace(0, 'PLAN_5');
       await roles.worker.credits.grant(ws.accountId, {
         type: 'PLAN',
+        source: 'PLAN_PAYMENT',
         amount: 5 * editHeavy,
         expiresInDays: 10,
       });
       await roles.worker.credits.grant(ws.accountId, {
         type: 'EXTRA',
+        source: 'PURCHASE',
         amount: 5 * editHeavy,
         expiresInDays: 5,
       });
       await roles.worker.credits.grant(ws.accountId, {
         type: 'TRIAL',
+        source: 'TRIAL',
         amount: 2 * editHeavy,
       });
       // three blocks: the two free videos, then the bucket that expires first
@@ -547,6 +551,7 @@ describeDb('AiChargingService (Postgres)', () => {
       const ws = await workspace(10 * editHeavy, 'PLAN_5');
       await roles.worker.credits.grant(ws.accountId, {
         type: 'TRIAL',
+        source: 'TRIAL',
         amount: 2 * editHeavy + 1,
       });
       expect(await roles.api.ai.editQuote(ws.organizationId, 130)).toEqual({

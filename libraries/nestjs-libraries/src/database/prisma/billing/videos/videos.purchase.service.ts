@@ -353,6 +353,8 @@ export class VideosPurchaseService implements OnModuleInit {
   ) {
     return this._grants.grantUntil(row.accountId, {
       type,
+      source: 'PURCHASE',
+      note: `${row.kind} order ${row.id}`,
       amount: row.videos * this._pricing.levelCredits('heavy'),
       expiresAt,
       periodStart,

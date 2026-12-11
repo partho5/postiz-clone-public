@@ -236,7 +236,7 @@ describeDb('brands over HTTP (Postgres, Redis)', () => {
     });
     const accountId = await accounts.getAccountIdForOrganization(org.id);
     if (granted > 0) {
-      await workerCredits.grant(accountId, { type: 'PLAN', amount: granted });
+      await workerCredits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: granted });
     }
     return { user, orgId: org.id, accountId };
   };

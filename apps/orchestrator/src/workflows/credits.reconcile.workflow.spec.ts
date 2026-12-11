@@ -175,7 +175,7 @@ describeRun('creditsReconcileWorkflow (Temporal + Postgres)', () => {
     });
     const accountId = await accounts.getAccountIdForOrganization(org.id);
     // One Basic AI edit (a priced action that still exists) held by reserveAi, with room to spare
-    await credits.grant(accountId, { type: 'PLAN', amount: 10 * AI_EDIT_COST });
+    await credits.grant(accountId, { type: 'PLAN', source: 'PLAN_PAYMENT', amount: 10 * AI_EDIT_COST });
     return { organizationId: org.id, accountId };
   };
 

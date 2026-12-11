@@ -1,7 +1,7 @@
 // Grant lifecycle: credits granted until a fixed instant, and
 // taking a grant back when its payment is reversed.
 import { HttpException, Injectable } from '@nestjs/common';
-import { CreditBucketType } from '@prisma/client';
+import { CreditBucketSource, CreditBucketType } from '@prisma/client';
 import {
   CreditsRepository,
   IdempotencyConflictError,
@@ -22,6 +22,15 @@ const GRANT_TYPES: CreditBucketType[] = [
   'REFUND',
 ];
 
+// Sources a grant may have; REVERSAL buckets are written only by a revoke.
+const GRANT_SOURCES: CreditBucketSource[] = [
+  'TRIAL',
+  'PLAN_PAYMENT',
+  'PURCHASE',
+  'BONUS',
+  'REFUND',
+];
+
 @Injectable()
 export class CreditGrantsService {
   constructor(
@@ -35,6 +44,9 @@ export class CreditGrantsService {
     accountId: string,
     params: {
       type: CreditBucketType;
+      // How the lot was obtained, and a free-text note (who or why, the PayPal subscription, the order)
+      source: CreditBucketSource;
+      note?: string;
       amount: number;
       expiresAt: Date | null;
       grantKey: string;
@@ -53,6 +65,9 @@ export class CreditGrantsService {
 
     if (!GRANT_TYPES.includes(params.type)) {
       throw new HttpException(`Invalid grant type ${params.type}`, 400);
+    }
+    if (!GRANT_SOURCES.includes(params.source)) {
+      throw new HttpException(`Invalid grant source ${params.source}`, 400);
     }
     if (!Number.isInteger(params.amount) || params.amount <= 0) {
       throw new HttpException(`Invalid grant amount ${params.amount}`, 400);
@@ -79,6 +94,8 @@ export class CreditGrantsService {
       return await this._creditsRepository.grant({
         accountId,
         type: params.type,
+        source: params.source,
+        note: params.note,
         amount: params.amount,
         expiresAt: params.expiresAt,
         periodStart: params.periodStart,
