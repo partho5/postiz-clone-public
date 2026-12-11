@@ -449,7 +449,7 @@ export const PlansComponent: FC = () => {
           }}
         />
       )}
-      <div className="flex flex-wrap lg:flex-nowrap gap-[16px] sm:gap-[20px]">
+      <div className="flex flex-wrap gap-[16px] sm:gap-[20px]">
         {data.tiers.map((tier) => (
           <TierCard
             key={tier.key}
