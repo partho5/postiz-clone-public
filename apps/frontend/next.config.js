@@ -39,7 +39,7 @@ const nextConfig = {
       // Prices and how videos are counted moved to the public website
       {
         source: '/pricing',
-        destination: 'https://nanybot.com/nany-social/#prices',
+        destination: 'https://nanybot.com/nany-social/pricing',
         permanent: true,
       },
       {

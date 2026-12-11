@@ -2,7 +2,7 @@
 import { test, expect } from '../support/test.fixture';
 
 for (const [path, target] of [
-  ['/pricing', 'https://nanybot.com/nany-social/#prices'],
+  ['/pricing', 'https://nanybot.com/nany-social/pricing'],
   ['/documentation', 'https://nanybot.com/docs/nany-social/how-videos-are-counted'],
 ]) {
   test(`${path} redirects to the public website`, async ({ request }) => {
