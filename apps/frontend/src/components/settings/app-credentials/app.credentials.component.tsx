@@ -313,7 +313,7 @@ export const AppCredentialsComponent: FC = () => {
               provider.identifier === url.get('provider') ? linked : undefined
             }
             className={clsx(
-              'border rounded-[8px] p-[12px]',
+              'group/card border rounded-[8px] p-[12px]',
               open === provider.identifier
                 ? 'border-green-500'
                 : 'border-newBorder'
@@ -341,7 +341,7 @@ export const AppCredentialsComponent: FC = () => {
                     rel="noopener noreferrer"
                     onClick={(event) => event.stopPropagation()}
                     data-testid={`app-credentials-extension-${provider.identifier}`}
-                    className="inline-block rounded-[8px] border border-newBorder px-[10px] py-[4px] text-[13px] font-[600] text-blue-500 hover:underline"
+                    className="inline-block rounded-[8px] border border-newBorder px-[10px] py-[4px] text-[13px] font-[600] text-blue-500 hover:underline opacity-0 pointer-events-none group-hover/card:opacity-100 group-hover/card:pointer-events-auto focus:opacity-100 focus:pointer-events-auto"
                   >
                     {t(
                       'app_credentials_extension',

@@ -122,7 +122,7 @@ export const BuyVideos: FC = () => {
         loading={busy}
         disabled={!shown}
         onClick={buy}
-        className="min-h-[44px] w-full sm:w-auto"
+        className="min-h-[44px] w-full sm:w-auto sm:self-start"
         data-testid="buy-videos-pay"
       >
         {t('pay_with_paypal', 'Pay with PayPal')}

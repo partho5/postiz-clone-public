@@ -183,7 +183,7 @@ const tiers = [
     name: 'Starter',
     priceCents: 900,
     currency: 'USD',
-    videos: 0,
+    videos: 4,
     features: MID_FEATURES,
   },
   {
@@ -334,7 +334,7 @@ describe('the card the link names', () => {
   });
 
   it('is found whatever the letter case of the tier in the address', async () => {
-    open('tier=agency');
+    open('tier=plan_5');
 
     await screen.findByText('Agency');
 
@@ -354,6 +354,61 @@ describe('the card the link names', () => {
       expect(scrolled).toEqual([]);
       view.unmount();
     }
+  });
+});
+
+describe('the two kinds of plan', () => {
+  // A backend with one posting plan beside the video plans.
+  const mixed = () =>
+    server({ tiers: [{ ...tiers[0], videos: 0 }, tiers[1], tiers[2]] });
+
+  it('shows one kind at a time, the video plans first, and the other on its tab', async () => {
+    answers = mixed();
+    open('');
+    await screen.findByText('Pro');
+
+    expect(screen.queryByTestId('plan-card-PLAN_1')).toBeNull();
+    fireEvent.click(screen.getByTestId('plans-tab-posting'));
+    expect(screen.getByTestId('plan-card-PLAN_1')).toBeTruthy();
+    expect(screen.queryByTestId('plan-card-PLAN_2')).toBeNull();
+  });
+
+  it('opens on the kind of the plan the link names', async () => {
+    answers = mixed();
+    open('tier=PLAN_1');
+    await screen.findByText('Starter');
+
+    expect(screen.queryByTestId('plan-card-PLAN_2')).toBeNull();
+  });
+
+  it('says which plan a scheduled move goes to when it is on the other tab', async () => {
+    answers = server({
+      tiers: [{ ...tiers[0], videos: 0 }, tiers[1], tiers[2]],
+      current: subscription('ACTIVE', { pendingPlanKey: 'PLAN_1' }),
+    });
+    open('');
+    await screen.findByText('Pro');
+
+    expect(screen.getByTestId('plans-moving-elsewhere')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('plans-tab-posting'));
+    expect(screen.queryByTestId('plans-moving-elsewhere')).toBeNull();
+  });
+
+  it('does not jump to the linked card again after a tab change', async () => {
+    answers = mixed();
+    open('tier=PLAN_2');
+    await screen.findByText('Pro');
+
+    fireEvent.click(screen.getByTestId('plans-tab-posting'));
+    fireEvent.click(screen.getByTestId('plans-tab-video'));
+    expect(scrolled).toHaveLength(1);
+  });
+
+  it('has no tabs when every plan is of one kind', async () => {
+    open('');
+    await screen.findByText('Pro');
+
+    expect(screen.queryByRole('tablist')).toBeNull();
   });
 });
 

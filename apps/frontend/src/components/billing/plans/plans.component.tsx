@@ -84,10 +84,19 @@ const TierCard: FC<{
   tier: PlanTier;
   current: PlanSubscription | null;
   highlighted: boolean;
+  scroll: boolean;
   busy: boolean;
   onSubscribe: (tier: PlanTier) => void;
   onChange: (tier: PlanTier) => void;
-}> = ({ tier, current, highlighted, busy, onSubscribe, onChange }) => {
+}> = ({
+  tier,
+  current,
+  highlighted,
+  scroll,
+  busy,
+  onSubscribe,
+  onChange,
+}) => {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const active = current?.status === 'ACTIVE';
@@ -96,9 +105,9 @@ const TierCard: FC<{
   const isMoving = active && current?.pendingPlanKey === tier.key;
   const features = (tier.features ?? []).filter((key) => FEATURE_LABELS[key]);
 
-  // Scrolls to the card the app's link names.
+  // Scrolls to the card the app's link names, but not again once the owner has used the tabs.
   useEffect(() => {
-    if (highlighted) {
+    if (highlighted && scroll) {
       ref.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [highlighted]);
@@ -302,6 +311,18 @@ const BackToApp: FC = () => {
   );
 };
 
+// The two kinds of plan, shown one at a time: those with monthly videos and those that only post.
+const PLAN_KINDS = [
+  { key: 'video', label: 'Edit my videos and post them' },
+  { key: 'posting', label: 'I have my own content, just post it' },
+] as const;
+
+type PlanKind = (typeof PLAN_KINDS)[number]['key'];
+
+// The kind a tier belongs to.
+const kindOf = (tier: PlanTier): PlanKind =>
+  tier.videos > 0 ? 'video' : 'posting';
+
 // The plans screen of the billing page: tiers, the current plan and the owner's subscribe and change.
 export const PlansComponent: FC = () => {
   const t = useT();
@@ -311,6 +332,8 @@ export const PlansComponent: FC = () => {
   const { data, isLoading, mutate } = usePlans();
   const { post, busy, message, setMessage } = useBillingPost();
   const [backToApp, setBackToApp] = useState(false);
+  // the kind of plan the owner picked; until then the page picks one
+  const [chosenKind, setChosenKind] = useState<PlanKind | null>(null);
   // the change the owner is looking at before PayPal
   const [review, setReview] = useState<{
     tier: PlanTier;
@@ -429,6 +452,22 @@ export const PlansComponent: FC = () => {
   }
 
   const note = statusNote(data.current, t);
+  const isNamed = (tier: PlanTier) =>
+    !!tierParam && tier.key.toLowerCase() === tierParam.toLowerCase();
+  // the tier the link names decides the first tab, then the current plan, then the video plans
+  const first =
+    data.tiers.find(isNamed) ??
+    data.tiers.find((tier) => tier.key === data.current?.planKey);
+  const kinds = PLAN_KINDS.filter(({ key }) =>
+    data.tiers.some((tier) => kindOf(tier) === key)
+  );
+  const wanted = chosenKind ?? (first ? kindOf(first) : 'video');
+  const kind = kinds.some(({ key }) => key === wanted) ? wanted : kinds[0]?.key;
+  // a scheduled move to a plan on the other tab is said above the tabs
+  const moving =
+    data.current?.status === 'ACTIVE'
+      ? data.tiers.find((tier) => tier.key === data.current?.pendingPlanKey)
+      : undefined;
   return (
     <div className="flex flex-col gap-[20px]">
       <div className="flex flex-wrap gap-[12px] sm:gap-[16px] items-start sm:items-center justify-between">
@@ -437,6 +476,13 @@ export const PlansComponent: FC = () => {
       {backToApp && <BackToApp />}
       {note && <div className="text-textItemBlur">{note}</div>}
       {message && <div data-testid="plans-message">{message}</div>}
+      {moving && kindOf(moving) !== kind && (
+        <div className="text-textItemBlur" data-testid="plans-moving-elsewhere">
+          {t('moving_to_plan', 'At the next charge you move to {{name}}.', {
+            name: moving.name,
+          })}
+        </div>
+      )}
       {review && (
         <ChangeReview
           tier={review.tier}
@@ -449,20 +495,43 @@ export const PlansComponent: FC = () => {
           }}
         />
       )}
+      {kinds.length > 1 && (
+        <div role="tablist" className="flex flex-wrap gap-[8px]">
+          {kinds.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={kind === key}
+              data-testid={`plans-tab-${key}`}
+              onClick={() => setChosenKind(key)}
+              className={clsx(
+                'min-h-[44px] rounded-full border px-[20px] text-[14px]',
+                kind === key
+                  ? 'border-btnPrimary bg-btnPrimary text-white font-[600]'
+                  : 'border-newTableBorder text-textItemBlur'
+              )}
+            >
+              {t(`plans_tab_${key}`, label)}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex flex-wrap gap-[16px] sm:gap-[20px]">
-        {data.tiers.map((tier) => (
-          <TierCard
-            key={tier.key}
-            tier={tier}
-            current={data.current}
-            highlighted={
-              !!tierParam && tier.key.toLowerCase() === tierParam.toLowerCase()
-            }
-            busy={busy}
-            onSubscribe={subscribe}
-            onChange={preview}
-          />
-        ))}
+        {data.tiers
+          .filter((tier) => kindOf(tier) === kind)
+          .map((tier) => (
+            <TierCard
+              key={tier.key}
+              tier={tier}
+              current={data.current}
+              highlighted={isNamed(tier)}
+              scroll={chosenKind === null}
+              busy={busy}
+              onSubscribe={subscribe}
+              onChange={preview}
+            />
+          ))}
       </div>
     </div>
   );
