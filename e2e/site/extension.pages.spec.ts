@@ -27,3 +27,14 @@ test('the home page shows the video and links to the policy', async ({
     POLICY
   );
 });
+
+test('the menu links to the extension privacy policy and no site-wide one', async ({
+  page,
+}) => {
+  await page.goto(HOME);
+  await expect(page.getByTestId('extension-nav-privacy')).toHaveAttribute(
+    'href',
+    POLICY
+  );
+  await expect(page.locator('a[href="/privacy"]')).toHaveCount(0);
+});

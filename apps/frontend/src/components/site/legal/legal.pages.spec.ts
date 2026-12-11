@@ -125,8 +125,10 @@ describe('legal pages', () => {
       expect(workspacePath(path, WORKSPACE)).toBe(path);
     });
 
-    it.each(PUBLIC_PAGES)('%s has a page', (path) => {
-      expect(existsSync(join(ROOT, `apps/frontend/src/app/(app)/(public)${path}/page.tsx`))).toBe(true);
+    it.each(PUBLIC_PAGES)('%s redirects to the public website', (path) => {
+      expect(read('apps/frontend/next.config.js')).toMatch(
+        new RegExp(`source: '${path}',\\s+destination:\\s+'https://nanybot\\.com/`)
+      );
     });
   });
 

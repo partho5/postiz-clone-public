@@ -130,18 +130,18 @@ describe('PaypalSubscriptionsService: changing plan', () => {
       });
     });
 
-    it('3-4 times a week to Every day is 9000 and 15 videos', async () => {
+    it('3 times a week to Every day is 9000 and 15 videos', async () => {
       stored = subscription('PLAN_6');
 
       expect(await preview('PLAN_7')).toMatchObject({ payNowCents: 9000, videosNow: 15 });
     });
 
-    it('a post plan to Once a week is 3400 and 4 videos', async () => {
+    it('a post plan to Once a week is 2900 and 4 videos', async () => {
       stored = subscription('PLAN_1');
 
       expect(await preview('PLAN_4')).toMatchObject({
         direction: 'up',
-        payNowCents: 3400,
+        payNowCents: 2900,
         videosNow: 4,
       });
     });
@@ -150,9 +150,9 @@ describe('PaypalSubscriptionsService: changing plan', () => {
       stored = subscription('PLAN_1');
 
       expect(await preview('PLAN_2')).toMatchObject({
-        payNowCents: 500,
+        payNowCents: 1000,
         videosNow: 0,
-        sentence: 'Pay $5 now. From 3 Jan, $10 a month.',
+        sentence: 'Pay $10 now. From 3 Jan, $20 a month.',
       });
     });
 
@@ -387,7 +387,7 @@ describe('PaypalSubscriptionsService: changing plan', () => {
 
     it('an upgrade between post plans grants no videos but still moves the plan', async () => {
       stored = subscription('PLAN_1', { currentPeriodEnd: new Date(Date.now() + 20 * 86_400_000) });
-      const paid = row({ planKey: 'PLAN_1', targetPlanKey: 'PLAN_2', videos: 0, unitPriceCents: 0, priceCents: 500 });
+      const paid = row({ planKey: 'PLAN_1', targetPlanKey: 'PLAN_2', videos: 0, unitPriceCents: 0, priceCents: 1000 });
       orders.requireOrder.mockResolvedValue(paid);
       orders.capture.mockResolvedValue({ outcome: 'paid', row: paid, captureId: 'CAP-5' });
 

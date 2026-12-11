@@ -101,11 +101,16 @@ export const PlanSummary: FC = () => {
               className="text-textItemBlur"
               data-testid={`plan-summary-group-${group.kind}`}
             >
-              {t('group_line', '{{what}}: {{videos}} until {{date}}', {
-                what: words[group.kind],
-                videos: videosText(group.whole),
-                date: dayText(group.until, { dateStyle: 'medium' }),
-              })}
+              {group.until
+                ? t('group_line', '{{what}}: {{videos}} until {{date}}', {
+                    what: words[group.kind],
+                    videos: videosText(group.whole),
+                    date: dayText(group.until, { dateStyle: 'medium' }),
+                  })
+                : t('group_line_no_end', '{{what}}: {{videos}}, no end date', {
+                    what: words[group.kind],
+                    videos: videosText(group.whole),
+                  })}
             </li>
           ))}
         </ul>

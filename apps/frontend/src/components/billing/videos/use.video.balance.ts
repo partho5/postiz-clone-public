@@ -8,8 +8,8 @@ import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 
 export interface VideoGroup {
   whole: number;
-  // The last day these videos can be used, YYYY-MM-DD
-  until: string;
+  // The last day these videos can be used, YYYY-MM-DD; null when they never expire (the free edits)
+  until: string | null;
   kind: 'this_month' | 'carry_over' | 'extra' | 'single' | 'trial';
 }
 

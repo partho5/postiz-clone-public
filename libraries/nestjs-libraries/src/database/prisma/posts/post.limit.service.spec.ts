@@ -420,7 +420,7 @@ describe('api.post-limit: PostLimitService', () => {
       expect(body(err)).toMatchObject({
         code: 'NO_POSTING',
         message:
-          'Posting starts with the $5 plan. An AI-edited video you have can always be posted.',
+          'Posting starts with the $10 plan. An AI-edited video you have can always be posted.',
       });
     });
 

@@ -38,18 +38,50 @@ const DOES_NOT = [
   'It does not get an app approved by a platform, and cannot remove a platform’s own limits or prices. X charges for each post.',
 ];
 
+// A card of the page: a heading over its content.
+const CARD =
+  'flex flex-col gap-[20px] rounded-[20px] border border-newTableBorder bg-newBgColorInner p-[32px]';
+const HEADING = 'text-[28px] leading-[36px] font-semibold';
+
+// One list of what the extension does, or does not do, each line under its mark.
+const Facts = ({
+  title,
+  items,
+  mark,
+  markClass,
+}: {
+  title: string;
+  items: string[];
+  mark: string;
+  markClass: string;
+}) => (
+  <section className={CARD}>
+    <h2 className="text-[24px] leading-[32px] font-semibold">{title}</h2>
+    <ul className="flex flex-col gap-[16px]">
+      {items.map((item) => (
+        <li key={item} className="flex gap-[12px]">
+          <span aria-hidden="true" className={`font-bold ${markClass}`}>
+            {mark}
+          </span>
+          <span>{item}</span>
+        </li>
+      ))}
+    </ul>
+  </section>
+);
+
 // Renders the video, how the extension is used, and plainly what it does and does not do.
 export default function ExtensionHomePage() {
   return (
-    <div className="max-w-[760px] w-full mx-auto flex flex-col gap-[32px] text-[15px] leading-[24px]">
-      <section className="flex flex-col gap-[12px]">
+    <div className="w-full flex flex-col gap-[56px] text-[18px] leading-[28px]">
+      <section className="flex flex-col items-center gap-[24px] text-center">
         <h1
-          className="text-[32px] leading-[40px] font-semibold"
+          className="max-w-[760px] text-[36px] leading-[44px] sm:text-[52px] sm:leading-[60px] font-bold"
           data-testid="extension-title"
         >
-          Get your social media keys, step by step
+          Get your social media keys, <span className="text-[#22d3ee]">step by step</span>
         </h1>
-        <p>
+        <p className="max-w-[720px] text-[20px] leading-[32px]">
           The {PRODUCT_NAME} browser extension helps you create the developer
           app each platform asks for, and brings you the two keys {PRODUCT_NAME}{' '}
           needs to post for you. No searching for the right button.
@@ -58,56 +90,52 @@ export default function ExtensionHomePage() {
           <a
             href={STORE_URL}
             data-testid="extension-install"
-            className="w-fit bg-btnPrimary text-white font-semibold px-[20px] py-[10px] rounded-[10px]"
+            className="w-fit bg-[#22d3ee] text-[#031417] text-[19px] font-semibold px-[32px] py-[14px] rounded-[12px]"
           >
             Add to Chrome
           </a>
         ) : (
-          <p data-testid="extension-not-listed" className="font-semibold">
+          <p
+            data-testid="extension-not-listed"
+            className="w-fit rounded-full border border-[#22d3ee] px-[24px] py-[10px] font-semibold"
+          >
             Coming soon to the Chrome Web Store.
           </p>
         )}
       </section>
       <iframe
         data-testid="extension-video"
-        className="w-full aspect-video rounded-[12px] border-0"
+        className="w-full aspect-video rounded-[20px] border border-newTableBorder shadow-[0_24px_80px_-32px_rgba(34,211,238,0.45)]"
         src={`https://www.youtube-nocookie.com/embed/${VIDEO_ID}`}
         title={`${PRODUCT_NAME} extension video`}
         allow="encrypted-media; picture-in-picture; fullscreen"
         referrerPolicy="strict-origin-when-cross-origin"
         allowFullScreen
       />
-      <section className="flex flex-col gap-[8px]">
-        <h2 className="text-[20px] font-semibold">How it works</h2>
-        <ol className="list-decimal ps-[24px] flex flex-col gap-[4px]">
-          {STEPS.map((step) => (
-            <li key={step}>{step}</li>
+      <section className="flex flex-col gap-[24px]">
+        <h2 className={`${HEADING} text-center`}>How it works</h2>
+        <ol className="grid gap-[16px] md:grid-cols-3">
+          {STEPS.map((step, index) => (
+            <li key={step} className={`${CARD} text-[20px] leading-[32px]`}>
+              <span className="flex size-[44px] items-center justify-center rounded-full bg-[#22d3ee] text-[20px] font-bold text-[#031417]">
+                {index + 1}
+              </span>
+              {step}
+            </li>
           ))}
         </ol>
-        <p>
+        <p className="text-center">
           You sign in to each platform yourself, and you stay in charge of
           accepting its terms: where the extension can tick a terms box for you,
           the choice is shown in the side panel and you can untick it.
         </p>
       </section>
-      <section className="flex flex-col gap-[8px]">
-        <h2 className="text-[20px] font-semibold">What it does</h2>
-        <ul className="list-disc ps-[24px] flex flex-col gap-[4px]">
-          {DOES.map((item) => (
-            <li key={item}>{item}</li>
-          ))}
-        </ul>
-      </section>
-      <section className="flex flex-col gap-[8px]">
-        <h2 className="text-[20px] font-semibold">What it does not do</h2>
-        <ul className="list-disc ps-[24px] flex flex-col gap-[4px]">
-          {DOES_NOT.map((item) => (
-            <li key={item}>{item}</li>
-          ))}
-        </ul>
-      </section>
-      <section className="flex flex-col gap-[8px]">
-        <h2 className="text-[20px] font-semibold">Help and privacy</h2>
+      <div className="grid gap-[16px] md:grid-cols-2">
+        <Facts title="What it does" items={DOES} mark="✓" markClass="text-[#22d3ee]" />
+        <Facts title="What it does not do" items={DOES_NOT} mark="✕" markClass="text-textItemBlur" />
+      </div>
+      <section className={`${CARD} items-center text-center`}>
+        <h2 className={HEADING}>Help and privacy</h2>
         <p>
           Questions or problems:{' '}
           <a className="underline" href={`mailto:${PRODUCT_CONTACT_EMAIL}`}>
@@ -123,7 +151,7 @@ export default function ExtensionHomePage() {
           </a>
           .
         </p>
-        <p className="text-[13px] opacity-70">
+        <p className="text-[15px] leading-[22px] text-textItemBlur">
           Not affiliated with, or endorsed by, Meta, Google, LinkedIn, X or
           TikTok. Their names and marks belong to them.
         </p>

@@ -332,8 +332,24 @@ export const AppCredentialsComponent: FC = () => {
                 src={`/icons/platforms/${provider.identifier}.png`}
                 alt={provider.name}
               />
-              <div className="flex-1 text-[14px] font-[600]">
-                {provider.name}
+              <div className="text-[14px] font-[600]">{provider.name}</div>
+              <div className="flex-1">
+                {!!provider.extensionUrl && (
+                  <a
+                    href={provider.extensionUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(event) => event.stopPropagation()}
+                    data-testid={`app-credentials-extension-${provider.identifier}`}
+                    className="inline-block rounded-[8px] border border-newBorder px-[10px] py-[4px] text-[13px] font-[600] text-blue-500 hover:underline"
+                  >
+                    {t(
+                      'app_credentials_extension',
+                      'Set up with our Chrome extension'
+                    )}{' '}
+                    ↗
+                  </a>
+                )}
               </div>
               <div
                 className={clsx(

@@ -12,7 +12,10 @@ import {
   workspaceStorage,
 } from '@gitroom/nestjs-libraries/database/prisma/app-credentials/app.credentials.context';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
-import { credentialGuideUrl } from '@gitroom/nestjs-libraries/integrations/credential.guides';
+import {
+  credentialExtensionUrl,
+  credentialGuideUrl,
+} from '@gitroom/nestjs-libraries/integrations/credential.guides';
 
 export const APP_CREDENTIAL_MAX_LENGTH = 4096;
 
@@ -38,6 +41,7 @@ export interface AppCredentialsProviderView {
   name: string;
   callbackUrl: string | null;
   guideUrl: string;
+  extensionUrl: string;
   configured: boolean;
   fields: AppCredentialFieldView[];
 }
@@ -115,6 +119,7 @@ export class AppCredentialsService {
         name: provider.name.replace(/\n/g, ' '),
         callbackUrl: provider.appCallbackUrl(),
         guideUrl: credentialGuideUrl(provider.identifier),
+        extensionUrl: credentialExtensionUrl(provider.identifier),
         configured: !this.missingOf(provider.identifier, stored).length,
         fields,
       };

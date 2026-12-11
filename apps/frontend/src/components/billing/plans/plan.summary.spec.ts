@@ -230,6 +230,18 @@ describe('the plan summary', () => {
     );
   });
 
+  it('shows free edits, which never expire, without a date', async () => {
+    answers = server({
+      balance: { ...BALANCE, groups: [{ whole: 3, until: null, kind: 'trial' }] },
+      current: null,
+    });
+    open();
+
+    expect(
+      (await screen.findByTestId('plan-summary-group-trial')).textContent
+    ).toBe('Free edits: 3, no end date');
+  });
+
   it('says "1 video left" for one, and lists no group or charge the server did not send', async () => {
     answers = server({
       balance: { ...BALANCE, whole: 1, groups: [], nextCharge: null },

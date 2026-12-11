@@ -36,6 +36,18 @@ const nextConfig = {
   },
   async redirects() {
     return [
+      // Prices and how videos are counted moved to the public website
+      {
+        source: '/pricing',
+        destination: 'https://nanybot.com/nany-social/#prices',
+        permanent: true,
+      },
+      {
+        source: '/documentation',
+        destination:
+          'https://nanybot.com/docs/nany-social/how-videos-are-counted',
+        permanent: true,
+      },
       // The super admin pages moved under one URL, which the proxy closes to everyone else
       {
         source: '/admin/:page(errors|stats|prompts)',

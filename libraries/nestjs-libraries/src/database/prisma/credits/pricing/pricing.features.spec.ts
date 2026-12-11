@@ -244,7 +244,7 @@ describe('api.entitlements: pricing features', () => {
       expect(editPlans.map((p) => p.name)).toEqual([
         'Once a week',
         'Twice a week',
-        '3–4 times a week',
+        '3 times a week',
         'Every day',
         'Teams',
       ]);
@@ -258,9 +258,9 @@ describe('api.entitlements: pricing features', () => {
       const { postPlans } = build().catalogue('PLAN_0');
 
       expect(postPlans.map((p) => [p.key, p.name, p.big, p.unit, p.priceCents, p.priceText, p.recommended])).toEqual([
-        ['PLAN_1', 'Once a day', '5', 'platforms', 500, '$5 a month', false],
-        ['PLAN_2', 'Twice a day', '10', 'platforms', 1000, '$10 a month', false],
-        ['PLAN_3', '5 times a day', 'All', 'platforms', 1500, '$15 a month', false],
+        ['PLAN_1', 'Once a day', '5', 'platforms', 1000, '$10 a month', false],
+        ['PLAN_2', 'Twice a day', '10', 'platforms', 2000, '$20 a month', false],
+        ['PLAN_3', '5 times a day', 'All', 'platforms', 3000, '$30 a month', false],
       ]);
       for (const plan of postPlans) {
         expect(plan).not.toHaveProperty('perVideoText');
@@ -604,7 +604,7 @@ describe('api.entitlements: pricing features', () => {
       const service = build();
 
       expect(service.noPostingText()).toBe(
-        'Posting starts with the $5 plan. An AI-edited video you have can always be posted.'
+        'Posting starts with the $10 plan. An AI-edited video you have can always be posted.'
       );
       PRICING.plans.find((plan) => plan.key === 'PLAN_1')!.priceCents = 700;
 

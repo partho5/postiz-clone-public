@@ -22,6 +22,8 @@ export interface AppCredentialsProvider {
   name: string;
   callbackUrl: string | null;
   guideUrl: string;
+  // The browser extension's page, for a platform it guides; '' for the others
+  extensionUrl?: string;
   configured: boolean;
   fields: AppCredentialField[];
 }

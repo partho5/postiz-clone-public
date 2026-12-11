@@ -16,6 +16,13 @@ export const metadata: Metadata = {
 export default function ExtensionPrivacyPage() {
   return (
     <>
+      <a
+        href="/extension/social-connector"
+        data-testid="extension-policy-back"
+        className="underline w-fit"
+      >
+        ← About the extension
+      </a>
       <h1 className="text-[28px] font-semibold">
         {PRODUCT_NAME} browser extension: Privacy Policy
       </h1>

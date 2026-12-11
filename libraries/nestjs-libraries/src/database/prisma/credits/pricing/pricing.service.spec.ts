@@ -100,12 +100,12 @@ describe('pricing file', () => {
       ])
     ).toEqual([
       ['PLAN_0', 'Free', 'free', 0, 0, 0, 0, 0, false],
-      ['PLAN_1', 'Once a day', 'post', 500, 5, 1, 1, 0, false],
-      ['PLAN_2', 'Twice a day', 'post', 1000, 10, 2, 2, 0, false],
-      ['PLAN_3', '5 times a day', 'post', 1500, null, 5, 3, 0, false],
+      ['PLAN_1', 'Once a day', 'post', 1000, 5, 1, 1, 0, false],
+      ['PLAN_2', 'Twice a day', 'post', 2000, 10, 2, 2, 0, false],
+      ['PLAN_3', '5 times a day', 'post', 3000, null, 5, 3, 0, false],
       ['PLAN_4', 'Once a week', 'edit', 3900, null, 5, 3, 4, false],
       ['PLAN_5', 'Twice a week', 'edit', 6900, null, 5, 3, 8, false],
-      ['PLAN_6', '3–4 times a week', 'edit', 12000, null, 5, 3, 15, true],
+      ['PLAN_6', '3 times a week', 'edit', 12000, null, 5, 3, 15, true],
       ['PLAN_7', 'Every day', 'edit', 21000, null, 5, 3, 30, false],
       ['PLAN_8', 'Teams', 'edit', 50000, null, 5, 3, 100, false],
     ]);
@@ -535,9 +535,9 @@ describeDb('PricingService (Postgres)', () => {
 
       expect(cards).toEqual([
         ['PLAN_0', 'Unlimited', 'recording', '$0 a month'],
-        ['PLAN_1', '5', 'platforms', '$5 a month'],
-        ['PLAN_2', '10', 'platforms', '$10 a month'],
-        ['PLAN_3', 'All', 'platforms', '$15 a month'],
+        ['PLAN_1', '5', 'platforms', '$10 a month'],
+        ['PLAN_2', '10', 'platforms', '$20 a month'],
+        ['PLAN_3', 'All', 'platforms', '$30 a month'],
         ['PLAN_4', '4', 'videos a month', '$39 a month'],
         ['PLAN_5', '8', 'videos a month', '$69 a month'],
         ['PLAN_6', '15', 'videos a month', '$120 a month'],

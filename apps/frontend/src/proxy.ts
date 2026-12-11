@@ -14,7 +14,7 @@ acceptLanguage.languages(languages);
 // Legal pages answer every visitor, signed in or not, and belong to no workspace
 const LEGAL_PATHS = ['/terms', '/privacy', '/data-deletion'];
 
-// The pricing and documentation pages answer every visitor the same way: public, in no workspace
+// The old pricing and documentation addresses redirect to the public website (next.config.js): no sign-in, no workspace
 const PRICING_PATHS = ['/pricing', '/documentation'];
 
 // The browser extension's home page and privacy policy, which the Chrome Web Store links to: public too
