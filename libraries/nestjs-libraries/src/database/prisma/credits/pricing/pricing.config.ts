@@ -62,7 +62,7 @@ export type FreeToolKey = (typeof FREE_TOOL_KEYS)[number];
 export const EDIT_LEVELS = ['basic', 'standard', 'heavy'] as const;
 export type EditLevel = (typeof EDIT_LEVELS)[number];
 
-// The lowest post tier that grants a feature: 0 is free, 1 the $10 plan, 2 the $20 plan, 3 the $30 plan and every edit plan.
+// The lowest post tier that grants a feature: 0 is free, 1 the $5 plan, 2 the $10 plan, 3 the $15 plan and every edit plan.
 export type PostTier = 0 | 1 | 2 | 3;
 
 export interface Plan {
@@ -260,7 +260,7 @@ const postPlan = (
   benefits: postBenefits(postsPerDay, postTier),
 });
 
-const TOP_POST_PLAN = postPlan('PLAN_3', '5 times a day', 3000, null, 5, 3);
+const TOP_POST_PLAN = postPlan('PLAN_3', '5 times a day', 1500, null, 5, 3);
 
 const editPlan = (
   key: PlanKey,
@@ -303,8 +303,8 @@ export const PRICING: PricingConfig = {
   ],
   plans: [
     FREE_PLAN,
-    postPlan('PLAN_1', 'Once a day', 1000, 5, 1, 1),
-    postPlan('PLAN_2', 'Twice a day', 2000, 10, 2, 2),
+    postPlan('PLAN_1', 'Once a day', 500, 5, 1, 1),
+    postPlan('PLAN_2', 'Twice a day', 1000, 10, 2, 2),
     TOP_POST_PLAN,
     editPlan('PLAN_4', 'Once a week', 3900, 4),
     editPlan('PLAN_5', 'Twice a week', 6900, 8),

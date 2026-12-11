@@ -313,8 +313,8 @@ const BackToApp: FC = () => {
 
 // The two kinds of plan, shown one at a time: those with monthly videos and those that only post.
 const PLAN_KINDS = [
-  { key: 'video', label: 'Edit my videos and post them' },
-  { key: 'posting', label: 'I have my own content, just post it' },
+  { key: 'video', label: 'Mobile app: edit my videos and post them' },
+  { key: 'posting', label: 'Website: just post my content' },
 ] as const;
 
 type PlanKind = (typeof PLAN_KINDS)[number]['key'];

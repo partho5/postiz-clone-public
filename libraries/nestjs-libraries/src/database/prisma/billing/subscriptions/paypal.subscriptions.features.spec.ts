@@ -103,6 +103,7 @@ describe('api.entitlements: GET /billing/plans features', () => {
       status: 'ACTIVE',
       currentPeriodEnd: '2026-11-20T00:00:00.000Z',
       cancelAtPeriodEnd: false,
+      pendingPlanKey: null,
     });
   });
 

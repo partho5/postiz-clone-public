@@ -1,7 +1,6 @@
 // api.entitlements (E1) and the pricing getters: the plans, their rank and per-video price, the feature map and the
 // switches of the pricing file. Needs no database: the service is built with a stand-in repository and each test
 // edits a copy of the file.
-import { HttpException } from '@nestjs/common';
 import {
   PricingConfigError,
   PricingService,
@@ -105,13 +104,13 @@ describe('api.entitlements: pricing features', () => {
       expect(pricing.planByTier(3)!.key).toBe('PLAN_3');
     });
 
-    it('fails on a plan it does not know', () => {
+    it('treats a plan it does not know as the free plan', () => {
       const pricing = build();
 
-      expect(() => pricing.planRank('ENTERPRISE')).toThrow(HttpException);
-      expect(() => pricing.planRank('')).toThrow(HttpException);
-      expect(() => pricing.featuresFor('ENTERPRISE')).toThrow(HttpException);
-      expect(() => pricing.perVideoCents('ENTERPRISE')).toThrow(HttpException);
+      expect(pricing.planRank('ENTERPRISE')).toBe(0);
+      expect(pricing.planRank('')).toBe(0);
+      expect(pricing.featuresFor('ENTERPRISE')).toEqual([]);
+      expect(pricing.perVideoCents('ENTERPRISE')).toBeNull();
     });
   });
 
@@ -258,9 +257,9 @@ describe('api.entitlements: pricing features', () => {
       const { postPlans } = build().catalogue('PLAN_0');
 
       expect(postPlans.map((p) => [p.key, p.name, p.big, p.unit, p.priceCents, p.priceText, p.recommended])).toEqual([
-        ['PLAN_1', 'Once a day', '5', 'platforms', 1000, '$10 a month', false],
-        ['PLAN_2', 'Twice a day', '10', 'platforms', 2000, '$20 a month', false],
-        ['PLAN_3', '5 times a day', 'All', 'platforms', 3000, '$30 a month', false],
+        ['PLAN_1', 'Once a day', '5', 'platforms', 500, '$5 a month', false],
+        ['PLAN_2', 'Twice a day', '10', 'platforms', 1000, '$10 a month', false],
+        ['PLAN_3', '5 times a day', 'All', 'platforms', 1500, '$15 a month', false],
       ]);
       for (const plan of postPlans) {
         expect(plan).not.toHaveProperty('perVideoText');
@@ -332,9 +331,9 @@ describe('api.entitlements: pricing features', () => {
     });
 
     it('keeps what was locked for a plan that left the file', () => {
-      PRICING.plans.splice(PRICING.plans.findIndex((plan) => plan.key === 'PLAN_5'), 1);
+      const gone = { ...locked(5000, 6), planKey: 'ENTERPRISE' };
 
-      expect(build().effectivePlan(locked(5000, 6))).toEqual({ priceCents: 5000, videos: 6 });
+      expect(build().effectivePlan(gone)).toEqual({ priceCents: 5000, videos: 6 });
     });
   });
 
@@ -604,7 +603,7 @@ describe('api.entitlements: pricing features', () => {
       const service = build();
 
       expect(service.noPostingText()).toBe(
-        'Posting starts with the $10 plan. An AI-edited video you have can always be posted.'
+        'Posting starts with the $5 plan. An AI-edited video you have can always be posted.'
       );
       PRICING.plans.find((plan) => plan.key === 'PLAN_1')!.priceCents = 700;
 

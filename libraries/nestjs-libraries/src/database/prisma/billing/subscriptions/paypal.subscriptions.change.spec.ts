@@ -136,12 +136,12 @@ describe('PaypalSubscriptionsService: changing plan', () => {
       expect(await preview('PLAN_7')).toMatchObject({ payNowCents: 9000, videosNow: 15 });
     });
 
-    it('a post plan to Once a week is 2900 and 4 videos', async () => {
+    it('a post plan to Once a week is 3400 and 4 videos', async () => {
       stored = subscription('PLAN_1');
 
       expect(await preview('PLAN_4')).toMatchObject({
         direction: 'up',
-        payNowCents: 2900,
+        payNowCents: 3400,
         videosNow: 4,
       });
     });
@@ -150,9 +150,9 @@ describe('PaypalSubscriptionsService: changing plan', () => {
       stored = subscription('PLAN_1');
 
       expect(await preview('PLAN_2')).toMatchObject({
-        payNowCents: 1000,
+        payNowCents: 500,
         videosNow: 0,
-        sentence: 'Pay $10 now. From 3 Jan, $20 a month.',
+        sentence: 'Pay $5 now. From 3 Jan, $10 a month.',
       });
     });
 

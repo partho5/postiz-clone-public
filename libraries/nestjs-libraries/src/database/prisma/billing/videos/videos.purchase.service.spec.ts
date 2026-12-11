@@ -480,7 +480,7 @@ describe('VideosPurchaseService', () => {
       expect(grants.grantUntil).toHaveBeenCalledWith('acc-1', {
         type: 'EXTRA',
         source: 'PURCHASE',
-        note: 'extra order row-1',
+        note: 'upgrade order row-1',
         amount: 22 * 1000,
         expiresAt,
         periodStart: new Date('2026-12-03T00:00:00Z'),
