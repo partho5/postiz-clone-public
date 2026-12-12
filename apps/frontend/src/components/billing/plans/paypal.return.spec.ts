@@ -154,6 +154,16 @@ describe("PayPal's return", () => {
     await waitFor(() => expect(replaced).toEqual(['/billing']));
   });
 
+  it('leaves a new subscription\'s return alone: its token is not an order', async () => {
+    window.sessionStorage.setItem('billing:order', 'plan');
+    open('subscription_id=I-1&ba_token=BA-1&token=T-1');
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(paths()).toEqual([]);
+    expect(screen.queryByTestId('paypal-return')).toBeNull();
+    expect(replaced).toEqual([]);
+  });
+
   it('confirms an upgrade first when the page left for one', async () => {
     window.sessionStorage.setItem('billing:order', 'plan');
     answers = (path) =>

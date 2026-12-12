@@ -58,6 +58,11 @@ export const PlanSummary: FC = () => {
 
   const current = plans.current;
   const currency = plans.tiers[0]?.currency;
+  // One date is shown for the plan's videos: the next charge. The plan's videos carry no date of their own,
+  // and the month of videos that stays after a charge is not listed (the total above counts it).
+  const shownGroups = balance.groups.filter(
+    (group) => group.kind !== 'carry_over'
+  );
   const active = current?.status === 'ACTIVE';
   const moving = current?.pendingPlanKey
     ? plans.tiers.find((tier) => tier.key === current.pendingPlanKey)
@@ -90,18 +95,23 @@ export const PlanSummary: FC = () => {
               videos: videosText(balance.whole),
             })}
       </div>
-      {balance.groups.length > 0 && (
+      {shownGroups.length > 0 && (
         <ul
           className="flex flex-col gap-[4px]"
           data-testid="plan-summary-groups"
         >
-          {balance.groups.map((group) => (
+          {shownGroups.map((group) => (
             <li
               key={`${group.kind}-${group.until}`}
               className="text-textItemBlur"
               data-testid={`plan-summary-group-${group.kind}`}
             >
-              {group.until
+              {group.kind === 'this_month'
+                ? t('group_line_plan', '{{what}}: {{videos}}', {
+                    what: words[group.kind],
+                    videos: videosText(group.whole),
+                  })
+                : group.until
                 ? t('group_line', '{{what}}: {{videos}} until {{date}}', {
                     what: words[group.kind],
                     videos: videosText(group.whole),
@@ -151,7 +161,7 @@ export const PlanSummary: FC = () => {
           className="hover:text-newTextColor underline"
           data-testid="plan-summary-history"
         >
-          {t('where_my_videos_went', 'Where my videos went')}
+          {t('where_my_videos_went', 'Video usage')}
         </WorkspaceLink>
       </div>
       {active && !cancelled && confirming && (

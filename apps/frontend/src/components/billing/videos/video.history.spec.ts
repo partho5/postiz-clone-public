@@ -1,7 +1,7 @@
 /**
  * @jest-environment ./libraries/helpers/src/utils/jsdom.no.canvas.environment.cjs
  */
-// TSP-16: "Where my videos went" (C4): each line with its exact decimal, date, recording name and length; the
+// TSP-16: "Video usage" (C4): each line with its exact decimal, date, recording name and length; the
 // next page by the server's cursor. Run from the repo root:
 //   npx jest -c libraries/nestjs-libraries/jest.config.cjs --roots '<rootDir>/apps/frontend/src' \
 //     --transform '{"^.+\\.tsx?$":["ts-jest",{"isolatedModules":true,"tsconfig":{"jsx":"react-jsx","esModuleInterop":true}}]}' \

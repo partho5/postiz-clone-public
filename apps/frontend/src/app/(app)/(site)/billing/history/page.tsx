@@ -1,10 +1,10 @@
-// "Where my videos went": the page the billing page's history link opens.
+// "Video usage": the page the billing page's history link opens.
 export const dynamic = 'force-dynamic';
 import { VideoHistory } from '@gitroom/frontend/components/billing/videos/video.history';
 import { PRODUCT_NAME } from '@gitroom/helpers/brand/brand.identity';
 import { Metadata } from 'next';
 export const metadata: Metadata = {
-  title: `${PRODUCT_NAME} Where my videos went`,
+  title: `${PRODUCT_NAME} Video usage`,
   description: '',
 };
 // Renders the list of every video used, given back, added or expired in this workspace.

@@ -22,6 +22,7 @@ import {
   videosText,
 } from '@gitroom/frontend/components/billing/billing.format';
 import { mutateVideoBalance } from '@gitroom/frontend/components/billing/videos/use.video.balance';
+import type { PaidNotice } from '@gitroom/frontend/components/billing/plans/paid.notice';
 import {
   PlanChangePreview,
   PlanSubscription,
@@ -36,11 +37,11 @@ const UPGRADE_TRIP_KEY = 'billing:upgrade';
 const UPGRADE_TRIP_MAX_AGE_MS = 30 * 60 * 1000;
 
 // The mobile app's launcher as an Android intent URL (MAIN/LAUNCHER, no data); only Android opens it.
-const APP_INTENT_URL =
+export const APP_INTENT_URL =
   'intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.jovoc.facecampresentationrecorder;end';
 
 // What each app feature is called on a plan card; a feature with no name here is not listed.
-const FEATURE_LABELS: Record<string, string> = {
+export const FEATURE_LABELS: Record<string, string> = {
   pen: 'Pen',
   board: 'Drawing board',
   website_slide: 'Website slides',
@@ -324,7 +325,9 @@ const kindOf = (tier: PlanTier): PlanKind =>
   tier.videos > 0 ? 'video' : 'posting';
 
 // The plans screen of the billing page: tiers, the current plan and the owner's subscribe and change.
-export const PlansComponent: FC = () => {
+export const PlansComponent: FC<{ onPaid?: (notice: PaidNotice) => void }> = ({
+  onPaid,
+}) => {
   const t = useT();
   const toaster = useToaster();
   const router = useWorkspaceRouter();
@@ -356,16 +359,22 @@ export const PlansComponent: FC = () => {
     (async () => {
       const view = await post('/billing/plans/confirm', { subscriptionId });
       if (view?.status === 'ACTIVE') {
-        toaster.show(t('plan_active', 'Your plan is active'), 'success');
-        if (takeUpgradeTrip() || searchParams.get('tier')) {
-          setBackToApp(true);
+        const fromApp = takeUpgradeTrip() || !!searchParams.get('tier');
+        if (onPaid) {
+          // the billing page shows the success box on top
+          onPaid({ kind: 'plan', backToApp: fromApp });
+        } else {
+          toaster.show(t('plan_active', 'Your plan is active'), 'success');
+          if (fromApp) {
+            setBackToApp(true);
+          }
         }
         await mutateVideoBalance();
       }
       await mutate();
       router.replace('/billing');
     })();
-  }, [searchParams, post, mutate, router, toaster, t]);
+  }, [searchParams, post, mutate, router, toaster, t, onPaid]);
 
   // Starts a subscription to a tier and sends the owner to PayPal to approve it.
   const subscribe = useCallback(

@@ -3,6 +3,8 @@
 // PayPal brings the owner back to /billing?token=<orderId> after paying for videos or for a plan upgrade. The
 // page confirms the order the person left for (remembered before the trip), and when the server does not know
 // the order under that kind it tries the other kind. The answer is the server's (C5, C6); nothing is guessed.
+// A new subscription's return also carries ?token= (PayPal's agreement token, not an order), next to
+// ?subscription_id=; that return belongs to PlansComponent, so this page leaves it alone.
 import React, { FC, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
@@ -16,6 +18,7 @@ import { videosText } from '@gitroom/frontend/components/billing/billing.format'
 import { mutateVideoBalance } from '@gitroom/frontend/components/billing/videos/use.video.balance';
 import { PLANS_KEY } from '@gitroom/frontend/components/billing/plans/use.plans';
 import { mutate } from 'swr';
+import type { PaidNotice } from '@gitroom/frontend/components/billing/plans/paid.notice';
 
 // Where each kind of order is confirmed.
 const CONFIRM_PATH: Record<OrderKind, string> = {
@@ -24,7 +27,9 @@ const CONFIRM_PATH: Record<OrderKind, string> = {
 };
 
 // Confirms the order PayPal returned the owner with, once, and says how many videos were added.
-export const PaypalReturn: FC = () => {
+export const PaypalReturn: FC<{ onPaid?: (notice: PaidNotice) => void }> = ({
+  onPaid,
+}) => {
   const t = useT();
   const router = useWorkspaceRouter();
   const searchParams = useSearchParams();
@@ -34,7 +39,7 @@ export const PaypalReturn: FC = () => {
 
   useEffect(() => {
     const orderId = searchParams.get('token');
-    if (!orderId || done.current) {
+    if (!orderId || searchParams.get('subscription_id') || done.current) {
       return;
     }
     done.current = true;
@@ -49,6 +54,12 @@ export const PaypalReturn: FC = () => {
       }
       if (answer) {
         setGranted(answer.granted ?? 0);
+        // the billing page shows the success box on top
+        onPaid?.(
+          kind === 'plan'
+            ? { kind: 'plan', backToApp: false }
+            : { kind: 'videos', granted: answer.granted ?? 0 }
+        );
         // a plan change may need one more approval at PayPal
         if (kind === 'plan' && answer.approveUrl) {
           window.location.assign(answer.approveUrl);
@@ -58,9 +69,9 @@ export const PaypalReturn: FC = () => {
       }
       router.replace('/billing');
     })();
-  }, [searchParams, post, refusal, router]);
+  }, [searchParams, post, refusal, router, onPaid]);
 
-  if (granted === null && !message) {
+  if ((granted === null && !message) || (granted !== null && onPaid)) {
     return null;
   }
   return (

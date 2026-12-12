@@ -219,12 +219,10 @@ describe('the plan summary', () => {
     expect(screen.getByTestId('plan-summary-left').textContent).toBe(
       '11 videos left'
     );
-    expect(
-      screen.getByTestId('plan-summary-group-carry_over').textContent
-    ).toMatch(/^Carried over: 4 until /);
+    expect(screen.queryByTestId('plan-summary-group-carry_over')).toBeNull();
     expect(
       screen.getByTestId('plan-summary-group-this_month').textContent
-    ).toMatch(/^This month's videos: 7 until /);
+    ).toBe("This month's videos: 7");
     expect(screen.getByTestId('plan-summary-next-charge').textContent).toMatch(
       /^Next charge \$69\.00 on /
     );
