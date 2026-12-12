@@ -5,7 +5,7 @@
 //   surviving piece starts); past the end it maps to the output length;
 // - an output time maps back to the source time shown then.
 // The app card TA2-06 proves its `OutputTimeline` against `__fixtures__/timemap-vectors.json` (SRC ms in, OUT ms out; both proof runs and
-// the edge cases), printed by the sim with `to-build/golden/print_plan_inputs.py timemap`.
+// the edge cases), printed by the sim with `scripts/golden/print_plan_inputs.py timemap`.
 import { pyInt, pyRound } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/format';
 
 // One cut as cuts.json keeps it (the map reads the two times; `jump_cut` is the cut's own flag, read by the layout's idle stretches; `reason` and

@@ -1,6 +1,6 @@
 'use client';
 
-// "Video usage" (C4): every video used, given back, added or expired in this workspace, newest first,
+// "Video usage details" (C4): every video used, given back, added or expired in this workspace, newest first,
 // with the exact decimal, the date, the recording's name and its length. A page at a time, by the server's cursor.
 import React, { FC } from 'react';
 import { Button } from '@gitroom/react/form/button';
@@ -101,7 +101,7 @@ export const VideoHistory: FC = () => {
     <div className="flex flex-col gap-[16px]" data-testid="video-history">
       <div className="flex flex-wrap items-center justify-between gap-[12px]">
         <div className="text-[24px] font-[600]">
-          {t('where_my_videos_went', 'Video usage')}
+          {t('where_my_videos_went', 'Video usage details')}
         </div>
         <WorkspaceLink
           href="/billing"

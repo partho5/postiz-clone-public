@@ -50,6 +50,13 @@ import {
   PlanKeyDto,
 } from '@gitroom/nestjs-libraries/dtos/billing/paypal.plan.dto';
 
+// Modules that pull ESM-only packages ts-jest cannot load; nothing here calls them
+jest.mock('file-type', () => ({}));
+jest.mock('@gitroom/nestjs-libraries/integrations/integration.manager', () => ({
+  IntegrationManager: class {},
+  socialIntegrationList: [],
+}));
+
 const url = process.env.TEST_DATABASE_URL;
 const describeDb = url ? describe : describe.skip;
 
@@ -931,7 +938,8 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         });
         await w().service.confirmChange(ws.organizationId, ws.ownerId, orderId);
 
-        expect(confirmed).toEqual({ granted: videosNow, approveUrl: null });
+        // PayPal wants the owner to approve the dearer plan: the link is passed on
+        expect(confirmed).toEqual({ granted: videosNow, approveUrl: `https://paypal.test/revise/${id}` });
         const extra = (await buckets(ws.accountId)).filter((bucket) => bucket.type === 'EXTRA');
         expect(extra).toHaveLength(1);
         expect(extra[0]).toMatchObject({
@@ -1647,7 +1655,10 @@ describeDb('PaypalSubscriptionsService (Postgres)', () => {
         expect(changed).toEqual({ approveUrl: expect.stringContaining('https://paypal.test/pay/'), preview });
         expect(
           await w().controller.confirmChange(org, user, { orderId: [...fake.orders.keys()][0] })
-        ).toEqual({ granted: otherTier.videos - tier.videos, approveUrl: null });
+        ).toEqual({
+          granted: otherTier.videos - tier.videos,
+          approveUrl: `https://paypal.test/revise/${subscriptionId}`,
+        });
         expect(await w().controller.cancel(org, user)).toEqual({
           runsUntil: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
           sentence: expect.any(String),

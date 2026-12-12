@@ -58,11 +58,21 @@ export const PlanSummary: FC = () => {
 
   const current = plans.current;
   const currency = plans.tiers[0]?.currency;
-  // One date is shown for the plan's videos: the next charge. The plan's videos carry no date of their own,
-  // and the month of videos that stays after a charge is not listed (the total above counts it).
-  const shownGroups = balance.groups.filter(
-    (group) => group.kind !== 'carry_over'
-  );
+  // One date is shown for the plan's videos: the next charge. The plan's videos, this month's and the ones
+  // that stay after a charge, are one line with no date of its own.
+  const planVideos = balance.groups
+    .filter(
+      (group) => group.kind === 'this_month' || group.kind === 'carry_over'
+    )
+    .reduce((sum, group) => sum + group.whole, 0);
+  const shownGroups = [
+    ...(planVideos > 0
+      ? [{ whole: planVideos, until: null, kind: 'this_month' as const }]
+      : []),
+    ...balance.groups.filter(
+      (group) => group.kind !== 'this_month' && group.kind !== 'carry_over'
+    ),
+  ];
   const active = current?.status === 'ACTIVE';
   const moving = current?.pendingPlanKey
     ? plans.tiers.find((tier) => tier.key === current.pendingPlanKey)
@@ -161,7 +171,7 @@ export const PlanSummary: FC = () => {
           className="hover:text-newTextColor underline"
           data-testid="plan-summary-history"
         >
-          {t('where_my_videos_went', 'Video usage')}
+          {t('where_my_videos_went', 'Video usage details')}
         </WorkspaceLink>
       </div>
       {active && !cancelled && confirming && (

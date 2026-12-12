@@ -222,7 +222,7 @@ describe('the plan summary', () => {
     expect(screen.queryByTestId('plan-summary-group-carry_over')).toBeNull();
     expect(
       screen.getByTestId('plan-summary-group-this_month').textContent
-    ).toBe("This month's videos: 7");
+    ).toBe("This month's videos: 11");
     expect(screen.getByTestId('plan-summary-next-charge').textContent).toMatch(
       /^Next charge \$69\.00 on /
     );

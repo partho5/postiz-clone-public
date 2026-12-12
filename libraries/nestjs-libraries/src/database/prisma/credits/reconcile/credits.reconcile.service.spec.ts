@@ -37,6 +37,8 @@ const describeDb = url ? describe : describe.skip;
 const ACTION = 'ai.edit.basic';
 const COST = PRICING.actions.find((a) => a.key === ACTION)!.cost;
 const describeTemporal = url && address ? describe : describe.skip;
+// A publish case whose post has no workflow: only Temporal visibility can say so, so it runs with Temporal only
+const itTemporal = address ? it : it.skip;
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -443,7 +445,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
         expect(await statusOf(committed)).toBe('COMMITTED');
       });
 
-      it('releases a publish reservation nobody works on and keeps one under three days old', async () => {
+      itTemporal('releases a publish reservation nobody works on and keeps one under three days old', async () => {
         const ws = await workspace(10 * COST);
         const dead = await post(ws);
         const recent = await post(ws);
@@ -476,7 +478,7 @@ describeDb('CreditsReconcileService (Postgres)', () => {
     expect(await statusOf(key)).toBe('RESERVED');
   });
 
-  it('releases the reservation of a deleted post or a post that no longer exists', async () => {
+  itTemporal('releases the reservation of a deleted post or a post that no longer exists', async () => {
     const ws = await workspace(10 * COST);
     const deleted = await post(ws, {
       state: 'QUEUE',

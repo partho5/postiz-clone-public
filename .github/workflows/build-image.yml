@@ -14,8 +14,11 @@ permissions:
   contents: read
   packages: write
 
+# This file is the same in the private repo (where work happens) and the public repo (a squashed copy of it). Only a
+# push to the PUBLIC repo builds the production image and deploys; the private repo runs the e2e suite only.
 jobs:
   build:
+    if: github.repository == 'partho5/postiz-clone-public'
     runs-on: ubuntu-latest
     # A newer push replaces a build still running. Only the build: a deploy that has started always finishes (its own
     # group below), because stopping it half way could leave a migration half applied.
@@ -61,7 +64,7 @@ jobs:
   # Only when both the image build and the e2e suite passed: a failing test never reaches production.
   deploy:
     needs: [build, e2e]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.repository == 'partho5/postiz-clone-public' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-production

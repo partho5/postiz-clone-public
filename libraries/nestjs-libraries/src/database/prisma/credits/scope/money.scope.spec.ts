@@ -637,15 +637,11 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
             },
           },
         });
-        const bucket = await before.creditBucket.create({
-          data: {
-            accountId: account.id,
-            type: 'PLAN',
-            source: 'PLAN_PAYMENT',
-            initial: 5,
-            remaining: 4,
-          },
-        });
+        // A lot as the old table holds it: today's client writes columns that table does not have yet
+        // (source, note), so the row is written in the old table's own columns, with the old type name.
+        const bucket = { id: randomUUID() };
+        await before.$executeRaw`INSERT INTO "CreditBucket" ("id", "accountId", "type", "initial", "remaining", "updatedAt")
+          VALUES (${bucket.id}, ${account.id}, 'GRANT', 5, 4, now())`;
         await before.creditEntry.create({
           data: {
             accountId: account.id,
@@ -666,8 +662,20 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
             idempotencyKey: key(),
           },
         });
+        // Lots are read in the old table's columns that no migration changes (a later one renames the types)
         const read = async () => ({
-          buckets: await before.creditBucket.findMany(),
+          buckets: await before.creditBucket.findMany({
+            select: {
+              id: true,
+              accountId: true,
+              initial: true,
+              remaining: true,
+              expiresAt: true,
+              grantKey: true,
+              createdAt: true,
+              updatedAt: true,
+            },
+          }),
           ledgers: await before.creditLedger.findMany(),
           entries: await before.creditEntry.findMany(),
         });
@@ -686,6 +694,13 @@ describeDb('MoneyScope and money-table RLS (Postgres)', () => {
         // Idempotent: a second deploy's role step changes nothing and succeeds
         expect(grantRoles(target).status).toBe(0);
         expect(await read()).toEqual(rows);
+        // The old grant became a plan lot, and the source backfill names it a plan payment
+        expect(
+          await before.creditBucket.findUniqueOrThrow({
+            where: { id: bucket.id },
+            select: { type: true, source: true },
+          })
+        ).toEqual({ type: 'PLAN', source: 'PLAN_PAYMENT' });
       } finally {
         await before.$disconnect();
       }
