@@ -1,136 +1,168 @@
-// AI cost ledger (TCL-04): the numbers of the super admin's AI costs page, over a stand-in repository.
+// The numbers of the super admin's AI costs page, over a stand-in repository. One job is one row: a video edited twice
+// is two runs, each with its own cost, and a row written before its model had a price is priced again when read.
 import {
   AiCostReportService,
+  costOfGroup,
   spread,
-  videosOf,
 } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.report.service';
 
-const group = (
-  key: { captionId?: string; editId?: string },
-  area: string,
-  cost: number,
-  calls = 1
+const HAIKU = 'claude-haiku-5-5';
+
+// One `groupBy` group of the ledger.
+const g = (
+  keys: Record<string, string | null>,
+  model: string,
+  sums: { cost?: number; input?: number; output?: number; audio?: number; calls?: number; priced?: boolean }
 ) => ({
-  captionId: key.captionId ?? null,
-  editId: key.editId ?? null,
-  area,
-  organizationId: 'org-1',
-  _sum: { costMicroUsd: cost },
-  _count: { _all: calls },
-  _min: { createdAt: new Date('2026-12-10T10:00:00Z') },
+  ...keys,
+  model,
+  priced: sums.priced ?? true,
+  _count: { _all: sums.calls ?? 1 },
+  _sum: {
+    costMicroUsd: sums.cost ?? 0,
+    inputTokens: sums.input ?? 0,
+    outputTokens: sums.output ?? 0,
+    cachedTokens: 0,
+    audioSeconds: sums.audio ?? null,
+  },
 });
 
+const at = new Date('2026-12-12T10:00:00Z');
+const run = (id: string, status: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  organizationId: 'org-1',
+  userId: 'user-1',
+  aiCaptionId: 'cap-1',
+  status,
+  createdAt: at,
+  deletedAt: null,
+  log: null,
+  ...extra,
+});
+const caption = { id: 'cap-1', organizationId: 'org-1', userId: 'user-1', status: 'READY', createdAt: at, deletedAt: null };
+
+// One video edited twice: run 1 failed after its effects step ($0.0424), run 2 finished ($0.0306); the caption job's
+// own rows are Clef calls written before Clef had a price, and one transcription.
+const runGroups = [
+  g({ editId: 'run-1' }, HAIKU, { cost: 42_437, input: 9_752, output: 82_923, calls: 2 }),
+  g({ editId: 'run-2' }, HAIKU, { cost: 30_620, input: 9_678, output: 59_303, calls: 2 }),
+];
+const captionGroups = [
+  g({ captionId: 'cap-1' }, 'clef-omni', { input: 100_000, calls: 10, priced: false }),
+  g({ captionId: 'cap-1' }, 'scribe_v2', { audio: 600, priced: false }),
+];
+
 const repository = (overrides: Record<string, any> = {}) => ({
-  totals: jest.fn().mockResolvedValue({
-    _sum: { costMicroUsd: 9_000_000, inputTokens: 1000, outputTokens: 200 },
-    _count: { _all: 7 },
-  }),
-  byStepAndModel: jest.fn().mockResolvedValue([
-    { area: 'video_edit', step: 'broll', model: 'claude-haiku-5-5', _sum: { costMicroUsd: 5_000_000, inputTokens: 800, outputTokens: 100 }, _count: { _all: 4 } },
-    { area: 'captions', step: 'post_text', model: 'claude-haiku-5-5', _sum: { costMicroUsd: 3_000_000, inputTokens: 150, outputTokens: 80 }, _count: { _all: 2 } },
-    { area: 'other', step: 'image', model: 'chatgpt-image-latest', _sum: { costMicroUsd: 1_000_000, inputTokens: 50, outputTokens: 20 }, _count: { _all: 1 } },
+  runIds: jest.fn().mockResolvedValue([
+    { id: 'run-1', status: 'FAILED' },
+    { id: 'run-2', status: 'READY' },
   ]),
+  captionIds: jest.fn().mockResolvedValue([{ id: 'cap-1', status: 'READY' }]),
   byArea: jest.fn().mockResolvedValue([
-    { area: 'video_edit', _sum: { costMicroUsd: 5_000_000, inputTokens: 800, outputTokens: 100 }, _count: { _all: 4 } },
-    { area: 'captions', _sum: { costMicroUsd: 3_000_000, inputTokens: 150, outputTokens: 80 }, _count: { _all: 2 } },
-    { area: 'other', _sum: { costMicroUsd: 1_000_000, inputTokens: 50, outputTokens: 20 }, _count: { _all: 1 } },
+    g({ area: 'video_edit' }, HAIKU, { cost: 73_057, calls: 4 }),
+    g({ area: 'captions' }, 'clef-omni', { input: 100_000, calls: 10, priced: false }),
+    g({ area: 'other' }, 'unknown-model', { input: 10, calls: 3, priced: false }),
   ]),
-  // video A: a caption job and its edit (5 + 2 dollars); video B: an edit with no caption job (1 dollar)
-  byCaption: jest.fn().mockResolvedValue([
-    group({ captionId: 'cap-a' }, 'video_edit', 5_000_000, 3),
-    group({ captionId: 'cap-a' }, 'captions', 2_000_000, 2),
-  ]),
-  byEditWithoutCaption: jest.fn().mockResolvedValue([
-    group({ editId: 'edit-b' }, 'video_edit', 1_000_000, 1),
+  jobsOfRows: jest.fn().mockResolvedValue([
+    ...runGroups,
+    g({ editId: null, captionId: 'cap-gone' }, HAIKU, { cost: 5_000 }),
   ]),
   byUser: jest.fn().mockResolvedValue([
-    { userId: 'user-1', organizationId: 'org-1', _sum: { costMicroUsd: 9_000_000 }, _count: { _all: 7 } },
+    g({ userId: 'user-1', organizationId: 'org-1' }, HAIKU, { cost: 73_057, calls: 4 }),
   ]),
-  byUserNotTiedToVideo: jest.fn().mockResolvedValue([
-    { userId: 'user-1', organizationId: 'org-1', _sum: { costMicroUsd: 1_000_000 } },
+  runsPerUser: jest.fn().mockResolvedValue([{ userId: 'user-1', _count: { _all: 2 } }]),
+  costOfRuns: jest.fn().mockResolvedValue(runGroups),
+  costOfCaptions: jest.fn().mockResolvedValue(captionGroups),
+  runsByIds: jest.fn().mockResolvedValue([run('run-1', 'FAILED'), run('run-2', 'READY')]),
+  captionsByIds: jest.fn().mockResolvedValue([caption]),
+  runsPage: jest.fn().mockResolvedValue([
+    run('run-2', 'READY'),
+    run('run-1', 'FAILED', { log: { failure: { step: 'effects' } } }),
   ]),
-  videoKeysByUser: jest.fn().mockResolvedValue([
-    { userId: 'user-1', organizationId: 'org-1', captionId: 'cap-a', editId: null },
-    { userId: 'user-1', organizationId: 'org-1', captionId: 'cap-a', editId: 'edit-a' },
-    { userId: 'user-1', organizationId: 'org-1', captionId: null, editId: 'edit-b' },
+  run: jest.fn().mockResolvedValue(run('run-2', 'READY')),
+  caption: jest.fn().mockResolvedValue(caption),
+  runsOfCaption: jest.fn().mockResolvedValue([
+    run('run-2', 'READY'),
+    run('run-1', 'FAILED', { log: { failure: { step: 'effects' } } }),
   ]),
-  countWhere: jest.fn().mockResolvedValue(1),
-  editsOfCaptions: jest.fn().mockResolvedValue([{ id: 'edit-a', aiCaptionId: 'cap-a' }]),
+  stepsOfRuns: jest.fn().mockResolvedValue([
+    { ...g({ editId: 'run-1' }, HAIKU, { cost: 42_437, calls: 2 }), area: 'video_edit', step: 'effects' },
+    { ...g({ editId: 'run-2' }, HAIKU, { cost: 30_620, calls: 2 }), area: 'video_edit', step: 'effects' },
+  ]),
+  stepsOfCaption: jest.fn().mockResolvedValue(
+    captionGroups.map((c, i) => ({ ...c, area: 'captions', step: i ? 'transcribe' : 'post_text' }))
+  ),
   users: jest.fn().mockResolvedValue([{ id: 'user-1', name: 'Ana', email: 'ana@example.com' }]),
   organizations: jest.fn().mockResolvedValue([{ id: 'org-1', name: 'Bakery' }]),
-  edit: jest.fn().mockResolvedValue(null),
-  videoRows: jest.fn().mockResolvedValue([]),
   ...overrides,
 });
 
-const FILTER = { from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-13T23:59:59Z') };
+const filter = { from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-13T00:00:00Z') };
 
-describe('AI cost ledger (TCL-04): the AI costs report', () => {
-  it('takes the average, the median and the highest', () => {
-    expect(spread([])).toEqual({ averageMicroUsd: 0, medianMicroUsd: 0, highestMicroUsd: 0 });
-    expect(spread([1, 9, 2])).toEqual({ averageMicroUsd: 4, medianMicroUsd: 2, highestMicroUsd: 9 });
-    expect(spread([1, 3, 5, 7]).medianMicroUsd).toBe(4);
+describe('AI costs page', () => {
+  it('prices an unpriced Clef or Scribe row from the price list as it is now', () => {
+    // Clef Omni: $0.150 per 1M input tokens, no output charge
+    expect(costOfGroup(g({}, 'clef-omni', { input: 157_190, output: 5_000, priced: false }))).toMatchObject({
+      costMicroUsd: 23_579,
+      unpricedCalls: 0,
+    });
+    // Scribe v2: $0.20 per hour of audio, so 10 minutes is $0.0333
+    expect(costOfGroup(g({}, 'scribe_v2', { audio: 600, priced: false }))).toMatchObject({
+      costMicroUsd: 33_333,
+      unpricedCalls: 0,
+    });
+    // a row priced when it was written keeps its cost
+    expect(costOfGroup(g({}, HAIKU, { cost: 42_437, input: 9_752, output: 82_923 })).costMicroUsd).toBe(42_437);
+    // a model still missing from the list counts as unpriced calls
+    expect(costOfGroup(g({}, 'clef-windows', { input: 10, calls: 3, priced: false }))).toMatchObject({
+      costMicroUsd: 0,
+      unpricedCalls: 3,
+    });
   });
 
-  it('joins a caption job and its edit into one video', () => {
-    const videos = videosOf([
-      { key: 'cap-a', captionId: 'cap-a', editId: null, area: 'video_edit', organizationId: 'org-1', costMicroUsd: 5, calls: 3, createdAt: null },
-      { key: 'cap-a', captionId: 'cap-a', editId: null, area: 'captions', organizationId: 'org-1', costMicroUsd: 2, calls: 2, createdAt: null },
+  it('counts a finished run and a failed run apart, and the caption job on its own', async () => {
+    const service = new AiCostReportService(repository() as any);
+    const summary = await service.summary(filter);
+    expect(summary.runs).toMatchObject({ started: 2, finished: 1, failed: 1, running: 0 });
+    // the cost of one finished run is run 2 alone, not the total of both
+    expect(summary.runs.perFinished.averageMicroUsd).toBe(30_620);
+    expect(summary.runs.failedMicroUsd).toBe(42_437);
+    expect(summary.runs.totalMicroUsd).toBe(73_057);
+    // the caption job: 100,000 Clef Omni tokens ($0.015) and 10 minutes of Scribe ($0.0333)
+    expect(summary.captions.totalMicroUsd).toBe(15_000 + 33_333);
+    // the rows of a caption job that is gone (deleted with its account)
+    expect(summary.deletedAccountsMicroUsd).toBe(5_000);
+    // the model with no price yet makes the total incomplete
+    expect(summary.total.unpricedCalls).toBe(3);
+    expect(summary.notTied.map((a) => a.area)).toEqual(['other']);
+    expect(summary.users[0]).toMatchObject({ userEmail: 'ana@example.com', organizationName: 'Bakery', runs: 2 });
+  });
+
+  it('lists a video edited twice as two runs, each with its own cost', async () => {
+    const service = new AiCostReportService(repository() as any);
+    const page = await service.jobs({ ...filter, kind: 'runs' });
+    expect(page.nextCursor).toBeNull();
+    expect(page.rows.map((r) => [r.id, r.status, r.costMicroUsd, r.failedStep])).toEqual([
+      ['run-2', 'READY', 30_620, null],
+      ['run-1', 'FAILED', 42_437, 'effects'],
     ]);
-    expect(videos).toHaveLength(1);
-    expect(videos[0]).toMatchObject({ editingMicroUsd: 5, captionsMicroUsd: 2, totalMicroUsd: 7, calls: 5 });
+    expect(page.rows.every((r) => r.videoId === 'cap-1')).toBe(true);
   });
 
-  it('answers the complete cost per video, the totals, the users and the money not tied to a video', async () => {
-    const repo = repository();
-    const report = await new AiCostReportService(repo as any).report(FILTER);
-
-    expect(report.perVideo).toMatchObject({
-      videos: 2,
-      averageMicroUsd: 4_000_000,
-      medianMicroUsd: 4_000_000,
-      highestMicroUsd: 7_000_000,
-      editingMicroUsd: 6_000_000,
-      captionsMicroUsd: 2_000_000,
-    });
-    expect(report.totals).toMatchObject({ costMicroUsd: 9_000_000, videoMicroUsd: 8_000_000, notTiedMicroUsd: 1_000_000 });
-    expect(report.videos[0]).toMatchObject({ captionId: 'cap-a', editId: 'edit-a', organizationName: 'Bakery', totalMicroUsd: 7_000_000 });
-    expect(report.videoSteps.map((s) => s.area)).toEqual(['video_edit', 'captions']);
-    expect(report.notTied).toEqual([expect.objectContaining({ area: 'other', costMicroUsd: 1_000_000 })]);
-    expect(report.users[0]).toMatchObject({
-      name: 'Ana',
-      email: 'ana@example.com',
-      organizationName: 'Bakery',
-      videos: 2,
-      perVideoMicroUsd: 4_000_000,
-      notTiedMicroUsd: 1_000_000,
-    });
-    expect(report.unpricedRows).toBe(1);
-    // the video rows are only the editing and caption areas
-    expect(repo.byCaption.mock.calls[0][0].area).toEqual({ in: ['video_edit', 'captions'] });
+  it('opens a video with each run as its own section and the caption job apart', async () => {
+    const service = new AiCostReportService(repository() as any);
+    const video = await service.video('run-2');
+    expect(video.runs.map((r) => [r.id, r.costMicroUsd])).toEqual([
+      ['run-2', 30_620],
+      ['run-1', 42_437],
+    ]);
+    expect(video.caption?.costMicroUsd).toBe(48_333);
+    expect(video.costMicroUsd).toBe(30_620 + 42_437 + 48_333);
+    expect(video.userEmail).toBe('ana@example.com');
   });
 
-  it('narrows every number to the chosen user', async () => {
-    const repo = repository();
-    await new AiCostReportService(repo as any).report({ ...FILTER, userId: 'user-1' });
-
-    for (const call of [repo.totals, repo.byStepAndModel, repo.byCaption, repo.byUser]) {
-      expect(call.mock.calls[0][0].userId).toBe('user-1');
-    }
-  });
-
-  it('gives one video by its edit id with its caption job together', async () => {
-    const repo = repository({
-      edit: jest.fn().mockResolvedValue({ id: 'edit-a', aiCaptionId: 'cap-a' }),
-      videoRows: jest.fn().mockResolvedValue([
-        { area: 'captions', step: 'transcribe', model: 'm', _sum: { costMicroUsd: 10, inputTokens: 0, outputTokens: 0 }, _count: { _all: 1 } },
-        { area: 'video_edit', step: 'broll', model: 'm', _sum: { costMicroUsd: 30, inputTokens: 5, outputTokens: 1 }, _count: { _all: 2 } },
-      ]),
-    });
-    const video = await new AiCostReportService(repo as any).video('edit-a');
-
-    expect(repo.videoRows).toHaveBeenCalledWith({ captionId: 'cap-a', editIds: ['edit-a'] });
-    expect(video.totalMicroUsd).toBe(40);
-    expect(video.rows[0].step).toBe('broll');
+  it('spreads the amounts', () => {
+    expect(spread([])).toEqual({ averageMicroUsd: 0, medianMicroUsd: 0, highestMicroUsd: 0 });
+    expect(spread([1, 3, 8])).toEqual({ averageMicroUsd: 4, medianMicroUsd: 3, highestMicroUsd: 8 });
   });
 });

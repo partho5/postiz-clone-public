@@ -11,7 +11,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { ErrorsService } from '@gitroom/nestjs-libraries/database/prisma/errors/errors.service';
 import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/admin-stats/admin-stats.service';
 import { AiCostReportService } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.report.service';
-import { AiCostsQueryDto } from '@gitroom/nestjs-libraries/dtos/admin/ai.costs.query.dto';
+import { AiCostsJobsQueryDto, AiCostsQueryDto } from '@gitroom/nestjs-libraries/dtos/admin/ai.costs.query.dto';
 import dayjs from 'dayjs';
 
 @ApiTags('Admin')
@@ -73,25 +73,44 @@ export class AdminController {
     });
   }
 
-  // AI cost ledger (TCL-04): what AI spend costs, per video above all, for the dates (default: this month), for
-  // everyone or for one user or account.
+  // AI costs page: the header cards, the users table and the money not tied to a video, for the dates (default: the
+  // last 30 days). `from` and `to` are exact instants; the page sends the start and the end of the owner's days.
   @Get('/ai-costs')
   async getAiCosts(
     @GetUserFromRequest() user: User,
     @Query() query: AiCostsQueryDto
   ) {
     this.assertSuperAdmin(user);
-    const fromDate = query.from ? dayjs(query.from) : dayjs().startOf('month');
-    const toDate = query.to ? dayjs(query.to) : dayjs();
-    return this._aiCostReportService.report({
-      from: fromDate.startOf('day').toDate(),
-      to: toDate.endOf('day').toDate(),
+    return this._aiCostReportService.summary({
+      from: query.from ? new Date(query.from) : dayjs().subtract(30, 'day').toDate(),
+      to: query.to ? new Date(query.to) : new Date(),
       userId: query.userId || undefined,
       organizationId: query.organizationId || undefined,
     });
   }
 
-  // One video's AI calls, its caption job and its edit together; `id` is a caption id or an edit id.
+  // AI costs page: one page of the jobs table (edit runs or caption jobs, each with its own cost). With no dates it
+  // covers all time (a user's panel).
+  @Get('/ai-costs/jobs')
+  async getAiCostJobs(
+    @GetUserFromRequest() user: User,
+    @Query() query: AiCostsJobsQueryDto
+  ) {
+    this.assertSuperAdmin(user);
+    return this._aiCostReportService.jobs({
+      from: query.from ? new Date(query.from) : undefined,
+      to: query.to ? new Date(query.to) : undefined,
+      userId: query.userId || undefined,
+      organizationId: query.organizationId || undefined,
+      kind: query.kind,
+      status: query.status,
+      sort: query.sort,
+      cursor: query.cursor || undefined,
+    });
+  }
+
+  // AI costs page: one video, its caption job and every run made from it, each with its steps; `id` is a run id or a
+  // caption id.
   @Get('/ai-costs/videos/:id')
   async getAiCostVideo(
     @GetUserFromRequest() user: User,
@@ -99,5 +118,15 @@ export class AdminController {
   ) {
     this.assertSuperAdmin(user);
     return this._aiCostReportService.video(id);
+  }
+
+  // AI costs page: one user, all time.
+  @Get('/ai-costs/users/:id')
+  async getAiCostUser(
+    @GetUserFromRequest() user: User,
+    @Param('id') id: string
+  ) {
+    this.assertSuperAdmin(user);
+    return this._aiCostReportService.user(id);
   }
 }
