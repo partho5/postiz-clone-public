@@ -10,6 +10,8 @@ import { EditRequest, EditWord } from '@gitroom/nestjs-libraries/ai-video-edit/c
 import { ClefOmniClient } from '@gitroom/nestjs-libraries/ai-video-edit/clef.omni.client';
 import { PexelsClient } from '@gitroom/nestjs-libraries/ai-video-edit/assets/pexels.client';
 import { askWindows, clefWindowQuestions, clefWindows, windowState } from '@gitroom/nestjs-libraries/ai-video-edit/v2/clef/ai.edit.clef.windows';
+import type { LlmUsage } from '@gitroom/nestjs-libraries/ai-video-edit/llm.usage';
+import { AiCostService } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.service';
 import { buildClefProfile, clefMoodPeakLines, clefMusicLine, clefProfileOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/clef/ai.edit.clef.profile';
 import { activityRows } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/ai.edit.abridge';
 import { TextOverlay, buildTextPrompt, parseOverlays } from '@gitroom/nestjs-libraries/ai-video-edit/v2/text/ai.edit.text';
@@ -131,7 +133,9 @@ export class AiVideoEditFlowService {
     private _clef: ClefOmniClient,
     private _model: AiVideoEditModelService,
     private _pexels: PexelsClient,
-    private _pictures: AiVideoEditPicturesService
+    private _pictures: AiVideoEditPicturesService,
+    // the AI cost ledger (TCL-02): the Clef calls of the profile write their cost rows
+    private _aiCost?: AiCostService
   ) {}
 
   // Step 0: gets the words as today and, when the server transcribed the audio (no caption was named), answers them as `words`
@@ -279,7 +283,15 @@ export class AiVideoEditFlowService {
         },
       });
       const started = Date.now();
-      const { answers, stats } = await askWindows(jobs, (video, state, asked) => this._clef.askClip(video, state, asked), questions);
+      const usage: LlmUsage[] = [];
+      const { answers, stats } = await askWindows(jobs, (video, state, asked) => this._clef.askClip(video, state, asked, usage), questions);
+      // one cost row per Clef call made (a window answered from the cache made none)
+      await this._aiCost?.record('video_edit', 'clef_profile', usage, {
+        editId: edit.id,
+        captionId: edit.aiCaptionId,
+        organizationId: edit.organizationId,
+        userId: edit.userId,
+      });
       const answered = answers.filter((answer) => answer !== null).length;
       await this.trace(edit, {
         step: 'clef_profile',

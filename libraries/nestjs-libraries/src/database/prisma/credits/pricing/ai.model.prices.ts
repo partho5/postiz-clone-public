@@ -43,7 +43,7 @@ export const providerOfModel = (model: string) => {
   if (model.startsWith('muse-')) {
     return 'meta';
   }
-  if (model.startsWith('clef-')) {
+  if (model.startsWith('clef-') || model.startsWith('@cf/')) {
     return 'cloudflare';
   }
   return 'unknown';

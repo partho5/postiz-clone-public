@@ -187,17 +187,22 @@ export class ClefOmniClient {
   // the timeout is 90 s; one more try after 2 s on 429, 5xx, a network error or a timeout; an answer that is not valid for its
   // question is dropped. Answers `null` when Clef is not set up, the call failed or no answer was valid (the caller counts that
   // as one failure). Never throws and never logs the address, the token or the clip.
+  // `usage`, when given, gets one entry per call made (a try again too): the input tokens the answer reports, else an
+  // estimate from the state and the questions (the video is left out), as `ask` does.
   async askClip(
     video: Buffer,
     state: string | object,
-    questions: ClefClipQuestions
+    questions: ClefClipQuestions,
+    usage?: LlmUsage[]
   ): Promise<{ answers: ClefClipAnswers; inputTokens: number } | null> {
     if (!this.isConfigured()) {
       return null;
     }
     const body = JSON.stringify({ model: CLEF_MODEL, state, questions, videos: [`data:video/mp4;base64,${video.toString('base64')}`] });
+    const inputChars = jsonChars({ state, questions });
     for (const attempt of [0, 1]) {
       let retry = false;
+      const startedAt = Date.now();
       try {
         const response = await this.fetchImpl(clefUrl(), {
           method: 'POST',
@@ -207,12 +212,26 @@ export class ClefOmniClient {
         });
         if (!response.ok) {
           retry = response.status === 429 || response.status >= 500;
+          usage?.push(llmUsage({ model: CLEF_MODEL, inputChars, startedAt, ok: false }));
         } else {
-          return this.readClip((await response.json())?.result, questions);
+          const result = (await response.json())?.result;
+          const read = this.readClip(result, questions);
+          usage?.push(
+            llmUsage({
+              model: CLEF_MODEL,
+              reported: result?.usage,
+              inputChars,
+              outputChars: read ? jsonChars(read.answers) : 0,
+              startedAt,
+              ok: read !== null,
+            })
+          );
+          return read;
         }
       } catch (err) {
         // a body that is not JSON is not tried again; the call that did not complete is
         retry = (err as Error).name !== 'SyntaxError';
+        usage?.push(llmUsage({ model: CLEF_MODEL, inputChars, startedAt, ok: false }));
       }
       if (!retry || attempt === 1) {
         return null;
