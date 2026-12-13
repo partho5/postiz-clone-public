@@ -57,6 +57,7 @@ import { AdminStatsRepository } from '@gitroom/nestjs-libraries/database/prisma/
 import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/admin-stats/admin-stats.service';
 import { AiCostRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.repository';
 import { AiCostService } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.service';
+import { AiCostReportService } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.report.service';
 import { AccountsRepository } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.repository';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
 import { EmailOtpRepository } from '@gitroom/nestjs-libraries/database/prisma/email-otp/email.otp.repository';
@@ -212,6 +213,7 @@ import { TrackerPeopleService } from '@gitroom/nestjs-libraries/database/prisma/
     AdminStatsService,
     AiCostRepository,
     AiCostService,
+    AiCostReportService,
     AccountsRepository,
     AccountsService,
     CreditsRepository,
