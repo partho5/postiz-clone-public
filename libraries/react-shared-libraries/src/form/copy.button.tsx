@@ -112,7 +112,7 @@ export const CopyButton: FC<{
         copied
           ? 'bg-green-500 text-white'
           : primary
-          ? 'bg-forth text-white'
+          ? 'bg-forth text-onBrand'
           : 'bg-btnSimple hover:bg-boxHover',
         className
       )}

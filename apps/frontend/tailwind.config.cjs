@@ -90,6 +90,9 @@ module.exports = {
         btnText: 'var(--new-btn-text)',
         btnPrimary:
           'color-mix(in srgb, var(--new-btn-primary) calc(<alpha-value> * 100%), transparent)',
+        btnPrimaryHover: 'var(--new-btn-primary-hover)',
+        onBrand: 'var(--new-on-brand)',
+        brandText: 'var(--new-brand-text)',
         ai: 'var(--new-ai-btn)',
         boxHover: 'var(--new-box-hover)',
         newTableBorder: 'var(--new-table-border)',
@@ -252,14 +255,17 @@ module.exports = {
         newMessages: {
           '0%': {
             backgroundColor: 'var(--color-seventh)',
+            color: 'var(--new-on-brand)',
             fontWeight: 'bold',
           },
           '99%': {
             backgroundColor: 'var(--color-third)',
+            color: 'var(--color-text)',
             fontWeight: 'bold',
           },
           '100%': {
             backgroundColor: 'var(--color-third)',
+            color: 'var(--color-text)',
             fontWeight: 'normal',
           },
         },
