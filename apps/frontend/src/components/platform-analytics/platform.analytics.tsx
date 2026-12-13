@@ -269,7 +269,7 @@ export const PlatformAnalytics = () => {
                     <div className="bg-primary/60 w-[39px] h-[46px] start-0 top-0 absolute rounded-full z-[199]" />
                   </div>
                 )}
-                <div className="h-full w-[4px] -ms-[12px] rounded-s-[3px] opacity-0 group-hover/profile:opacity-100 transition-opacity">
+                <div className="h-full w-[4px] -ms-[12px] opacity-0 group-hover/profile:opacity-100 transition-opacity">
                   <SVGLine />
                 </div>
                 <ImageWithFallback
@@ -313,7 +313,7 @@ export const PlatformAnalytics = () => {
               <button
                 type="button"
                 onClick={() => router.push('/launches')}
-                className="flex items-center gap-[4px] text-[12px] text-btnPrimary hover:underline"
+                className="flex items-center gap-[4px] text-[12px] text-brandText hover:underline"
               >
                 <svg
                   width="12"

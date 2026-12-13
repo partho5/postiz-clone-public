@@ -169,7 +169,7 @@ export const ThirdPartyComponent = () => {
                         'flex gap-[8px] items-center group/profile hover:bg-boxHover rounded-e-[8px]'
                       )}
                     >
-                      <div className="h-full w-[4px] rounded-s-[3px] opacity-0 group-hover/profile:opacity-100 transition-opacity">
+                      <div className="h-full w-[4px] opacity-0 group-hover/profile:opacity-100 transition-opacity">
                         <SVGLine />
                       </div>
                       <div

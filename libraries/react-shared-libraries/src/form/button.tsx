@@ -50,7 +50,7 @@ export const Button: FC<
         `${
           secondary
             ? 'bg-third border border-newTextColor/20 hover:border-newTextColor/40'
-            : 'bg-forth text-white'
+            : 'bg-forth text-onBrand'
         } px-[24px] h-[40px] cursor-pointer items-center justify-center flex relative`,
         props?.className
       )}
@@ -59,7 +59,7 @@ export const Button: FC<
         <div className="absolute inset-0 flex items-center justify-center">
           <ReactLoading
             type="spin"
-            color="#fff"
+            color={secondary ? '#fff' : 'var(--new-on-brand)'}
             width={height! / 2}
             height={height! / 2}
           />

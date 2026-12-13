@@ -93,7 +93,7 @@ export const PlanQuestionCard: FC<{
               className={clsx(
                 'flex items-center gap-[16px] cursor-pointer rounded-[14px] border-2 px-[14px] sm:px-[20px] py-[16px] min-h-[72px] text-[17px] leading-[1.4] transition duration-150 motion-reduce:transition-none active:scale-[0.99]',
                 selected
-                  ? 'border-btnPrimary bg-btnPrimary/15 font-[600] shadow-[0_8px_24px_rgba(97,43,211,0.28)]'
+                  ? 'border-btnPrimary bg-btnPrimary/15 font-[600] shadow-[0_8px_24px_color-mix(in_srgb,var(--new-btn-primary)_28%,transparent)]'
                   : 'border-newTextColor/10 bg-newTextColor/[0.04] hover:bg-newTextColor/[0.07] hover:border-btnPrimary/50 hover:-translate-y-px'
               )}
             >
@@ -144,7 +144,7 @@ export const PlanQuestionCard: FC<{
         })}
         <label
           className={clsx(
-            'flex items-center gap-[16px] rounded-[14px] border-2 px-[14px] sm:px-[20px] min-h-[72px] text-[17px] transition duration-150 motion-reduce:transition-none focus-within:border-btnPrimary focus-within:shadow-[0_0_0_4px_rgba(97,43,211,0.25)]',
+            'flex items-center gap-[16px] rounded-[14px] border-2 px-[14px] sm:px-[20px] min-h-[72px] text-[17px] transition duration-150 motion-reduce:transition-none focus-within:border-btnPrimary focus-within:shadow-[0_0_0_4px_color-mix(in_srgb,var(--new-btn-primary)_25%,transparent)]',
             otherSelected
               ? 'border-btnPrimary bg-btnPrimary/15'
               : 'border-newTextColor/10 bg-newTextColor/[0.04] hover:bg-newTextColor/[0.07] hover:border-btnPrimary/50'
@@ -155,7 +155,7 @@ export const PlanQuestionCard: FC<{
             viewBox="0 0 24 24"
             className={clsx(
               'shrink-0 h-[24px] w-[24px]',
-              otherSelected ? 'text-btnPrimary' : 'text-newTextColor/50'
+              otherSelected ? 'text-brandText' : 'text-newTextColor/50'
             )}
             fill="none"
             stroke="currentColor"

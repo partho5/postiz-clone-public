@@ -545,7 +545,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 className={clsx(
                   'py-[8px] rounded-[7px] text-center transition-all min-h-[38px] flex items-center justify-center',
                   mobileTab === 'editor'
-                    ? 'bg-btnPrimary text-white shadow-sm'
+                    ? 'bg-btnPrimary text-onBrand shadow-sm'
                     : 'text-textColor hover:text-white'
                 )}
               >
@@ -557,7 +557,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 className={clsx(
                   'py-[8px] rounded-[7px] text-center transition-all min-h-[38px] flex items-center justify-center',
                   mobileTab === 'preview'
-                    ? 'bg-btnPrimary text-white shadow-sm'
+                    ? 'bg-btnPrimary text-onBrand shadow-sm'
                     : 'text-textColor hover:text-white'
                 )}
               >
@@ -634,13 +634,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       showSettings ? '!rounded-b-none' : ''
                     )}
                   >
-                    <div className="flex-1 text-[14px] font-[600] text-white">
+                    <div className="flex-1 text-[14px] font-[600] text-onBrand">
                       {currentIntegrationText}
                     </div>
                     <div>
                       <ChevronDownIcon
                         rotated={showSettings}
-                        className="text-white"
+                        className="text-onBrand"
                       />
                     </div>
                   </div>

@@ -124,8 +124,17 @@ describe('locale strings', () => {
 });
 
 describe('primary color', () => {
-  it('is #612bd3 in both themes of the one token', () => {
-    expect(tokenValues()).toEqual(['#612bd3', '#612bd3']);
+  // BRAND_DEFAULT_COLOR is stored brand data, not the site theme: existing brands hold #612bd3 and quick start
+  // compares against it, so it stays as it is when the theme colour changes.
+  it('keeps the stored brand default unchanged', () => {
+    const brandDefault = read('libraries/nestjs-libraries/src/dtos/brands/brand.profile.schema.ts').match(
+      /BRAND_DEFAULT_COLOR\s*=\s*'(#[0-9a-fA-F]{6})'/
+    );
+    expect(brandDefault?.[1].toLowerCase()).toBe('#612bd3');
+  });
+
+  it('is #0099ff in both themes of the one token', () => {
+    expect(tokenValues()).toEqual(['#0099ff', '#0099ff']);
   });
 
   it('is a theme token that takes an alpha', () => {
@@ -144,12 +153,12 @@ describe('primary color', () => {
     ]);
     const found = sourceFiles('apps/frontend/src', 'libraries')
       .filter((f) => !isSpec(f))
-      .filter((f) => /#612bd3|%23612bd3|rgba?\(\s*97[\s,]+43[\s,]+211/i.test(readFileSync(f, 'utf8')))
+      .filter((f) => /#0099ff|%230099ff|rgba?\(\s*0[\s,]+153[\s,]+255/i.test(readFileSync(f, 'utf8')))
       .map(rel);
     expect(found.filter((f) => !allowed.has(f))).toEqual([]);
   });
 
-  it('keeps the two widget pages, the brand default and the cursor icon on the token value', () => {
+  it('keeps the two widget pages and the cursor icon on the token value', () => {
     const token = tokenValues()[0];
     const accent = /--accent:\s*(#[0-9a-fA-F]{6})/;
     for (const file of [
@@ -158,10 +167,6 @@ describe('primary color', () => {
     ]) {
       expect(read(file).match(accent)?.[1].toLowerCase()).toBe(token);
     }
-    const brandDefault = read('libraries/nestjs-libraries/src/dtos/brands/brand.profile.schema.ts').match(
-      /BRAND_DEFAULT_COLOR\s*=\s*'(#[0-9a-fA-F]{6})'/
-    );
-    expect(brandDefault?.[1].toLowerCase()).toBe(token);
     const cursor = read('apps/frontend/src/app/global.scss').match(/fill%3D%22%23([0-9a-fA-F]{6})%22/);
     expect(`#${(cursor?.[1] || '').toLowerCase()}`).toBe(token);
   });

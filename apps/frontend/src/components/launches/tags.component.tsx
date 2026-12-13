@@ -270,7 +270,7 @@ const Check: FC<{ value: boolean; onChange: (value: boolean) => void }> = ({
         value && 'bg-btnPrimary'
       )}
     >
-      {value ? <CheckmarkIcon className="text-white" /> : ''}
+      {value ? <CheckmarkIcon className="text-onBrand" /> : ''}
     </div>
   );
 };

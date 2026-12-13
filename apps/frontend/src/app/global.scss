@@ -183,13 +183,15 @@ body * {
   border: 0;
   border-radius: 3px;
   @apply bg-seventh;
+  color: var(--new-on-brand);
   /* match the font styles */
   font-size: inherit;
   line-height: inherit;
 }
 
 .react-tags__tag:hover {
-  @apply text-textColor bg-customColor51;
+  @apply bg-customColor51;
+  color: var(--new-on-brand);
 }
 
 .react-tags__tag::after {
@@ -272,7 +274,8 @@ body * {
 }
 
 .react-tags__listbox-option:not([aria-disabled='true']).is-active {
-  @apply text-textColor bg-customColor51;
+  @apply bg-customColor51;
+  color: var(--new-on-brand);
 }
 
 .react-tags__listbox-option[aria-disabled='true'] {
@@ -621,7 +624,7 @@ html[dir='rtl'] [dir='ltr'] {
 
 .ProseMirror .mention {
   font-weight: bold;
-  color: #ae8afc;
+  color: var(--new-mention);
 }
 
 .ProseMirror ul,
@@ -724,7 +727,7 @@ html[dir='rtl'] [dir='ltr'] {
     background-color: var(--purple-light);
     border-radius: 0.4rem;
     box-decoration-break: clone;
-    color: #ae8afc;
+    color: var(--new-mention);
     &::after {
       content: '\200B';
     }
@@ -875,7 +878,7 @@ html[dir='rtl'] [dir='ltr'] {
 
 .forceChange .changeColor {
   background: var(--new-btn-primary) !important;
-  color: #fff !important;
+  color: var(--new-on-brand) !important;
 }
 
 .text-shadow-tags {
@@ -885,7 +888,7 @@ html[dir='rtl'] [dir='ltr'] {
 
 /* Preview page: text that can be selected to leave an inline comment */
 .preview-comment-cursor {
-  cursor: url("data:image/svg+xml,%3Csvg xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22 width%3D%2228%22 height%3D%2228%22 viewBox%3D%220 0 28 28%22%3E%3Cg fill%3D%22none%22 stroke-linecap%3D%22round%22 stroke-linejoin%3D%22round%22%3E%3Cpath d%3D%22M3 4h6M3 24h6M6 4v20%22 stroke%3D%22%23fff%22 stroke-width%3D%224%22%2F%3E%3Cpath d%3D%22M3 4h6M3 24h6M6 4v20%22 stroke%3D%22%23000%22 stroke-width%3D%221.6%22%2F%3E%3Cpath d%3D%22M14 4h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-6l-4 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z%22 fill%3D%22%23612bd3%22 stroke%3D%22%23fff%22 stroke-width%3D%221.5%22%2F%3E%3Cpath d%3D%22M17 8h6M17 11h4%22 stroke%3D%22%23fff%22 stroke-width%3D%221.5%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E") 6 14, text;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22 width%3D%2228%22 height%3D%2228%22 viewBox%3D%220 0 28 28%22%3E%3Cg fill%3D%22none%22 stroke-linecap%3D%22round%22 stroke-linejoin%3D%22round%22%3E%3Cpath d%3D%22M3 4h6M3 24h6M6 4v20%22 stroke%3D%22%23fff%22 stroke-width%3D%224%22%2F%3E%3Cpath d%3D%22M3 4h6M3 24h6M6 4v20%22 stroke%3D%22%23000%22 stroke-width%3D%221.6%22%2F%3E%3Cpath d%3D%22M14 4h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-6l-4 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z%22 fill%3D%22%230099ff%22 stroke%3D%22%23fff%22 stroke-width%3D%221.5%22%2F%3E%3Cpath d%3D%22M17 8h6M17 11h4%22 stroke%3D%22%23fff%22 stroke-width%3D%221.5%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E") 6 14, text;
 }
 
 // The page keeps room for its scrollbar, so moving between a short and a tall step does not shift the content sideways.
@@ -936,4 +939,43 @@ html {
     --plan-slide: 0px;
     animation-duration: 0.2s;
   }
+}
+
+/* Brand colour. Text on every solid brand fill is dark, so it stays readable on the blue. */
+.bg-forth.bg-forth,
+.bg-btnPrimary.bg-btnPrimary,
+.bg-seventh.bg-seventh,
+.hover\:bg-forth:hover,
+.hover\:bg-seventh:hover,
+.hover\:bg-btnPrimary:hover,
+.group:hover .group-hover\:bg-btnPrimary {
+  color: var(--new-on-brand);
+}
+
+/* Brand buttons only (button and link elements): border, corners and states, one value each in colors.scss. */
+button.bg-forth,
+button.bg-btnPrimary,
+a.bg-forth,
+a.bg-btnPrimary {
+  border: 1px solid var(--new-btn-border);
+  border-radius: var(--new-btn-radius);
+}
+button.bg-forth:hover,
+button.bg-btnPrimary:hover,
+a.bg-forth:hover,
+a.bg-btnPrimary:hover {
+  background-color: var(--new-btn-primary-hover);
+}
+button.bg-forth:active,
+button.bg-btnPrimary:active,
+a.bg-forth:active,
+a.bg-btnPrimary:active {
+  background-color: var(--new-btn-primary-active);
+}
+button.bg-forth:focus-visible,
+button.bg-btnPrimary:focus-visible,
+a.bg-forth:focus-visible,
+a.bg-btnPrimary:focus-visible {
+  outline: 2px solid var(--new-btn-primary);
+  outline-offset: 2px;
 }

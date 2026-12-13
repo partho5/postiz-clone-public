@@ -38,7 +38,7 @@ export const PlanSection: FC<{ title: string; children: React.ReactNode }> = ({
 
 // The primary and the lower-priority button of the page: one purple family (a soft gradient, and an outline).
 export const PLAN_PRIMARY_BUTTON =
-  'min-h-[48px] w-full sm:w-auto rounded-[10px] px-[28px] font-[600] bg-gradient-to-br from-[#6d35e8] to-[#4f46e5] ring-1 ring-inset ring-white/15 shadow-[0_6px_20px_rgba(97,43,211,0.35)] transition hover:brightness-110 hover:-translate-y-px';
+  'min-h-[48px] w-full sm:w-auto rounded-[10px] px-[28px] font-[600] bg-gradient-to-br from-btnPrimary to-[#0077cc] ring-1 ring-inset ring-white/15 shadow-[0_6px_20px_color-mix(in_srgb,var(--new-btn-primary)_35%,transparent)] transition hover:brightness-110 hover:-translate-y-px';
 export const PLAN_OUTLINE_BUTTON =
   'min-h-[48px] w-full sm:w-auto rounded-[10px] px-[28px] font-[600] border border-btnPrimary !bg-transparent !text-newTextColor transition hover:!bg-btnPrimary/15';
 // A select of the page: the shared field look (a recessed well), at the height of the page's buttons.

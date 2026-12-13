@@ -84,7 +84,7 @@ export const PlanInstantResult: FC<{
         role="note"
         className="flex items-start gap-[10px] rounded-[10px] border border-btnPrimary/40 bg-btnPrimary/10 px-[12px] py-[10px] text-[14px]"
       >
-        <span aria-hidden="true" className="text-btnPrimary">
+        <span aria-hidden="true" className="text-brandText">
           ●
         </span>
         {videos.length === 1
