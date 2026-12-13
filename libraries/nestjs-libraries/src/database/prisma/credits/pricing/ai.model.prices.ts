@@ -28,9 +28,13 @@ export const AI_MODEL_PRICES: Record<string, AiModelPrice> = {
   'gpt-5-nano': { provider: 'openai', inputPerM: 0.05, outputPerM: 0.4, cachedInputPerM: 0.005 },
 };
 
+// The price of a model id; OpenAI answers with a dated snapshot id (gpt-4.1-2025-04-14), which takes its base model's price.
+export const priceOfModel = (model: string): AiModelPrice | undefined =>
+  AI_MODEL_PRICES[model] ?? AI_MODEL_PRICES[model.replace(/-\d{4}-\d{2}-\d{2}$/, '')];
+
 // The provider of a model id the price list does not name, from the id alone (only to fill the ledger's provider column).
 export const providerOfModel = (model: string) => {
-  const listed = AI_MODEL_PRICES[model]?.provider;
+  const listed = priceOfModel(model)?.provider;
   if (listed) {
     return listed;
   }

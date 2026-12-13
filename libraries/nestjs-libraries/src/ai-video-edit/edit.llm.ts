@@ -251,6 +251,7 @@ export interface EditLlmClient {
   writeCaption(
     model: string,
     effort: CaptionEffort,
-    messages: CaptionMessage[]
+    messages: CaptionMessage[],
+    usage?: LlmUsage[]
   ): Promise<CaptionDraft | null>;
 }

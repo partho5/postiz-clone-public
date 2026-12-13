@@ -20,6 +20,7 @@ import {
   CaptionKind,
   CaptionWriteError,
   CaptionTarget,
+  CaptionUsage,
   captionToHtml,
   cutAtWord,
   GeneratedCaption,
@@ -39,6 +40,7 @@ import {
   MuseTranscriptionService,
 } from '@gitroom/nestjs-libraries/muse/muse.transcription.service';
 import { AiCaptionsNotConfigured } from '@gitroom/nestjs-libraries/muse/transcription.provider';
+import { AiCostService } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.service';
 import type {
   TranscriptionProvider,
   TranscriptSegment,
@@ -265,7 +267,9 @@ export class AiCaptionsService {
     @Inject(MuseTranscriptionService)
     private _transcription: TranscriptionProvider,
     private _aiCaptionsGenerator: AiCaptionsGenerator,
-    private _temporalService: TemporalService
+    private _temporalService: TemporalService,
+    // the AI cost ledger (TCL-03): one row per transcription and per caption writer call
+    private _aiCost?: AiCostService
   ) {}
 
   // Starts the caption job of an uploaded speech audio for these channels (the ones auto-publish posts to, or the
@@ -653,7 +657,24 @@ export class AiCaptionsService {
         caption.id,
         { status: 'TRANSCRIBING' }
       );
+      const startedAt = Date.now();
       const transcription = await this.transcribeAudio(audio.objectKey);
+      await this._aiCost?.record(
+        'captions',
+        'transcribe',
+        [
+          {
+            model: this._transcription.model || 'unknown',
+            input_tokens: 0,
+            output_tokens: 0,
+            audio_seconds: transcription.seconds,
+            estimated: false,
+            latency_ms: Date.now() - startedAt,
+            ok: true,
+          },
+        ],
+        { captionId: caption.id, organizationId: caption.organizationId, userId: caption.userId }
+      );
       const kept = await this._aiCaptionsRepository.saveTranscript(
         caption.organizationId,
         caption.id,
@@ -707,27 +728,44 @@ export class AiCaptionsService {
 
   // The texts of the targets. When no writer could write them the reason (already in words for the customer) stops the
   // job at once and the phone reads the reason; retrying would only wait for the same answer.
+  // Every writer call, also a failed one, is a row of the AI cost ledger (one batch per channel provider).
   private async writeTexts(
     caption: {
+      id: string;
       organizationId: string;
+      userId: string | null;
       language: string | null;
       userText: string | null;
     },
     transcript: string,
     targets: CaptionTarget[]
   ) {
+    const usage: CaptionUsage[] = [];
     try {
-      return await this._aiCaptionsGenerator.generate(caption.organizationId, {
-        transcript,
-        language: caption.language ?? undefined,
-        userText: caption.userText?.trim() || undefined,
-        targets,
-      });
+      return await this._aiCaptionsGenerator.generate(
+        caption.organizationId,
+        {
+          transcript,
+          language: caption.language ?? undefined,
+          userText: caption.userText?.trim() || undefined,
+          targets,
+        },
+        usage
+      );
     } catch (err) {
       if (err instanceof CaptionWriteError) {
         throw new AiCaptionsStop(err.message);
       }
       throw err;
+    } finally {
+      for (const { identifier, calls } of usage) {
+        await this._aiCost?.record('captions', 'post_text', calls, {
+          captionId: caption.id,
+          organizationId: caption.organizationId,
+          userId: caption.userId,
+          call: identifier,
+        });
+      }
     }
   }
 

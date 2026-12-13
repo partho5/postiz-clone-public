@@ -28,6 +28,8 @@ import {
   stableJson,
 } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.rules';
 import { cutAtWord } from '@gitroom/nestjs-libraries/database/prisma/ai-captions/ai.captions.generator';
+import { AiCostService } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.service';
+import { jsonChars, llmUsage } from '@gitroom/nestjs-libraries/ai-video-edit/llm.usage';
 import {
   Angle,
   beatsFor,
@@ -274,8 +276,11 @@ export interface PlanChatRound {
 export class ContentPlanGenerator {
   private readonly _logger = new Logger(ContentPlanGenerator.name);
 
-  // Receives the client of Meta's chat model.
-  constructor(private _muse: MuseChatService) {}
+  // Receives the client of Meta's chat model and the AI cost ledger (TCL-03: one row per call, also a failed one).
+  constructor(
+    private _muse: MuseChatService,
+    private _aiCost?: AiCostService
+  ) {}
 
   // One call: the messages in the fixed order (rules, brand context, frame, then the task turns), the answer as
   // `schema`. Meta refusing the key or the billing is `PlanNotConfigured`; any other failure or an empty answer is
@@ -299,6 +304,8 @@ export class ContentPlanGenerator {
       ...task,
     ];
     let answer;
+    const startedAt = Date.now();
+    const inputChars = jsonChars(messages);
     try {
       answer = await this._muse.writePlanPart(
         PLANNER_MODEL,
@@ -309,6 +316,12 @@ export class ContentPlanGenerator {
         `content-plan:${key}`
       );
     } catch (error) {
+      await this._aiCost?.record(
+        'content_plan',
+        key,
+        [llmUsage({ model: PLANNER_MODEL, inputChars, startedAt, ok: false })],
+        { organizationId: orgId }
+      );
       const status =
         error instanceof OpenAI.APIError ? error.status : undefined;
       if (status === 401 || status === 402 || status === 403) {
@@ -325,6 +338,26 @@ export class ContentPlanGenerator {
       throw new PlanAiFailed();
     }
     const { usage } = answer;
+    await this._aiCost?.record(
+      'content_plan',
+      key,
+      [
+        llmUsage({
+          model: PLANNER_MODEL,
+          // Meta's own counts; a count it left out (0) is estimated from the characters
+          reported: {
+            ...(usage.prompt ? { prompt_tokens: usage.prompt } : {}),
+            ...(usage.completion ? { completion_tokens: usage.completion } : {}),
+            cached_tokens: usage.cached,
+          },
+          inputChars,
+          outputChars: answer.text.length,
+          startedAt,
+          ok: !!answer.data,
+        }),
+      ],
+      { organizationId: orgId }
+    );
     this._logger.log(
       `content plan tokens key=${key} org=${orgId} prompt=${usage.prompt} cached=${usage.cached} completion=${usage.completion}`
     );

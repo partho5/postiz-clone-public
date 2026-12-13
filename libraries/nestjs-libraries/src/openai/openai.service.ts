@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import OpenAI from 'openai';
 import { shuffle } from 'lodash';
 import { zodResponseFormat } from 'openai/helpers/zod';
@@ -20,6 +20,7 @@ import {
   IconPicksSchema,
 } from '@gitroom/nestjs-libraries/ai-video-edit/edit.llm';
 import { LlmUsage, jsonChars, llmUsage } from '@gitroom/nestjs-libraries/ai-video-edit/llm.usage';
+import { AiCostService } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.service';
 
 const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY || 'sk-proj-',
@@ -48,6 +49,69 @@ const ClipsPrompt = z.object({
 
 @Injectable()
 export class OpenaiService implements EditLlmClient {
+  private readonly _logger = new Logger(OpenaiService.name);
+
+  // The AI cost ledger (TCL-03): every call of the OpenAI tools below is a row of area `other`.
+  constructor(@Optional() private _aiCost?: AiCostService) {}
+
+  // The OpenAI client for one tool call, with the same methods; each call (also a failed one) records what it used
+  // under `step`. A count OpenAI does not report is estimated from the characters sent and read.
+  private tool(step: string): {
+    chat: {
+      completions: {
+        parse: typeof openai.chat.completions.parse;
+        create: typeof openai.chat.completions.create;
+      };
+    };
+    images: { generate: typeof openai.images.generate };
+  } {
+    const counted =
+      (run: (body: any, options?: any) => Promise<any>) =>
+      async (body: any, options?: any) => {
+        const startedAt = Date.now();
+        const inputChars = jsonChars(body?.messages ?? body?.prompt);
+        const images = body?.prompt !== undefined && !body?.messages ? body?.n ?? 1 : undefined;
+        try {
+          const result = await run(body, options);
+          await this.record(step, [
+            llmUsage({
+              model: result?.model || body?.model || 'unknown',
+              reported: result?.usage,
+              inputChars,
+              outputChars: jsonChars(result?.choices?.map((c: any) => c?.message?.content)),
+              startedAt,
+              ok: true,
+              images,
+            }),
+          ]);
+          return result;
+        } catch (err) {
+          await this.record(step, [
+            llmUsage({ model: body?.model || 'unknown', inputChars, startedAt, ok: false, images }),
+          ]);
+          throw err;
+        }
+      };
+    return {
+      chat: {
+        completions: {
+          parse: counted((b, o) => openai.chat.completions.parse(b, o)) as any,
+          create: counted((b, o) => openai.chat.completions.create(b, o)) as any,
+        },
+      },
+      images: { generate: counted((b, o) => openai.images.generate(b, o)) as any },
+    };
+  }
+
+  // Never fails the tool call: a ledger that cannot be written only logs.
+  private async record(step: string, calls: LlmUsage[]) {
+    try {
+      await this._aiCost?.record('other', step, calls, {});
+    } catch (err) {
+      this._logger.warn(`AI cost row not written: ${(err as Error)?.name ?? 'unknown'}`);
+    }
+  }
+
   // The model answers with line numbers and not times, so a clip can only
   // start and end where the transcript really has a boundary
   async pickClips(
@@ -57,7 +121,7 @@ export class OpenaiService implements EditLlmClient {
     maxClips: number
   ) {
     const { clips } = (
-      await openai.chat.completions.parse(
+      await this.tool('pick_clips').chat.completions.parse(
         {
           model: 'gpt-4.1',
           messages: [
@@ -98,24 +162,33 @@ Clips must not overlap. Write the title and the post in this language, whatever 
   async writeCaption(
     model: string,
     reasoningEffort: CaptionEffort,
-    messages: CaptionMessage[]
+    messages: CaptionMessage[],
+    usage?: LlmUsage[]
   ): Promise<CaptionDraft | null> {
-    return (
-      (
-        await openai.chat.completions.parse(
-          {
-            model,
-            ...(/^(gpt-5|o\d)/.test(model)
-              ? { reasoning_effort: reasoningEffort }
-              : {}),
-            messages,
-            response_format: zodResponseFormat(CaptionSchema, 'captionPrompt'),
-          },
-          // short enough for the activity's attempts to fit its timeout
-          { timeout: 60 * 1000, maxRetries: 1 }
-        )
-      ).choices[0].message.parsed || null
-    );
+    const startedAt = Date.now();
+    const inputChars = jsonChars(messages);
+    try {
+      const completion = await openai.chat.completions.parse(
+        {
+          model,
+          ...(/^(gpt-5|o\d)/.test(model)
+            ? { reasoning_effort: reasoningEffort }
+            : {}),
+          messages,
+          response_format: zodResponseFormat(CaptionSchema, 'captionPrompt'),
+        },
+        // short enough for the activity's attempts to fit its timeout
+        { timeout: 60 * 1000, maxRetries: 1 }
+      );
+      const parsed = completion.choices[0].message.parsed || null;
+      usage?.push(
+        llmUsage({ model: completion.model || model, reported: completion.usage, inputChars, outputChars: jsonChars(parsed), startedAt, ok: true })
+      );
+      return parsed;
+    } catch (err) {
+      usage?.push(llmUsage({ model, inputChars, startedAt, ok: false }));
+      throw err;
+    }
   }
 
   // The decision call of an AI edit (the writer's texts, the icon picker's picks) on the given model and reasoning effort
@@ -189,7 +262,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
     // gpt-image models always return base64 (b64_json) and do not accept the
     // `response_format` parameter, unlike the deprecated dall-e-3.
     const generate = (
-      await openai.images.generate({
+      await this.tool('image').images.generate({
         prompt,
         model: 'chatgpt-image-latest',
         size: isVertical ? '1024x1536' : '1024x1024',
@@ -202,7 +275,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
   async generatePromptForPicture(prompt: string) {
     return (
       (
-        await openai.chat.completions.parse({
+        await this.tool('picture_prompt').chat.completions.parse({
           model: 'gpt-4.1',
           messages: [
             {
@@ -223,7 +296,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
   async generateVoiceFromText(prompt: string) {
     return (
       (
-        await openai.chat.completions.parse({
+        await this.tool('voice_prompt').chat.completions.parse({
           model: 'gpt-4.1',
           messages: [
             {
@@ -244,7 +317,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
   async generatePosts(content: string) {
     const posts = (
       await Promise.all([
-        openai.chat.completions.create({
+        this.tool('posts').chat.completions.create({
           messages: [
             {
               role: 'assistant',
@@ -260,7 +333,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
           temperature: 1,
           model: 'gpt-4.1',
         }),
-        openai.chat.completions.create({
+        this.tool('posts').chat.completions.create({
           messages: [
             {
               role: 'assistant',
@@ -300,7 +373,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
     );
   }
   async extractWebsiteText(content: string) {
-    const websiteContent = await openai.chat.completions.create({
+    const websiteContent = await this.tool('website_text').chat.completions.create({
       messages: [
         {
           role: 'assistant',
@@ -331,7 +404,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
 
     const posts =
       (
-        await openai.chat.completions.parse({
+        await this.tool('separate_posts').chat.completions.parse({
           model: 'gpt-4.1',
           messages: [
             {
@@ -364,7 +437,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
             try {
               return (
                 (
-                  await openai.chat.completions.parse({
+                  await this.tool('separate_posts').chat.completions.parse({
                     model: 'gpt-4.1',
                     messages: [
                       {
@@ -400,7 +473,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
         const message = `You are an assistant that takes a text and break it into slides, each slide should have an image prompt and voice text to be later used to generate a video and voice, image prompt should capture the essence of the slide and also have a back dark gradient on top, image prompt should not contain text in the picture, generate between 3-5 slides maximum`;
         const parse =
           (
-            await openai.chat.completions.parse({
+            await this.tool('slides').chat.completions.parse({
               model: 'gpt-4.1',
               messages: [
                 {

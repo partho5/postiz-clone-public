@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { LlmUsage } from '@gitroom/nestjs-libraries/ai-video-edit/llm.usage';
 import { AiCostRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.repository';
-import { AI_MODEL_PRICES, providerOfModel } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/ai.model.prices';
+import { priceOfModel, providerOfModel } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/ai.model.prices';
 
 // What a row is part of: the AI edit, the caption job (transcription and the post text of each channel), the content plan,
 // or any other AI call that serves a user.
@@ -24,7 +24,7 @@ const AI_COST_TIMEOUT_MS = 2000;
 // the kind of price the call needs) is not in the price list, and then the cost is 0. Input tokens include the cached
 // ones (Anthropic's and OpenAI's usage both count them in), so only the rest is priced as plain input.
 export const costOfCall = (call: LlmUsage): { costMicroUsd: number; priced: boolean } => {
-  const price = AI_MODEL_PRICES[call.model];
+  const price = priceOfModel(call.model);
   if (!price) {
     return { costMicroUsd: 0, priced: false };
   }
