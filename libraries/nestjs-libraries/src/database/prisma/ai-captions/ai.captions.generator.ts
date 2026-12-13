@@ -13,6 +13,7 @@ import {
   captionEditLlms,
 } from '@gitroom/nestjs-libraries/ai-video-edit/edit.llm';
 import { EditLlmService } from '@gitroom/nestjs-libraries/ai-video-edit/edit.llm.service';
+import type { LlmUsage } from '@gitroom/nestjs-libraries/ai-video-edit/llm.usage';
 import {
   PromptBookService,
   ResolvedPrompt,
@@ -71,6 +72,12 @@ export interface CaptionInput {
   // The creator's own text (plain), published after the AI text word for word.
   userText?: string;
   targets: CaptionTarget[];
+}
+
+// What the model calls of one target used (AI cost ledger, TCL-03): `identifier` is the target's provider.
+export interface CaptionUsage {
+  identifier: string;
+  calls: LlmUsage[];
 }
 
 // A caption as saved in `AiCaptionOutput`.
@@ -253,14 +260,19 @@ export class AiCaptionsGenerator {
 
   // The captions for the targets, at most MAX_PARALLEL at a time, in the order of the targets. A target
   // whose room is too small once the creator's own text is counted is left out: its channels keep only
-  // that text.
+  // that text. `usage`, when given, gets one entry per target with what its calls used, also when they fail.
   async generate(
     orgId: string,
-    input: CaptionInput
+    input: CaptionInput,
+    usage?: CaptionUsage[]
   ): Promise<GeneratedCaption[]> {
     const limit = pLimit(MAX_PARALLEL);
     const written = await Promise.all(
-      input.targets.map((target) => limit(() => this.write(orgId, input, target)))
+      input.targets.map((target) => {
+        const calls: LlmUsage[] = [];
+        usage?.push({ identifier: target.identifier, calls });
+        return limit(() => this.write(orgId, input, target, calls));
+      })
     );
     return written.filter((caption): caption is GeneratedCaption => !!caption);
   }
@@ -269,7 +281,8 @@ export class AiCaptionsGenerator {
   private async write(
     orgId: string,
     input: CaptionInput,
-    target: CaptionTarget
+    target: CaptionTarget,
+    calls: LlmUsage[]
   ): Promise<GeneratedCaption | null> {
     const { identifier } = target;
     const max = target.maxLength || DEFAULT_MAX_LENGTH;
@@ -318,10 +331,10 @@ export class AiCaptionsGenerator {
     ];
 
     // Hashtags are dropped first, then one retry asks for a shorter text, then the text is cut at a word.
-    let draft = await this.draft(frame, messages);
+    let draft = await this.draft(frame, messages, calls);
     let fitted = dropHashtags(draft.text, draft.hashtags, fits);
     if (!fitted) {
-      const shorter = await this.shorten(frame, messages, draft, room);
+      const shorter = await this.shorten(frame, messages, draft, room, calls);
       if (shorter) {
         // the retry may leave the title out: the first draft's is kept
         draft = { ...shorter, title: shorter.title || draft.title };
@@ -351,7 +364,8 @@ export class AiCaptionsGenerator {
   // key, fails or writes no text (`captionEditLlms`). Fails with a `CaptionWriteError` that says why when none could.
   private async draft(
     frame: ResolvedPrompt,
-    messages: CaptionMessage[]
+    messages: CaptionMessage[],
+    calls?: LlmUsage[]
   ): Promise<Draft> {
     const options = captionEditLlms(frame.model);
     if (!options.length) {
@@ -366,7 +380,8 @@ export class AiCaptionsGenerator {
           option,
           // the fallback runs at its own effort, the first writer at the prompt's
           index ? option.effort : frame.settings.reasoningEffort,
-          messages
+          messages,
+          calls
         );
       } catch (err) {
         this._logger.warn(
@@ -384,12 +399,14 @@ export class AiCaptionsGenerator {
   private async tryOption(
     option: EditLlmOption,
     effort: ResolvedPrompt['settings']['reasoningEffort'],
-    messages: CaptionMessage[]
+    messages: CaptionMessage[],
+    calls?: LlmUsage[]
   ): Promise<Draft> {
     const written = await this._editLlmService.writeCaption(
       option,
       effort,
-      messages
+      messages,
+      calls
     );
     const text = (written?.text ?? '').replace(/\r\n?/g, '\n').trim();
     if (!text) {
@@ -408,7 +425,8 @@ export class AiCaptionsGenerator {
     frame: ResolvedPrompt,
     messages: CaptionMessage[],
     draft: Draft,
-    room: number
+    room: number,
+    calls?: LlmUsage[]
   ) {
     try {
       return await this.draft(frame, [
@@ -425,7 +443,7 @@ export class AiCaptionsGenerator {
           role: 'user',
           content: `That text is too long. The text and its hashtags together must fit in ${room} characters. Write it again, shorter, in the same language, keeping the most important point. Return the same fields.`,
         },
-      ]);
+      ], calls);
     } catch (err) {
       this._logger.warn(`Shorter caption failed: ${(err as Error).message}`);
       return null;

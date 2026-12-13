@@ -189,14 +189,16 @@ export class MuseChatService implements EditLlmClient {
   writeCaption(
     model: string,
     effort: CaptionEffort,
-    messages: CaptionMessage[]
+    messages: CaptionMessage[],
+    usage?: LlmUsage[]
   ): Promise<CaptionDraft | null> {
     return this.completeEdit(
       model,
       effort,
       messages,
       CaptionSchema,
-      'captionPrompt'
+      'captionPrompt',
+      usage
     );
   }
 

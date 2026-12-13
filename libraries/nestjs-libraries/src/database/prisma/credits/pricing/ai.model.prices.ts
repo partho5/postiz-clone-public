@@ -1,0 +1,54 @@
+// AI cost ledger (TCL-01): what each AI model the server calls costs, in dollars. The one place a model price is edited.
+// A row of the ledger is priced when the call is made, so changing a price here changes only the calls made after it.
+// A model that is not listed (or a price that could not be confirmed on the provider's own page) is left out: its rows
+// say `priced: false` and cost 0, never a guessed number.
+
+// Dollars per million tokens; `cachedInputPerM` is the price of an input token read from the provider's cache (when it is
+// unset, cached tokens are priced as plain input tokens, which can only overstate the cost). `audioPerMinute` is the price of
+// a speech-to-text call by the length of the audio.
+export interface AiModelPrice {
+  provider: string;
+  inputPerM?: number;
+  outputPerM?: number;
+  cachedInputPerM?: number;
+  audioPerMinute?: number;
+}
+
+// The day the prices below were checked on the providers' own pages.
+export const AI_MODEL_PRICES_CHECKED = '2026-12-13';
+
+// Checked: Anthropic (the claude-api price table) and OpenAI (developers.openai.com model pages).
+// Not listed (no confirmed price): muse-spark-1.3-contributor and muse-voice-transcribe-1.0 (Meta), clef-omni and
+// clef-windows (Cloudflare), chatgpt-image-latest, gpt-5.2 and gpt-4o-2024-08-06 (OpenAI tools).
+export const AI_MODEL_PRICES: Record<string, AiModelPrice> = {
+  // Claude Haiku 5.5: prompts up to 100K tokens (the edit's prompts are far below it). No cache-read price was listed.
+  'claude-haiku-5-5': { provider: 'anthropic', inputPerM: 0.1, outputPerM: 0.5 },
+  'claude-sonnet-5-5': { provider: 'anthropic', inputPerM: 2, outputPerM: 10, cachedInputPerM: 0.1 },
+  'gpt-4.1': { provider: 'openai', inputPerM: 2, outputPerM: 8, cachedInputPerM: 0.5 },
+  'gpt-5-nano': { provider: 'openai', inputPerM: 0.05, outputPerM: 0.4, cachedInputPerM: 0.005 },
+};
+
+// The price of a model id; OpenAI answers with a dated snapshot id (gpt-4.1-2025-04-14), which takes its base model's price.
+export const priceOfModel = (model: string): AiModelPrice | undefined =>
+  AI_MODEL_PRICES[model] ?? AI_MODEL_PRICES[model.replace(/-\d{4}-\d{2}-\d{2}$/, '')];
+
+// The provider of a model id the price list does not name, from the id alone (only to fill the ledger's provider column).
+export const providerOfModel = (model: string) => {
+  const listed = priceOfModel(model)?.provider;
+  if (listed) {
+    return listed;
+  }
+  if (model.startsWith('claude-')) {
+    return 'anthropic';
+  }
+  if (model.startsWith('gpt-') || model.startsWith('chatgpt-')) {
+    return 'openai';
+  }
+  if (model.startsWith('muse-')) {
+    return 'meta';
+  }
+  if (model.startsWith('clef-') || model.startsWith('@cf/')) {
+    return 'cloudflare';
+  }
+  return 'unknown';
+};

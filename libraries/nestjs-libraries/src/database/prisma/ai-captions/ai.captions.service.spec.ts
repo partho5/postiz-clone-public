@@ -236,7 +236,7 @@ class FakeRepository {
 }
 
 // The service over stand-ins. `seconds` is what the audio's header says.
-const build = (options: { seconds?: number } = {}) => {
+const build = (options: { seconds?: number; aiCost?: any } = {}) => {
   const repo = new FakeRepository();
   const integrations = {
     getIntegrationsList: jest.fn().mockResolvedValue(INTEGRATIONS),
@@ -270,7 +270,8 @@ const build = (options: { seconds?: number } = {}) => {
     manager as any,
     transcription as any,
     generator as any,
-    temporal as any
+    temporal as any,
+    options.aiCost
   );
   return {
     service,
@@ -824,7 +825,7 @@ describe('ai.video-captions: AiCaptionsService', () => {
             maxLength: 1500,
           },
         ],
-      });
+      }, expect.any(Array));
       // the two X channels share the text; the channel that takes no video gets a text post
       expect(
         h.repo.outputs.map((o) => [o.integrationId, o.kind, o.text])
@@ -1522,7 +1523,8 @@ describe('ai.video-captions: AiCaptionsService', () => {
 
       expect(h.generator.generate).toHaveBeenLastCalledWith(
         ORG,
-        expect.objectContaining({ transcript: expect.stringContaining('hello') })
+        expect.objectContaining({ transcript: expect.stringContaining('hello') }),
+        expect.any(Array)
       );
       expect(h.repo.captions[0]).toMatchObject({ status: 'READY', error: null });
       expect((await h.service.get(ORG, 'cap-1')).outputs.length).toBeGreaterThan(0);
@@ -1681,5 +1683,68 @@ describe('ai.video-captions: AiCaptionsService', () => {
 
       expect(h.repo.captions[0].error).toBeTruthy();
     });
+  });
+});
+
+describe('AI cost ledger (TCL-03): the caption job', () => {
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  beforeEach(() => {
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+  });
+  afterEach(() => {
+    process.env.ANTHROPIC_API_KEY = savedKey;
+  });
+
+  it('writes a transcription row and one post-text row per channel with its captionId', async () => {
+    const aiCost = { record: jest.fn().mockResolvedValue(undefined) };
+    const h = build({ seconds: 150, aiCost });
+    (h.transcription as any).model = 'muse-voice-transcribe-1.0';
+    const call = (model: string) => ({
+      model,
+      input_tokens: 900,
+      output_tokens: 120,
+      estimated: false,
+      latency_ms: 10,
+      ok: true,
+    });
+    h.generator.generate.mockImplementation(async (_org: string, _input: any, usage?: any[]) => {
+      usage?.push({ identifier: 'x', calls: [call('claude-haiku-5-5')] });
+      usage?.push({ identifier: 'youtube', calls: [call('claude-haiku-5-5')] });
+      return [written('x', 'video'), written('youtube', 'video', { title: 'A title' })];
+    });
+    await create(h);
+
+    await runJob(h, 'cap-1');
+
+    const rows = aiCost.record.mock.calls;
+    expect(rows).toHaveLength(3);
+    expect(rows[0][0]).toBe('captions');
+    expect(rows[0][1]).toBe('transcribe');
+    expect(rows[0][2][0]).toMatchObject({ model: 'muse-voice-transcribe-1.0', audio_seconds: 150 });
+    expect(rows[0][3]).toMatchObject({ captionId: 'cap-1', organizationId: ORG, userId: USER });
+    expect(rows.slice(1).map((r: any[]) => [r[0], r[1], r[3].call, r[3].captionId])).toEqual([
+      ['captions', 'post_text', 'x', 'cap-1'],
+      ['captions', 'post_text', 'youtube', 'cap-1'],
+    ]);
+  });
+
+  it('still records the writer calls when no writer could write the texts', async () => {
+    const aiCost = { record: jest.fn().mockResolvedValue(undefined) };
+    const h = build({ aiCost });
+    h.generator.generate.mockImplementation(async (_org: string, _input: any, usage?: any[]) => {
+      usage?.push({
+        identifier: 'x',
+        calls: [{ model: 'claude-haiku-5-5', input_tokens: 500, output_tokens: 0, estimated: true, latency_ms: 5, ok: false }],
+      });
+      throw new Error('writer down');
+    });
+    await create(h);
+    await h.service.transcribeCaption('cap-1');
+
+    await expect(h.service.generateCaption('cap-1')).rejects.toThrow('writer down');
+
+    const postText = aiCost.record.mock.calls.filter((r: any[]) => r[1] === 'post_text');
+    expect(postText).toHaveLength(1);
+    expect(postText[0][2][0].ok).toBe(false);
   });
 });

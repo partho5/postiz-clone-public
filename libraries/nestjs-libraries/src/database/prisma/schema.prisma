@@ -499,6 +499,42 @@ model AiVideoEditTrace {
   @@index([createdAt])
 }
 
+// AI cost ledger (TCL-01): one row per AI call the server makes, with its tokens and its dollar cost worked out from the
+// model's price when the call was made (a later price change never rewrites the past). The ids are plain columns with no
+// relation, so deleting an edit, a caption or an account never erases money that was spent. Only the super admin reads it.
+model AiCost {
+  id             String   @id @default(uuid())
+  createdAt      DateTime @default(now())
+  // video_edit | captions | content_plan | other
+  area           String
+  step           String
+  call           String?
+  model          String
+  provider       String
+  editId         String?
+  captionId      String?
+  organizationId String?
+  userId         String?
+  inputTokens    Int
+  outputTokens   Int
+  cachedTokens   Int?
+  images         Int?
+  audioSeconds   Float?
+  estimated      Boolean
+  ok             Boolean
+  latencyMs      Int
+  // one millionth of a dollar
+  costMicroUsd   Int
+  // false when the model has no price in the price list yet (then costMicroUsd is 0)
+  priced         Boolean
+
+  @@index([createdAt])
+  @@index([editId])
+  @@index([captionId])
+  @@index([organizationId, createdAt])
+  @@index([userId, createdAt])
+}
+
 // One hand-over of an AI edit of flow v2 (ai.video-editing), between the phone and the server, kept by (edit, stage,
 // task id): `stage` is the route name (`clef-windows`, `pause-labels`, `plan-request`, `broll-results`, `icon-checks`,
 // `picture-measures`, `gate-results`, `sound-request`, `music-openings`) or a row the server writes for the poll

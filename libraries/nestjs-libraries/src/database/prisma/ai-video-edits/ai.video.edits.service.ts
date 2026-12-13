@@ -130,6 +130,7 @@ import type {
   TranscriptWord,
 } from '@gitroom/nestjs-libraries/muse/transcription.provider';
 import { organizationId } from '@gitroom/nestjs-libraries/temporal/temporal.search.attribute';
+import { AiCostService } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.service';
 import { deleteObject, readObject } from '@gitroom/nestjs-libraries/upload/r2.uploader';
 
 const FINAL_STATUSES: EditStatus[] = ['READY', 'NO_SPEECH', 'FAILED'];
@@ -300,7 +301,9 @@ export class AiVideoEditsService {
     private _brands: BrandsService,
     private _assets: EditAssetsService,
     private _trace: TraceService,
-    private _stages: AiVideoEditStageRepository
+    private _stages: AiVideoEditStageRepository,
+    // the AI cost ledger (TCL-02): every LLM call of flow v1 also writes its cost row
+    private _aiCost?: AiCostService
   ) {}
 
   // The engine contract the phone renders with: the app's contract.json (the master), exactly (owner 2026-12-04). A fresh
@@ -2507,13 +2510,21 @@ export class AiVideoEditsService {
 
   // Records the LLM calls a step made: one `usage/metric` row each (the step, what it did, the model, the tokens or the
   // audio seconds, whether they are estimated, the latency, the attempt, whether it succeeded) and the calls added to the
-  // ledger in `log.usage` (kept in the job as it is read, too, so a later write of `log` in the same step keeps it).
+  // ledger in `log.usage` (kept in the job as it is read, too, so a later write of `log` in the same step keeps it), and one
+  // row each in the AI cost ledger (TCL-02).
   // Nothing is written when there was no call. Never throws and waits no longer than the trace rows do, so the ledger is
   // never worth a failed or a delayed step.
   private async ledger(edit: StoredEdit, step: UsageStep, calls: LlmUsage[]) {
     if (!calls.length) {
       return;
     }
+    // the AI cost ledger's rows (never throws); `log.usage` below stays as it is
+    await this._aiCost?.record('video_edit', step, calls, {
+      editId: edit.id,
+      captionId: edit.aiCaptionId,
+      organizationId: edit.organizationId,
+      userId: edit.userId,
+    });
     try {
       const attempt = activityTrace().attempt;
       const payloads = calls.map((call) => usagePayload(step, call, attempt));

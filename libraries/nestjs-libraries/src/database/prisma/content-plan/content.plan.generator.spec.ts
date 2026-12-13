@@ -45,7 +45,7 @@ const video = (title = 'A title', beats = [1, 2, 3, 4].map(beat)) => ({
 });
 
 // A generator over a stub client; `answer` is what writePlanPart gives (or a function that gives it or throws).
-const build = (answer: unknown, configured = true) => {
+const build = (answer: unknown, configured = true, aiCost?: any) => {
   const writePlanPart = jest.fn();
   if (typeof answer === 'function') {
     writePlanPart.mockImplementation(answer as () => unknown);
@@ -60,7 +60,7 @@ const build = (answer: unknown, configured = true) => {
     configured: () => configured,
     writePlanPart,
   } as unknown as MuseChatService;
-  return { generator: new ContentPlanGenerator(muse), writePlanPart };
+  return { generator: new ContentPlanGenerator(muse, aiCost), writePlanPart };
 };
 
 const context = (videoSeconds: PlanFacts['videoSeconds'] = 60) => ({
@@ -609,5 +609,38 @@ describe('ContentPlanGenerator', () => {
       expect(task.slots).toEqual([{ angle: 'question' }]);
       expect(writePlanPart.mock.calls[0][5]).toBe('content-plan:planner.frame.day');
     });
+  });
+});
+
+describe('AI cost ledger (TCL-03): the content plan', () => {
+  const weeks = [
+    { weekStart: '2026-11-22', weekEnd: '2026-11-28', clusterTitle: 'C', problem: 'P', previousIdeas: [] },
+  ];
+
+  it('writes one row per call with the organization', async () => {
+    const aiCost = { record: jest.fn().mockResolvedValue(undefined) };
+    const { generator } = build({ ideas: ['One idea'] }, true, aiCost);
+    await generator.writeIdeas({ ...context(), weeks });
+
+    expect(aiCost.record).toHaveBeenCalledTimes(1);
+    const [area, step, calls, ids] = aiCost.record.mock.calls[0];
+    expect(area).toBe('content_plan');
+    expect(step).toBe('planner.frame.roadmap');
+    expect(ids).toEqual({ organizationId: 'org-1' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ model: PLANNER_MODEL, ok: true });
+  });
+
+  it('writes an estimated row for a call that failed', async () => {
+    const aiCost = { record: jest.fn().mockResolvedValue(undefined) };
+    const { generator } = build(
+      () => Promise.reject(new Error('network')),
+      true,
+      aiCost
+    );
+    await expect(generator.writeIdeas({ ...context(), weeks })).rejects.toThrow();
+
+    expect(aiCost.record).toHaveBeenCalledTimes(1);
+    expect(aiCost.record.mock.calls[0][2][0]).toMatchObject({ ok: false, estimated: true });
   });
 });

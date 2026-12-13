@@ -128,14 +128,16 @@ export class AnthropicService implements EditLlmClient {
   writeCaption(
     model: string,
     effort: CaptionEffort,
-    messages: CaptionMessage[]
+    messages: CaptionMessage[],
+    usage?: LlmUsage[]
   ): Promise<CaptionDraft | null> {
     return this.complete(
       model,
       effort === 'minimal' ? 'low' : effort,
       messages,
       CaptionSchema,
-      CAPTION_TIMEOUT_MS
+      CAPTION_TIMEOUT_MS,
+      usage
     );
   }
 

@@ -10,6 +10,7 @@ import { LlmUsage } from '@gitroom/nestjs-libraries/ai-video-edit/llm.usage';
 import { TraceService, TraceStep } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service';
 import { activityTrace, correlation } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.helpers';
 import { AiVideoEditStageRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.stage.repository';
+import { AiCostService } from '@gitroom/nestjs-libraries/database/prisma/ai-costs/ai.cost.service';
 
 // One call: the trace step it belongs to, its short name, the prompt, the time one try may take (the SDK tries twice), and `accept`, which
 // throws for an answer the step cannot use (a bad JSON): such an answer is not kept, so the next try asks again with the same request (Q14).
@@ -23,19 +24,31 @@ export interface AiEditModelCall {
   accept?: (text: string) => void;
 }
 
+// The edit a call is made for: its ids, and the ids its cost row carries (the stored edit has them all).
+export interface AiEditModelEdit {
+  id: string;
+  sessionId: string;
+  organizationId?: string | null;
+  userId?: string | null;
+  aiCaptionId?: string | null;
+}
+
 @Injectable()
 export class AiVideoEditModelService {
   constructor(
     private _stages: AiVideoEditStageRepository,
     private _anthropic: AnthropicService,
-    private _trace: TraceService
+    private _trace: TraceService,
+    // the AI cost ledger (TCL-02): every call made here writes its cost row
+    private _aiCost?: AiCostService
   ) {}
 
   // The model's text for the call: the kept answer of the same prompt (`model_answer`, task id = sha256 of the prompt [:16]), else one
   // call with the settings of `AI_EDIT_V2_LLM`. A failed call (or an answer `accept` refuses) is traced with its error class only and
   // thrown as it came: the caller decides what a missing answer means (the sim's pause labels fall back, every flow step fails and is tried
-  // again by its activity's retry policy, then the edit is refunded).
-  async ask(edit: { id: string; sessionId: string }, call: AiEditModelCall): Promise<string> {
+  // again by its activity's retry policy, then the edit is refunded). Every call made (not a kept answer) writes its row in the
+  // AI cost ledger, a failed one too, with the edit's account, user and caption job when the edit carries them.
+  async ask(edit: AiEditModelEdit, call: AiEditModelCall): Promise<string> {
     const sha = createHash('sha256')
       .update(call.images?.length ? JSON.stringify([call.prompt, call.images]) : call.prompt, 'utf8')
       .digest('hex')
@@ -61,11 +74,24 @@ export class AiVideoEditModelService {
       text = await this._anthropic.askText({ ...AI_EDIT_V2_LLM, prompt: call.prompt, timeoutMs: call.timeoutMs, ...(call.images?.length ? { images: call.images } : {}) }, usage);
       call.accept?.(text);
     } catch (err) {
+      await this.cost(edit, call, usage);
       await record('error', { error_class: (err as Error)?.name ?? 'Error', usage }, { durationMs: Date.now() - started, ok: false });
       throw err;
     }
+    await this.cost(edit, call, usage);
     await this._stages.put({ editId: edit.id, stage: 'model_answer', taskId: sha, request: { call: call.call }, answer: { text } });
     await record('output', { answer: text, usage }, { durationMs: Date.now() - started, ok: true });
     return text;
+  }
+
+  // The cost rows of the calls `ask` made (the step and the call's short name, the edit's ids). Never throws.
+  private async cost(edit: AiEditModelEdit, call: AiEditModelCall, usage: LlmUsage[]) {
+    await this._aiCost?.record('video_edit', call.step, usage, {
+      editId: edit.id,
+      captionId: edit.aiCaptionId,
+      organizationId: edit.organizationId,
+      userId: edit.userId,
+      call: call.call,
+    });
   }
 }

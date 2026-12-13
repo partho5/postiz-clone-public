@@ -86,12 +86,14 @@ export class EditLlmService {
   writeCaption(
     option: EditLlmOption,
     effort: CaptionEffort,
-    messages: CaptionMessage[]
+    messages: CaptionMessage[],
+    usage?: LlmUsage[]
   ): Promise<CaptionDraft | null> {
     return this._clients[option.provider].writeCaption(
       option.model,
       effort,
-      messages
+      messages,
+      usage
     );
   }
 }
