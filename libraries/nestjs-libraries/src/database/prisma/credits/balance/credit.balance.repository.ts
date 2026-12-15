@@ -87,11 +87,11 @@ export class CreditBalanceRepository {
     );
   }
 
-  // The length and caption id of these AI edits of a workspace.
+  // The length, level and caption id of these AI edits of a workspace.
   edits(organizationId: string, ids: string[]) {
     return this._edit.model.aiVideoEdit.findMany({
       where: { organizationId, id: { in: ids } },
-      select: { id: true, sourceSeconds: true, aiCaptionId: true },
+      select: { id: true, sourceSeconds: true, level: true, aiCaptionId: true },
     });
   }
 

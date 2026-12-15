@@ -15,7 +15,7 @@ import 'react-tooltip/dist/react-tooltip.css';
 import '@copilotkit/react-ui/styles.css';
 import LayoutContext from '@gitroom/frontend/components/layout/layout.context';
 import { ReactNode } from 'react';
-import { Plus_Jakarta_Sans } from 'next/font/google';
+import { jakartaSans } from '@gitroom/frontend/fonts/jakarta';
 import clsx from 'clsx';
 import { VariableContextComponent } from '@gitroom/react/helpers/variable.context';
 import { PHProvider } from '@gitroom/react/helpers/posthog';
@@ -34,12 +34,6 @@ import { ChangeDirClient } from '@gitroom/frontend/components/new-layout/change.
 import { PaypalClient } from '@gitroom/nestjs-libraries/services/paypal/paypal.client';
 import { PRODUCT_DOMAIN } from '@gitroom/helpers/brand/brand.identity';
 import { LegalLinks } from '@gitroom/frontend/components/site/legal/legal.links';
-
-const jakartaSans = Plus_Jakarta_Sans({
-  weight: ['600', '500'],
-  style: ['normal', 'italic'],
-  subsets: ['latin'],
-});
 
 // Root layout of every page: providers, analytics for the product domain, and the public legal links.
 export default async function AppLayout({ children }: { children: ReactNode }) {

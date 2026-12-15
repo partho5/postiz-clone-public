@@ -8,8 +8,13 @@ import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 export interface VideoHistoryItem {
   at: string;
   kind: 'used' | 'given_back' | 'plan' | 'bought' | 'trial' | 'expired';
-  // Videos with their exact decimal, as the server states them
+  // The older, fractional amount; kept for older app versions, never shown on the website
   videos: number;
+  // Whole videos of this row (0 on an expiry too small to count); the only amount the website shows
+  count: number;
+  // The AI edit this row belongs to, on rows of an AI edit
+  editId?: string;
+  level?: 'basic' | 'standard' | 'advanced';
   title?: string;
   // The recording's length as m:ss
   length?: string;

@@ -65,6 +65,7 @@ import {
   DirectionSchema,
   FactsSchema,
   IdeaSchema,
+  InstantBeatsSchema,
   InstantIdeaSchema,
   LIMITS,
   PhoneDayView,
@@ -399,6 +400,27 @@ export class ContentPlanService {
     return this.dayView(await this.dayOfOrganization(org, dayId));
   }
 
+  // The phone saved its edited topics of an instant video: its beats are replaced (title and closing line stay), latest edit
+  // wins, and `updatedAt` moves so the week stamp changes. No AI call, no charge. 404 DAY_NOT_FOUND for an unknown id, a
+  // draft or another workspace's; 409 PLAN_IDEA_CLOSED for one that is recorded. The same beats again write nothing.
+  async saveInstantBeats(org: PlanOrganization, id: string, input: unknown): Promise<{ id: string; beats: PlanBeat[] }> {
+    const { beats } = this.parse(InstantBeatsSchema, input);
+    const idea = await this._contentPlanRepository.getInstantIdea(org.id, id);
+    if (!idea || idea.status === 'DRAFT') {
+      throw new PlanNotFoundException('DAY_NOT_FOUND');
+    }
+    if (idea.status === 'RECORDED') {
+      throw new PlanConflictException('PLAN_IDEA_CLOSED');
+    }
+    if (JSON.stringify(this.beatsOf(idea)) !== JSON.stringify(beats)) {
+      if (!(await this._contentPlanRepository.saveInstantBeats(org.id, id, beats))) {
+        // recorded, or removed, between the read and the write
+        throw new PlanConflictException('PLAN_IDEA_CLOSED');
+      }
+    }
+    return { id, beats };
+  }
+
   // Saves how many videos a week gets from now on. The weeks that are written keep their videos; no AI call.
   async videosPerWeek(org: PlanOrganization, input: unknown): Promise<PlanView> {
     const body = this.parse(VideosPerWeekSchema, input);
@@ -454,6 +476,13 @@ export class ContentPlanService {
       (await this._contentPlanRepository.getInstantIdea(org.id, id)) as PlanInstantIdea,
       this.today(org)
     );
+  }
+
+  // The ids of the videos a confirmed session added to the plan, in date order; each is the `id` of a video in the phone's
+  // week. The caller has read the session as the workspace's own.
+  async sessionVideoIds(sessionId: string): Promise<string[]> {
+    const ideas = await this._contentPlanRepository.instantIdeaIdsOfSession(sessionId);
+    return ideas.map((idea) => idea.id);
   }
 
   // The week the phone shows: the one that contains today, and its videos once the week is written.

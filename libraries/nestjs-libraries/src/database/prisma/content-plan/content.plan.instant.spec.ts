@@ -238,6 +238,15 @@ class FakeRepository {
       this.touch(row);
     }
   };
+  saveInstantBeats = jest.fn(async (orgId: string, id: string, beats: any[]) => {
+    const row = this.instants.find((known) => known.id === id && known.organizationId === orgId);
+    if (!row || !['PLANNED', 'MISSED'].includes(row.status)) {
+      return false;
+    }
+    row.beats = beats;
+    this.touch(row);
+    return true;
+  });
   instantIdeasBetween = async (orgId: string, from: string, to: string) =>
     this.instants
       .filter((row) => row.organizationId === orgId && row.status !== 'DRAFT' && row.date >= from && row.date <= to)
@@ -620,6 +629,134 @@ describe('ContentPlanService instant ideas', () => {
       expect(row).toMatchObject({ recordedById: 'user-1' });
       expect(day).toMatchObject({ recordedById: 'user-2' });
       expect(other).toMatchObject({ recordedById: null });
+    });
+  });
+
+  describe('saveInstantBeats (TSI-03)', () => {
+    const edited = [
+      { hook: 'new first', say: 'say it slowly' },
+      { hook: 'new second', say: '' },
+    ];
+
+    it('replaces the beats, keeps the title and the closing line, answers { id, beats }, and moves the week stamp', async () => {
+      const { service, repository } = build();
+      readyWeek(repository);
+      const row = repository.addInstant({ date: TODAY });
+      const before = (await service.weekStamp(org)).stamp;
+      const answer = await service.saveInstantBeats(org, row.id, { beats: edited });
+      expect(answer).toEqual({ id: row.id, beats: edited });
+      expect(row.beats).toEqual(edited);
+      expect(row).toMatchObject({ title: script.title, closingLine: script.closingLine, status: 'PLANNED' });
+      expect((await service.weekStamp(org)).stamp).not.toBe(before);
+      // the website's week now shows the edited topics
+      const { week } = await service.phoneWeek(org);
+      expect(week?.days.find((day) => day.id === row.id)?.beats).toEqual(edited);
+    });
+
+    it('trims the texts, and a say may be empty', async () => {
+      const { service, repository } = build();
+      readyWeek(repository);
+      const row = repository.addInstant({ date: TODAY });
+      const answer = await service.saveInstantBeats(org, row.id, { beats: [{ hook: '  hello  ', say: '  ' }] });
+      expect(answer.beats).toEqual([{ hook: 'hello', say: '' }]);
+    });
+
+    it('latest edit wins and the same beats again write nothing, so the stamp stays', async () => {
+      const { service, repository } = build();
+      readyWeek(repository);
+      const row = repository.addInstant({ date: TODAY });
+      await service.saveInstantBeats(org, row.id, { beats: edited });
+      const stamp = (await service.weekStamp(org)).stamp;
+      repository.saveInstantBeats.mockClear();
+      await service.saveInstantBeats(org, row.id, { beats: edited });
+      expect(repository.saveInstantBeats).not.toHaveBeenCalled();
+      expect((await service.weekStamp(org)).stamp).toBe(stamp);
+      await service.saveInstantBeats(org, row.id, { beats: [edited[1]] });
+      expect(row.beats).toEqual([edited[1]]);
+      expect((await service.weekStamp(org)).stamp).not.toBe(stamp);
+    });
+
+    it("answers 404 DAY_NOT_FOUND for another workspace's idea, an unknown id and a draft, and writes nothing", async () => {
+      const { service, repository } = build();
+      readyWeek(repository);
+      const row = repository.addInstant({});
+      const draft = repository.addInstant({ status: 'DRAFT' });
+      for (const [who, id] of [[otherOrg, row.id], [org, 'nope'], [org, draft.id]] as const) {
+        await expect(service.saveInstantBeats(who, id, { beats: edited })).rejects.toMatchObject({
+          status: 404,
+          response: { statusCode: 404, code: 'DAY_NOT_FOUND' },
+        });
+      }
+      expect(row.beats).toEqual(script.beats);
+      expect(repository.saveInstantBeats).not.toHaveBeenCalled();
+    });
+
+    it('answers 409 PLAN_IDEA_CLOSED for a recorded idea and leaves its beats', async () => {
+      const { service, repository } = build();
+      readyWeek(repository);
+      const row = repository.addInstant({ status: 'RECORDED' });
+      await expect(service.saveInstantBeats(org, row.id, { beats: edited })).rejects.toMatchObject({
+        status: 409,
+        response: { statusCode: 409, code: 'PLAN_IDEA_CLOSED' },
+      });
+      expect(row.beats).toEqual(script.beats);
+    });
+
+    it('answers 409 PLAN_IDEA_CLOSED when the idea was recorded between the read and the write', async () => {
+      const { service, repository } = build();
+      readyWeek(repository);
+      const row = repository.addInstant({});
+      repository.saveInstantBeats.mockResolvedValueOnce(false);
+      await expect(service.saveInstantBeats(org, row.id, { beats: edited })).rejects.toMatchObject({
+        status: 409,
+        response: { code: 'PLAN_IDEA_CLOSED' },
+      });
+    });
+
+    it('answers 400 INVALID_PLAN with the failing fields for a bad body, and writes nothing', async () => {
+      const { service, repository } = build();
+      readyWeek(repository);
+      const row = repository.addInstant({});
+      const bad: unknown[] = [
+        { beats: [] },
+        {},
+        'text',
+        { beats: [{ hook: '', say: 'x' }] },
+        { beats: [{ hook: 'h' }] },
+        { beats: [{ hook: 'x'.repeat(201), say: '' }] },
+        { beats: [{ hook: 'h', say: 'x'.repeat(2001) }] },
+        { beats: [{ hook: 'h', say: '', extra: 1 }] },
+        { beats: Array.from({ length: 31 }, () => ({ hook: 'h', say: '' })) },
+        { beats: edited, other: true },
+      ];
+      for (const body of bad) {
+        await expect(service.saveInstantBeats(org, row.id, body)).rejects.toMatchObject({
+          status: 400,
+          response: { statusCode: 400, code: 'INVALID_PLAN', fields: expect.any(Array) },
+        });
+      }
+      await expect(service.saveInstantBeats(org, row.id, { beats: [] })).rejects.toMatchObject({
+        response: { fields: [expect.objectContaining({ path: 'beats' })] },
+      });
+      expect(repository.saveInstantBeats).not.toHaveBeenCalled();
+      expect(row.beats).toEqual(script.beats);
+    });
+
+    it('accepts the limits: 30 beats, a hook of 200 characters, a say of 2000', async () => {
+      const { service, repository } = build();
+      readyWeek(repository);
+      const row = repository.addInstant({});
+      const beats = Array.from({ length: 30 }, () => ({ hook: 'x'.repeat(200), say: 'y'.repeat(2000) }));
+      await expect(service.saveInstantBeats(org, row.id, { beats })).resolves.toEqual({ id: row.id, beats });
+    });
+
+    it('makes no AI call and no charge', async () => {
+      const { service, repository, generator, ledger } = build();
+      readyWeek(repository);
+      const row = repository.addInstant({});
+      await service.saveInstantBeats(org, row.id, { beats: edited });
+      expect(generator.writeInstantIdea).not.toHaveBeenCalled();
+      expect(ledger.reserved).toBe(0);
     });
   });
 

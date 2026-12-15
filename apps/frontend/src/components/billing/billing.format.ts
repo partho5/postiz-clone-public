@@ -22,6 +22,6 @@ export const timeText = (value: string) =>
     timeStyle: 'short',
   });
 
-// Videos the way the server counts them, with their exact decimal (0.7, 0.8): the decimal shows only when there is one.
+// A number of videos for display; callers pass whole videos (the balance's `whole`, a row's `count`).
 export const videosText = (videos: number) =>
   videos.toLocaleString(undefined, { maximumFractionDigits: 2 });

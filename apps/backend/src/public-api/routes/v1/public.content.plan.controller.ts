@@ -1,5 +1,5 @@
-// Content plan, phone side: the public routes the app uses to show this week's videos and to report that one was recorded.
-import { Controller, Get, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
+// Content plan, phone side: the public routes the app uses to show this week's videos and to report that one was recorded or edited.
+import { Body, Controller, Get, HttpCode, Param, Post, Put, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import * as Sentry from '@sentry/nestjs';
 import { User } from '@prisma/client';
@@ -9,8 +9,9 @@ import {
   ContentPlanService,
   PlanOrganization,
 } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.service';
-import { PhoneWeekStamp, PhoneWeekView } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
+import { PhoneWeekStamp, PhoneWeekView, PlanBeat } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
 import { RequireScope } from '@gitroom/backend/services/auth/scopes/require.scope';
+import { RequireFeature } from '@gitroom/backend/services/auth/scopes/require.feature';
 import { ScopeGuard } from '@gitroom/backend/services/auth/scopes/scope.guard';
 import { FeatureGuard } from '@gitroom/backend/services/auth/scopes/feature.guard';
 
@@ -52,5 +53,21 @@ export class PublicContentPlanController {
     Sentry.metrics.count('public_api-request', 1);
     const day = await this._contentPlanService.recorded(org, id, user?.id);
     return { id: day.id, status: day.status };
+  }
+
+  // The phone saved its edited topics of an instant video: the beats are replaced, latest edit wins, and the week stamp
+  // moves. 404 DAY_NOT_FOUND for another workspace's (or an unknown) id, 409 PLAN_IDEA_CLOSED for a recorded one, 400
+  // INVALID_PLAN for a bad body. No AI call, no charge; any member's device may save, as for `days/:id/recorded`.
+  @Put('/content-plan/instant-ideas/:id/beats')
+  @HttpCode(200)
+  @RequireScope('posts:write')
+  @RequireFeature('content_plan')
+  saveInstantBeats(
+    @GetOrgFromRequest() org: PlanOrganization,
+    @Param('id') id: string,
+    @Body() body: unknown
+  ): Promise<{ id: string; beats: PlanBeat[] }> {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._contentPlanService.saveInstantBeats(org, id, body);
   }
 }

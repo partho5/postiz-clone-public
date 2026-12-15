@@ -3,7 +3,7 @@
 
 import React, { ReactNode, useCallback, useEffect, useState } from 'react';
 import { Logo } from '@gitroom/frontend/components/new-layout/logo';
-import { Plus_Jakarta_Sans } from 'next/font/google';
+import { jakartaSansBold as jakartaSans } from '@gitroom/frontend/fonts/jakarta';
 const ModeComponent = dynamic(
   () => import('@gitroom/frontend/components/layout/mode.component'),
   {
@@ -44,12 +44,6 @@ import { TrialTracker } from '@gitroom/frontend/components/layout/gtm.component'
 import { setSentryUser } from '@gitroom/react/sentry/initialize.sentry.client';
 import { useWorkspaceSession } from '@gitroom/frontend/components/layout/workspace.navigation';
 import { DashboardLoader } from '@gitroom/frontend/components/layout/dashboard.loader';
-
-const jakartaSans = Plus_Jakarta_Sans({
-  weight: ['600', '500', '700'],
-  style: ['normal', 'italic'],
-  subsets: ['latin'],
-});
 
 // Renders the main dashboard shell including providers, navigation menus, header, and page content.
 export const LayoutComponent = ({ children }: { children: ReactNode }) => {

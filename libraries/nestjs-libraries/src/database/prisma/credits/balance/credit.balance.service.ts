@@ -3,6 +3,7 @@
 import { HttpException, Injectable } from '@nestjs/common';
 import { CreditBucketType, CreditEntryKind } from '@prisma/client';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
+import { EDIT_LEVELS, EditLevel } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { CreditBalanceRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.repository';
 
@@ -41,10 +42,19 @@ export type HistoryKind =
   | 'trial'
   | 'expired';
 
+// The level of an AI edit as the user reads it: the server's `heavy` is Advanced.
+export type HistoryLevel = 'basic' | 'standard' | 'advanced';
+
 export interface HistoryItem {
   at: string;
   kind: HistoryKind;
+  // The exact decimal; kept for app versions that read it. Clients that show a number use `count`.
   videos: number;
+  // The whole number of Advanced videos the row shows: never a fraction (see `countOf`).
+  count: number;
+  // The AI edit a used / given_back row belongs to.
+  editId?: string;
+  level?: HistoryLevel;
   title?: string;
   length?: string;
   pending?: boolean;
@@ -103,6 +113,16 @@ const editIdOf = (metadata: unknown) => {
   const id = (metadata as { editId?: unknown } | null)?.editId;
   return typeof id === 'string' && id ? id : null;
 };
+
+// The level of an AI edit when the pricing file knows it, else undefined.
+const knownLevel = (level: string | undefined) =>
+  (EDIT_LEVELS as readonly string[]).includes(level ?? '')
+    ? (level as EditLevel)
+    : undefined;
+
+// A level as the user reads it: the server's `heavy` is Advanced.
+const shownLevel = (level: EditLevel): HistoryLevel =>
+  level === 'heavy' ? 'advanced' : level;
 
 @Injectable()
 export class CreditBalanceService {
@@ -291,10 +311,15 @@ export class CreditBalanceService {
     ]);
     const items = page.map((row): HistoryItem => {
       const edit = row.editId ? edits.get(row.editId) : undefined;
+      const level = knownLevel(edit?.level);
+      const ofEdit = row.kind === 'used' || row.kind === 'given_back';
       return {
         at: row.at.toISOString(),
         kind: row.kind,
         videos: row.credits / this.video(),
+        count: this.countOf(row.kind, row.credits, level),
+        ...(row.editId && ofEdit ? { editId: row.editId } : {}),
+        ...(level && ofEdit ? { level: shownLevel(level) } : {}),
         ...(edit?.title ? { title: edit.title } : {}),
         ...(edit ? { length: clock(edit.seconds) } : {}),
         ...(row.pending !== undefined ? { pending: row.pending } : {}),
@@ -313,6 +338,23 @@ export class CreditBalanceService {
       nextCursor:
         hasNext && page.length ? page[page.length - 1].lastEntryId : null,
     };
+  }
+
+  // The whole number of videos a history row shows, always counted in Advanced videos.
+  // - used / given_back of a known edit: its charge blocks. The charge is `editBlocks(seconds)` blocks at
+  //   `levelCredits(level)` each (ai.charging.service `priced`, price = the level's credits), so
+  //   credits / levelCredits(level) is the blocks of that level; at least 1 while credits are charged.
+  // - used / given_back whose edit is gone or whose level is unknown: credits / video(), at least 1.
+  // - plan / bought / trial: credits / video(), rounded; expired: rounded down (a row of 0 is still sent).
+  private countOf(kind: HistoryKind, credits: number, level?: EditLevel) {
+    if (kind === 'expired') {
+      return Math.floor(credits / this.video());
+    }
+    if (kind === 'used' || kind === 'given_back') {
+      const unit = level ? this._pricingService.levelCredits(level) : this.video();
+      return credits > 0 ? Math.max(1, Math.round(credits / unit)) : 0;
+    }
+    return Math.round(credits / this.video());
   }
 
   // What a money movement is called in the history, or null for a movement the history does not show.
@@ -347,9 +389,12 @@ export class CreditBalanceService {
     return null;
   }
 
-  // Title (the caption's) and length (seconds) of AI edits, by edit id; an edit that is gone is not in the map.
+  // Title (the caption's), length (seconds) and level of AI edits, by edit id; an edit that is gone is not in the map.
   private async editsOf(organizationId: string, ids: string[]) {
-    const found = new Map<string, { title: string | null; seconds: number }>();
+    const found = new Map<
+      string,
+      { title: string | null; seconds: number; level: string }
+    >();
     if (!ids.length) {
       return found;
     }
@@ -373,6 +418,7 @@ export class CreditBalanceService {
       found.set(edit.id, {
         title: edit.aiCaptionId ? titles.get(edit.aiCaptionId) ?? null : null,
         seconds: edit.sourceSeconds,
+        level: edit.level,
       });
     }
     return found;

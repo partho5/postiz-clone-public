@@ -404,6 +404,24 @@ export const InstantIdeaSchema = z
   .object({ idea: text(LIMITS.idea), date })
   .strict();
 
+// The most beats (topics) of one instant video the phone may save.
+export const MAX_INSTANT_BEATS = 30;
+
+// The body of `PUT /public/v1/content-plan/instant-ideas/:id/beats`: the phone's edited topics of an instant video, in
+// order. `hook` is the text of one phone slide (up to the phone's text-slide limit); `say` may be empty.
+export const InstantBeatsSchema = z
+  .object({
+    beats: z
+      .array(
+        z
+          .object({ hook: text(SLIDE_TEXT_MAX), say: z.string().trim().max(LIMITS.say) })
+          .strict()
+      )
+      .min(1)
+      .max(MAX_INSTANT_BEATS),
+  })
+  .strict();
+
 // The options of a video-set session: the date of the first video (the kind checks it against today and the end of the
 // plan) and how many videos, 1 to 7. Leave `count` out when the owner did not choose it.
 export const VideoSetOptionsSchema = z

@@ -70,7 +70,12 @@ const build = (data: {
   buckets?: BucketRow[];
   subscription?: ReturnType<typeof subscription> | null;
   entries?: EntryRow[];
-  edits?: { id: string; sourceSeconds: number; aiCaptionId: string | null }[];
+  edits?: {
+    id: string;
+    sourceSeconds: number;
+    level: string;
+    aiCaptionId: string | null;
+  }[];
   titles?: { id: string; title: string }[];
 }) => {
   const calls: { entries: unknown[][] } = { entries: [] };
@@ -380,7 +385,12 @@ describe('CreditBalanceService.view (C3)', () => {
 });
 
 describe('CreditBalanceService.history (C4)', () => {
-  const edit = { id: 'edit-1', sourceSeconds: 130, aiCaptionId: 'caption-1' };
+  const edit = {
+    id: 'edit-1',
+    sourceSeconds: 130,
+    level: 'basic',
+    aiCaptionId: 'caption-1',
+  };
   const title = { id: 'caption-1', title: '3 mistakes new coaches make' };
 
   it('shows a failed edit as used and then given back, newest first, with its title and length', async () => {
@@ -545,12 +555,155 @@ describe('CreditBalanceService.history (C4)', () => {
 
     expect(Object.keys(item).sort()).toEqual([
       'at',
+      'count',
+      'editId',
       'kind',
       'length',
+      'level',
       'pending',
       'title',
       'videos',
     ]);
+  });
+
+  describe('whole counts, edit id and level (TSU-01)', () => {
+    const held = (editId: string, kind: 'RESERVE' | 'RELEASE', delta: number) =>
+      entry({
+        kind,
+        delta,
+        ledgerId: `l-${editId}`,
+        ledger: {
+          status: kind === 'RELEASE' ? 'RELEASED' : 'COMMITTED',
+          metadata: { route: 'ai-edits', editId },
+        },
+      });
+
+    it('counts a Basic edit of one block as 1 video with level basic, and keeps videos as it was', async () => {
+      const { service } = build({
+        edits: [edit],
+        entries: [held('edit-1', 'RESERVE', -PRICING.levels.basic)],
+      });
+
+      const [item] = (await service.history('org-1')).items;
+
+      expect(item).toMatchObject({
+        kind: 'used',
+        count: 1,
+        editId: 'edit-1',
+        level: 'basic',
+        videos: PRICING.levels.basic / VIDEO,
+      });
+    });
+
+    it('counts an Advanced edit of 2 blocks as 2 and shows heavy as advanced', async () => {
+      const { service } = build({
+        edits: [{ ...edit, sourceSeconds: 300, level: 'heavy' }],
+        entries: [held('edit-1', 'RESERVE', -2 * PRICING.levels.heavy)],
+      });
+
+      const [item] = (await service.history('org-1')).items;
+
+      expect(item).toMatchObject({
+        count: 2,
+        level: 'advanced',
+        videos: 2,
+      });
+    });
+
+    it('counts the blocks of a Standard edit, not its credits in Advanced videos', async () => {
+      const { service } = build({
+        edits: [{ ...edit, sourceSeconds: 400, level: 'standard' }],
+        entries: [held('edit-1', 'RESERVE', -3 * PRICING.levels.standard)],
+      });
+
+      const [item] = (await service.history('org-1')).items;
+
+      expect(item).toMatchObject({ count: 3, level: 'standard' });
+      expect(Number.isInteger(item.count)).toBe(true);
+    });
+
+    it('shows a given-back Standard edit as 1 with its edit id and level', async () => {
+      const { service } = build({
+        edits: [{ ...edit, level: 'standard' }],
+        entries: [held('edit-1', 'RELEASE', PRICING.levels.standard)],
+      });
+
+      const [item] = (await service.history('org-1')).items;
+
+      expect(item).toMatchObject({
+        kind: 'given_back',
+        count: 1,
+        editId: 'edit-1',
+        level: 'standard',
+      });
+    });
+
+    it('sends the edit id alone, and counts in Advanced videos, when the edit is gone', async () => {
+      const { service } = build({
+        entries: [held('edit-gone', 'RESERVE', -2 * VIDEO), held('edit-2', 'RESERVE', -300)],
+      });
+
+      const { items } = await service.history('org-1');
+
+      expect(items[0]).toMatchObject({ editId: 'edit-gone', count: 2 });
+      expect(items[0].level).toBeUndefined();
+      // 300 credits are 0.3 of a video: still at least one
+      expect(items[1]).toMatchObject({ editId: 'edit-2', count: 1 });
+    });
+
+    it('sends no level for a level the pricing file does not know, and counts it in Advanced videos', async () => {
+      const { service } = build({
+        edits: [{ ...edit, level: 'ultra' }],
+        entries: [held('edit-1', 'RESERVE', -VIDEO)],
+      });
+
+      const [item] = (await service.history('org-1')).items;
+
+      expect(item.editId).toBe('edit-1');
+      expect(item.level).toBeUndefined();
+      expect(item.count).toBe(1);
+    });
+
+    it('rounds plan, bought and trial grants and rounds an expiry down, sending an expiry of 0', async () => {
+      const { service } = build({
+        entries: [
+          entry({
+            kind: 'ADJUST',
+            delta: -300,
+            createdAt: at(-1),
+            bucket: { type: 'EXTRA', expiresAt: at(-2), unitPriceCents: null },
+          }),
+          entry({
+            kind: 'GRANT',
+            delta: 8 * VIDEO,
+            bucket: { type: 'PLAN', expiresAt: at(30), unitPriceCents: 862 },
+          }),
+          entry({
+            kind: 'GRANT',
+            delta: 3 * VIDEO,
+            bucket: { type: 'EXTRA', expiresAt: at(30), unitPriceCents: null },
+          }),
+          entry({
+            kind: 'GRANT',
+            delta: 3 * VIDEO,
+            bucket: { type: 'TRIAL', expiresAt: null, unitPriceCents: null },
+          }),
+        ],
+      });
+
+      const { items } = await service.history('org-1');
+
+      expect(items.map((i) => [i.kind, i.count, i.videos])).toEqual([
+        ['expired', 0, 0.3],
+        ['plan', 8, 8],
+        ['bought', 3, 3],
+        ['trial', 3, 3],
+      ]);
+      for (const item of items) {
+        expect(item.editId).toBeUndefined();
+        expect(item.level).toBeUndefined();
+      }
+    });
   });
 
   it('gives 30 items a page and a cursor, and the next page continues after it', async () => {

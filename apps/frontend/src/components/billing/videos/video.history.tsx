@@ -1,7 +1,7 @@
 'use client';
 
 // "Video usage details" (C4): every video used, given back, added or expired in this workspace, newest first,
-// with the exact decimal, the date, the recording's name and its length. A page at a time, by the server's cursor.
+// as whole videos, the date, the recording's name and its length. A page at a time, by the server's cursor.
 import React, { FC } from 'react';
 import { Button } from '@gitroom/react/form/button';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
@@ -70,7 +70,7 @@ const HistoryRow: FC<{ item: VideoHistoryItem; currency?: string }> = ({
       </div>
       <div className="font-[600] shrink-0" data-testid="video-history-videos">
         {LEAVES[item.kind] ? '−' : '+'}
-        {videosText(item.videos)}
+        {videosText(item.count)}
       </div>
     </div>
   );
@@ -94,7 +94,10 @@ export const VideoHistory: FC = () => {
     );
   }
 
-  const items = data.flatMap((page) => page.items);
+  // A row of 0 videos (an expiry too small to count) is not shown.
+  const items = data
+    .flatMap((page) => page.items)
+    .filter((item) => item.count > 0);
   const last = data[data.length - 1];
 
   return (

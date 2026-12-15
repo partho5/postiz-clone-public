@@ -1,7 +1,7 @@
 /**
  * @jest-environment ./libraries/helpers/src/utils/jsdom.no.canvas.environment.cjs
  */
-// TSP-16: "Video usage details" (C4): each line with its exact decimal, date, recording name and length; the
+// TSP-16 / TSU-02: "Video usage details" (C4): each line with its whole count, date, recording name and length; the
 // next page by the server's cursor. Run from the repo root:
 //   npx jest -c libraries/nestjs-libraries/jest.config.cjs --roots '<rootDir>/apps/frontend/src' \
 //     --transform '{"^.+\\.tsx?$":["ts-jest",{"isolatedModules":true,"tsconfig":{"jsx":"react-jsx","esModuleInterop":true}}]}' \
@@ -110,6 +110,9 @@ const FIRST = {
       at: '2026-12-08T10:02:00Z',
       kind: 'used',
       videos: 0.7,
+      count: 1,
+      editId: 'edit-1',
+      level: 'basic',
       title: '3 mistakes new coaches make',
       length: '2:10',
       pending: false,
@@ -118,16 +121,27 @@ const FIRST = {
       at: '2026-12-07T09:00:00Z',
       kind: 'given_back',
       videos: 0.7,
+      count: 1,
       title: 'A retake',
       length: '1:00',
       pending: false,
     },
-    { at: '2026-12-06T09:00:00Z', kind: 'bought', videos: 3, priceCents: 2586 },
+    {
+      at: '2026-12-06T09:00:00Z',
+      kind: 'bought',
+      videos: 3,
+      count: 3,
+      priceCents: 2586,
+    },
   ],
   nextCursor: 'cursor-2',
 };
 const SECOND = {
-  items: [{ at: '2026-11-30T09:00:00Z', kind: 'expired', videos: 1 }],
+  items: [
+    { at: '2026-11-30T09:00:00Z', kind: 'expired', videos: 1.4, count: 1 },
+    // Too small to count: never shown
+    { at: '2026-11-29T09:00:00Z', kind: 'expired', videos: 0.3, count: 0 },
+  ],
   nextCursor: null,
 };
 
@@ -167,7 +181,7 @@ beforeEach(() => {
 });
 
 describe('where my videos went', () => {
-  it('lists every line with its exact decimal, name and length, and the price of a purchase', async () => {
+  it('lists every line with its whole count, name and length, and the price of a purchase', async () => {
     open();
 
     const rows = await screen.findAllByTestId('video-history-row');
@@ -177,7 +191,7 @@ describe('where my videos went', () => {
     );
     expect(
       within(rows[0]).getByTestId('video-history-videos').textContent
-    ).toBe('−0.7');
+    ).toBe('−1');
     expect(
       within(rows[0]).getByTestId('video-history-meta').textContent
     ).toContain('2:10');
@@ -186,7 +200,7 @@ describe('where my videos went', () => {
     );
     expect(
       within(rows[1]).getByTestId('video-history-videos').textContent
-    ).toBe('+0.7');
+    ).toBe('+1');
     await waitFor(() =>
       expect(
         within(rows[2]).getByTestId('video-history-meta').textContent
@@ -209,6 +223,20 @@ describe('where my videos went', () => {
       screen.getAllByTestId('video-history-row')[3].getAttribute('data-kind')
     ).toBe('expired');
     expect(screen.queryByTestId('video-history-more')).toBeNull();
+  });
+
+  it('shows whole videos only, and hides a row of 0 videos', async () => {
+    open();
+    fireEvent.click(await screen.findByTestId('video-history-more'));
+    await waitFor(() =>
+      expect(screen.getAllByTestId('video-history-row')).toHaveLength(4)
+    );
+
+    const amounts = screen
+      .getAllByTestId('video-history-videos')
+      .map((node) => node.textContent);
+    expect(amounts).toEqual(['−1', '+1', '+3', '−1']);
+    amounts.forEach((amount) => expect(amount).not.toMatch(/[.,]\d/));
   });
 
   it('says so when nothing has been used, and when the history cannot be loaded', async () => {

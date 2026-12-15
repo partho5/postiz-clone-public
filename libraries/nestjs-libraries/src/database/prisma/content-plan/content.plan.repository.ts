@@ -777,6 +777,16 @@ export class ContentPlanRepository {
     });
   }
 
+  // Replaces the beats of an instant idea that is still to be recorded (title and closing line stay); `updatedAt` moves, so
+  // the week stamp changes. Returns whether a row was written: not for a draft, a recorded one or another workspace's.
+  async saveInstantBeats(organizationId: string, id: string, beats: PlanBeat[]) {
+    const { count } = await this._instant.model.planInstantIdea.updateMany({
+      where: { id, organizationId, status: { in: ['PLANNED', 'MISSED'] } },
+      data: { beats: beats as unknown as Prisma.InputJsonValue },
+    });
+    return count === 1;
+  }
+
   // The instant ideas of the workspace dated between the two dates (both included) that were added to the plan, by
   // date.
   instantIdeasBetween(organizationId: string, from: string, to: string) {
@@ -804,6 +814,15 @@ export class ContentPlanRepository {
         status: 'PLANNED',
         ...video,
       })),
+    });
+  }
+
+  // The ids of the videos a confirmed session added to the plan, in date order (the order they came in on the same date).
+  instantIdeaIdsOfSession(sessionId: string) {
+    return this._instant.model.planInstantIdea.findMany({
+      where: { sessionId },
+      select: { id: true },
+      orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
     });
   }
 
