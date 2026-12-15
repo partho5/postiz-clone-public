@@ -404,7 +404,8 @@ export class ContentPlanService {
   // wins, and `updatedAt` moves so the week stamp changes. No AI call, no charge. 404 DAY_NOT_FOUND for an unknown id, a
   // draft or another workspace's; 409 PLAN_IDEA_CLOSED for one that is recorded. The same beats again write nothing.
   async saveInstantBeats(org: PlanOrganization, id: string, input: unknown): Promise<{ id: string; beats: PlanBeat[] }> {
-    const { beats } = this.parse(InstantBeatsSchema, input);
+    // the schema requires hook and say; the backend build's strictNullChecks off infers them optional
+    const beats = this.parse(InstantBeatsSchema, input).beats as PlanBeat[];
     const idea = await this._contentPlanRepository.getInstantIdea(org.id, id);
     if (!idea || idea.status === 'DRAFT') {
       throw new PlanNotFoundException('DAY_NOT_FOUND');
