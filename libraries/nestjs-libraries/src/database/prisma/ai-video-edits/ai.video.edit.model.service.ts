@@ -7,6 +7,7 @@ import { Injectable } from '@nestjs/common';
 import { AI_EDIT_V2_LLM } from '@gitroom/nestjs-libraries/ai-video-edit/v2/stages/ai.edit.stages';
 import { AnthropicService } from '@gitroom/nestjs-libraries/anthropic/anthropic.service';
 import { LlmUsage } from '@gitroom/nestjs-libraries/ai-video-edit/llm.usage';
+import { EditLlmEffort } from '@gitroom/nestjs-libraries/ai-video-edit/edit.llm';
 import { TraceService, TraceStep } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service';
 import { activityTrace, correlation } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.helpers';
 import { AiVideoEditStageRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.stage.repository';
@@ -21,6 +22,8 @@ export interface AiEditModelCall {
   prompt: string;
   images?: Array<{ label: string; url: string }>;
   timeoutMs: number;
+  // the call's reasoning effort when it is not AI_EDIT_V2_LLM's (owner 2026-12-15: the two effects calls run at low)
+  effort?: EditLlmEffort;
   accept?: (text: string) => void;
 }
 
@@ -66,12 +69,13 @@ export class AiVideoEditModelService {
       await record('output', { answer: kept.text, cached: true }, { ok: true });
       return kept.text;
     }
-    await record('input', { prompt: call.prompt, ...(call.images?.length ? { images: call.images } : {}) });
+    const llm = { ...AI_EDIT_V2_LLM, effort: call.effort ?? AI_EDIT_V2_LLM.effort };
+    await record('input', { prompt: call.prompt, effort: llm.effort, ...(call.images?.length ? { images: call.images } : {}) });
     const usage: LlmUsage[] = [];
     const started = Date.now();
     let text: string;
     try {
-      text = await this._anthropic.askText({ ...AI_EDIT_V2_LLM, prompt: call.prompt, timeoutMs: call.timeoutMs, ...(call.images?.length ? { images: call.images } : {}) }, usage);
+      text = await this._anthropic.askText({ ...llm, prompt: call.prompt, timeoutMs: call.timeoutMs, ...(call.images?.length ? { images: call.images } : {}) }, usage);
       call.accept?.(text);
     } catch (err) {
       await this.cost(edit, call, usage);

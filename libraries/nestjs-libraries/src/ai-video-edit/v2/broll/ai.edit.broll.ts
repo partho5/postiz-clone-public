@@ -131,13 +131,9 @@ export const chunks = (words: SubtitleWord[], durMs: number): BrollChunk[] => {
   return groups.map((g, k) => ({ id: `c${k + 1}`, start_ms: g[0][0], end_ms: g[g.length - 1][1], first: g[0][2], last: g[g.length - 1][3] }));
 };
 
-// sim: broll.py:broll_max. The most clips: up to a minute 1; over a minute about 1.5 per minute, rounded half up, at least 1.
-export const brollMax = (outputS: number): number => {
-  if (outputS <= 60) {
-    return 1;
-  }
-  return Math.max(1, Math.trunc((1.5 * outputS) / 60 + 0.5));
-};
+// sim: broll.py:broll_max. The most clips: 2 per minute, rounded half up, at least 1 (owner 2026-12-15; was 1 up to a minute, then
+// 1.5 a minute). The clip length (BROLL_MIN_S..BROLL_MAX_S) and the spacing rules are unchanged.
+export const brollMax = (outputS: number): number => Math.max(1, Math.trunc((2 * outputS) / 60 + 0.5));
 
 // sim: broll.py:fact_line. One short fact line for a chunk, from the event log (trimmed): slide changes, seconds of drawing, the board.
 export const factLine = (lay: Pick<Layout, 'slideTs' | 'drawings' | 'boards'>, aMs: number, bMs: number): string => {

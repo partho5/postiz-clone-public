@@ -449,11 +449,12 @@ export class AiVideoEditFlowService {
         clef: inputs.clef,
         moodToText: request.switches?.clef_mood_to_text !== false,
       });
-      // side by side as the sim does; a failure of the Clef call never fails the step
-      const plainCall = this._model.ask(edit, { step: 'effects', call: 'effects', prompt: built.plain, timeoutMs: MODEL_CALL_TIMEOUT_MS, accept: parsePlainEffects });
+      // side by side as the sim does; a failure of the Clef call never fails the step. Both at effort low (owner 2026-12-15: low
+      // gave the same edit as high for a fraction of the thinking; at high a call could spend its whole 64k budget and answer nothing)
+      const plainCall = this._model.ask(edit, { step: 'effects', call: 'effects', effort: 'low', prompt: built.plain, timeoutMs: MODEL_CALL_TIMEOUT_MS, accept: parsePlainEffects });
       const clefCall = built.clef
         ? this._model
-            .ask(edit, { step: 'effects', call: 'effects_clef', prompt: built.clef, timeoutMs: MODEL_CALL_TIMEOUT_MS })
+            .ask(edit, { step: 'effects', call: 'effects_clef', effort: 'low', prompt: built.clef, timeoutMs: MODEL_CALL_TIMEOUT_MS })
             .then((text): string | null => text, (): string | null => null)
         : Promise.resolve(null);
       const plain = parsePlainEffects(await plainCall);
