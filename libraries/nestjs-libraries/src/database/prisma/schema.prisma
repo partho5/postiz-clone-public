@@ -682,8 +682,8 @@ model PlanSession {
   id              String             @id @default(uuid())
   organizationId  String
   organization    Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  planId          String
-  plan            ContentPlan        @relation(fields: [planId], references: [id], onDelete: Cascade)
+  planId          String?
+  plan            ContentPlan?       @relation(fields: [planId], references: [id], onDelete: Cascade)
   kind            String
   status          String             @default("ASKING")
   sourceText      String?            @db.Text

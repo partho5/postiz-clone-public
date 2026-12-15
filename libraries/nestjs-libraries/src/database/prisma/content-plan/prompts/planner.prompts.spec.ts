@@ -16,6 +16,7 @@ const KEYS: PlannerPromptKey[] = [
   'planner.frame.day',
   'planner.frame.instant',
   'planner.frame.video_set_round',
+  'planner.frame.video_set_free_round',
   'planner.frame.video_set',
 ];
 
@@ -30,14 +31,33 @@ describe('content plan prompts', () => {
     }
   });
 
-  it('runs the question rounds (setup and video set) on low effort and every other prompt on medium', () => {
-    const rounds = ['planner.frame.setup', 'planner.frame.video_set_round'];
+  it('runs the question rounds (setup and both video sets) on low effort and every other prompt on medium', () => {
+    const rounds = [
+      'planner.frame.setup',
+      'planner.frame.video_set_round',
+      'planner.frame.video_set_free_round',
+    ];
     for (const key of rounds) {
       expect(PLANNER_PROMPTS[key as PlannerPromptKey].effort).toBe('low');
     }
     for (const key of KEYS.filter((k) => !rounds.includes(k))) {
       expect(PLANNER_PROMPTS[key].effort).toBe('medium');
     }
+  });
+
+  it('asks the video set writer for the slide count and the round frame for the owner\'s instructions', () => {
+    expect(PLANNER_PROMPTS['planner.frame.video_set'].body).toContain('slideCount');
+    expect(PLANNER_PROMPTS['planner.frame.video_set_round'].body).toContain(
+      'Keep the owner\'s instructions for how the video is built'
+    );
+  });
+
+  it('asks the video set without a weekly plan for one round of questions that keep the owner\'s instructions', () => {
+    const body = PLANNER_PROMPTS['planner.frame.video_set_free_round'].body;
+    expect(body).toContain('This is the only round');
+    expect(body).toContain('Always ask questions');
+    expect(body).toContain('Keep every instruction the person wrote');
+    expect(body).toContain('`readyForPlan` is always true');
   });
 
   it('adds the angle hints to the outline, week and day frames only', () => {

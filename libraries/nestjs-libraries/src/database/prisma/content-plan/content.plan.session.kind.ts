@@ -41,15 +41,19 @@ export interface PlanSessionKind {
   // The action the proposal and the revise are charged on as one call; absent when the kind books each of its AI calls
   // itself (the setup's proposal is several calls on several actions).
   proposalAction?: string;
+  // The kind asks exactly one round: the first round must hold at least one question, is saved ready for the proposal, and
+  // `answer` is refused (409 ROUND_STALE).
+  singleRound?: boolean;
   // The plan the session belongs to: the one the setup makes, or the running plan a kind works inside (the kind refuses
-  // when the workspace has none, so no plan row is made for it).
-  planOf(org: PlanOrganization): Promise<ContentPlan>;
+  // when the workspace has none, so no plan row is made for it). null when the kind has no plan: its sessions belong to
+  // no weekly plan and no plan row is read or made for it.
+  planOf(org: PlanOrganization): Promise<ContentPlan | null>;
   // The kind's start options as they are stored, checked against the workspace and its plan; throws
   // InvalidPlanException when they are not valid.
   parseOptions(
     options: unknown,
     org: PlanOrganization,
-    plan: ContentPlan
+    plan: ContentPlan | null
   ): Prisma.InputJsonObject | Promise<Prisma.InputJsonObject>;
   // The options the owner sends with the proposal request, checked and merged over the stored ones; absent when the kind
   // takes none there. Throws InvalidPlanException when they are not valid.

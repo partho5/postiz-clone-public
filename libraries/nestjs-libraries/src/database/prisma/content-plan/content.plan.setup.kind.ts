@@ -16,6 +16,7 @@ import { ContentPlanRepository } from '@gitroom/nestjs-libraries/database/prisma
 import {
   ContentPlanService,
   PlanConflictException,
+  PlanNotFoundException,
   PlanOrganization,
 } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.service';
 import {
@@ -73,9 +74,9 @@ export class PlanSetupSessionKind implements PlanSessionKind {
   }
 
   // The videos a week the owner starts from: the plan's own number unless one is given.
-  parseOptions(options: unknown, _org: PlanOrganization, plan: ContentPlan): Prisma.InputJsonObject {
+  parseOptions(options: unknown, _org: PlanOrganization, plan: ContentPlan | null): Prisma.InputJsonObject {
     const body = this._contentPlanService.parse(PlanSetupOptionsSchema, options);
-    const stored: PlanSetupOptions = { videosPerWeek: body.videosPerWeek ?? plan.videosPerWeek };
+    const stored: PlanSetupOptions = { videosPerWeek: body.videosPerWeek ?? plan?.videosPerWeek ?? DEFAULT_VIDEOS_PER_WEEK };
     return { ...stored };
   }
 
@@ -102,7 +103,7 @@ export class PlanSetupSessionKind implements PlanSessionKind {
     const locale = org.locale ?? BRAND_DEFAULT_LOCALE;
     const name = displayName(org.name);
     const newUserTurn = stableJson(feedback ? { feedback } : { direction });
-    const structure = await this._contentPlanService.charge(org.id, session.planId, 'plan.proposal', () =>
+    const structure = await this._contentPlanService.charge(org.id, this.planIdOf(session), 'plan.proposal', () =>
       this._contentPlanGenerator.proposeStructure({
         orgId: org.id,
         brandContext: this._contentPlanService.setupContext(org),
@@ -112,7 +113,7 @@ export class PlanSetupSessionKind implements PlanSessionKind {
     );
     const rotation = this.rotationOf(structure);
     const today = this._contentPlanService.today(org);
-    const firstStart = await this.firstWeekStart(session.planId, today);
+    const firstStart = await this.firstWeekStart(this.planIdOf(session), today);
     const rows: { weekStart: string; clusterRef: string }[] = [];
     let previous: string | null = null;
     for (let index = 0; index < ROADMAP_WEEKS; index += 1) {
@@ -128,7 +129,7 @@ export class PlanSetupSessionKind implements PlanSessionKind {
       direction,
       facts: structure.facts,
     };
-    const { ideas } = await this._contentPlanService.charge(org.id, session.planId, 'plan.roadmap', () =>
+    const { ideas } = await this._contentPlanService.charge(org.id, this.planIdOf(session), 'plan.roadmap', () =>
       this._contentPlanGenerator.writeIdeas({
         ...context,
         weeks: rows.map((row) => ({
@@ -145,7 +146,7 @@ export class PlanSetupSessionKind implements PlanSessionKind {
     for (let index = 0; index < Math.min(PREVIEW_WEEKS, rows.length); index += 1) {
       const cluster = clusterOf(rows[index].clusterRef);
       const angles = pickAngles(videosPerWeek, new Map(), [], false, index);
-      const { titles } = await this._contentPlanService.charge(org.id, session.planId, 'plan.proposal', () =>
+      const { titles } = await this._contentPlanService.charge(org.id, this.planIdOf(session), 'plan.proposal', () =>
         this._contentPlanGenerator.writeOutline({
           ...context,
           idea: ideas[index],
@@ -186,7 +187,7 @@ export class PlanSetupSessionKind implements PlanSessionKind {
   async confirm(session: PlanSessionForWrite, _edits: unknown): Promise<void> {
     const proposal = session.proposal as unknown as PlanProposal;
     const plan = await this._contentPlanRepository.findByOrganization(session.organizationId);
-    if (!plan || plan.id !== session.planId || plan.status === 'ACTIVE') {
+    if (!plan || plan.id !== this.planIdOf(session) || plan.status === 'ACTIVE') {
       throw new PlanConflictException('PROPOSAL_STALE');
     }
     const { videosPerWeek } = this.optionsOf(session);
@@ -250,6 +251,14 @@ export class PlanSetupSessionKind implements PlanSessionKind {
   // The proposal as the page draws it: as it is stored.
   viewOf(proposal: Prisma.JsonValue): PlanProposal {
     return proposal as unknown as PlanProposal;
+  }
+
+  // The plan the session belongs to; 404 PLAN_NOT_FOUND for a session without one (the setup's always has one).
+  private planIdOf(session: PlanSession): string {
+    if (!session.planId) {
+      throw new PlanNotFoundException();
+    }
+    return session.planId;
   }
 
   // The options of the session as stored; the default videos a week when a row has none.

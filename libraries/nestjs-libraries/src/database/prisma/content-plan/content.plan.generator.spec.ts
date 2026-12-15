@@ -612,6 +612,133 @@ describe('ContentPlanGenerator', () => {
   });
 });
 
+describe('ContentPlanGenerator.writeVideoSet: the slide count', () => {
+  const setInput = (feedback: string | null = null) => ({
+    ...context(),
+    idea: 'Idea',
+    answers: [],
+    count: 1,
+    countFixed: false,
+    turns: [] as ChatTurn[],
+    feedback,
+  });
+  const beatsOf = (count: number) =>
+    Array.from({ length: count }, (_, index) => beat(index + 1));
+  const setAnswer = (slideCount: number | undefined, beatCount: number) => ({
+    ...(slideCount === undefined ? {} : { slideCount }),
+    videos: [{ ref: 'v1', ...video('T', beatsOf(beatCount)) }],
+  });
+
+  it('keeps exactly the named number of slides', async () => {
+    const { generator } = build(setAnswer(7, 9));
+    const { videos } = await generator.writeVideoSet(setInput());
+    expect(videos[0].beats).toHaveLength(7);
+    expect(videos[0].beats[6]).toEqual({ hook: 'Hook 7', say: 'Say 7' });
+  });
+
+  it('fails when a video has fewer usable beats than the named number', async () => {
+    const { generator } = build(setAnswer(7, 5));
+    await expect(generator.writeVideoSet(setInput())).rejects.toBeInstanceOf(
+      PlanAiFailed
+    );
+  });
+
+  it('counts only usable beats against the named number', async () => {
+    const beats = [...beatsOf(4), { hook: '', say: 'x' }];
+    const { generator } = build({
+      slideCount: 5,
+      videos: [{ ref: 'v1', ...video('T', beats) }],
+    });
+    await expect(generator.writeVideoSet(setInput())).rejects.toBeInstanceOf(
+      PlanAiFailed
+    );
+  });
+
+  it('clamps a number above 30 to 30', async () => {
+    const { generator } = build(setAnswer(50, 40));
+    const { videos } = await generator.writeVideoSet(setInput());
+    expect(videos[0].beats).toHaveLength(30);
+  });
+
+  it('accepts a video of 1 or 2 slides when that number was named', async () => {
+    for (const slides of [1, 2]) {
+      const { generator } = build(setAnswer(slides, slides));
+      const { videos } = await generator.writeVideoSet(setInput());
+      expect(videos[0].beats).toHaveLength(slides);
+    }
+  });
+
+  it('cuts a first proposal with no named number at 6 beats, as before', async () => {
+    const { generator } = build(setAnswer(0, 9));
+    const { videos } = await generator.writeVideoSet(setInput());
+    expect(videos[0].beats).toHaveLength(6);
+  });
+
+  it('still fails a first proposal with no named number and fewer than 3 beats', async () => {
+    const { generator } = build(setAnswer(0, 2));
+    await expect(generator.writeVideoSet(setInput())).rejects.toBeInstanceOf(
+      PlanAiFailed
+    );
+  });
+
+  it('keeps up to 30 beats on a revise that names no number', async () => {
+    const { generator } = build(setAnswer(0, 12));
+    const { videos } = await generator.writeVideoSet(setInput('Make it shorter'));
+    expect(videos[0].beats).toHaveLength(12);
+  });
+
+  it('cuts a revise with no named number at 30', async () => {
+    const { generator } = build(setAnswer(0, 40));
+    const { videos } = await generator.writeVideoSet(setInput('Make it longer'));
+    expect(videos[0].beats).toHaveLength(30);
+  });
+
+  it('reads a missing slideCount as 0', async () => {
+    const { generator } = build(setAnswer(undefined, 9));
+    const { videos } = await generator.writeVideoSet(setInput());
+    expect(videos[0].beats).toHaveLength(6);
+  });
+
+  it('applies a number named on a revise exactly', async () => {
+    const { generator } = build(setAnswer(10, 12));
+    const { videos } = await generator.writeVideoSet(setInput('Ten slides'));
+    expect(videos[0].beats).toHaveLength(10);
+  });
+
+  it('sends the same user turn as before (no slide count in it)', async () => {
+    const { generator, writePlanPart } = build(setAnswer(0, 4));
+    const { userTurn } = await generator.writeVideoSet(setInput());
+    expect(Object.keys(JSON.parse(userTurn))).not.toContain('slideCount');
+    expect(messagesOf(writePlanPart)[3].content).toBe(userTurn);
+  });
+});
+
+describe('ContentPlanGenerator.writeVideoSet: a brand with no facts and no direction', () => {
+  it('writes with the default length and a brand context of only the name and the language', async () => {
+    const { generator, writePlanPart } = build({
+      slideCount: 0,
+      videos: [{ ref: 'v1', ...video('T', [beat(1), beat(2), beat(3)]) }],
+    });
+    const { userTurn } = await generator.writeVideoSet({
+      orgId: 'org-1',
+      name: 'Bakery',
+      locale: 'en',
+      direction: null,
+      facts: null,
+      idea: 'Idea',
+      answers: [],
+      count: 1,
+      countFixed: false,
+      turns: [] as ChatTurn[],
+      feedback: null,
+    });
+    expect(JSON.parse(userTurn).videoSeconds).toBe(60);
+    expect(messagesOf(writePlanPart)[1].content).toBe(
+      brandContextMessage({ name: 'Bakery', locale: 'en', facts: null, direction: null })
+    );
+  });
+});
+
 describe('AI cost ledger (TCL-03): the content plan', () => {
   const weeks = [
     { weekStart: '2026-11-22', weekEnd: '2026-11-28', clusterTitle: 'C', problem: 'P', previousIdeas: [] },

@@ -3,7 +3,11 @@
 import { SETUP_FRAME } from './setup.prompts';
 import { PROPOSAL_FRAME } from './proposal.prompts';
 import { INSTANT_FRAME } from './instant.prompts';
-import { VIDEO_SET_FRAME, VIDEO_SET_ROUND_FRAME } from './video-set.prompts';
+import {
+  VIDEO_SET_FRAME,
+  VIDEO_SET_FREE_ROUND_FRAME,
+  VIDEO_SET_ROUND_FRAME,
+} from './video-set.prompts';
 import {
   ANGLE_HINTS,
   DAY_FRAME,
@@ -31,6 +35,7 @@ export type PlannerPromptKey =
   | 'planner.frame.day'
   | 'planner.frame.instant'
   | 'planner.frame.video_set_round'
+  | 'planner.frame.video_set_free_round'
   | 'planner.frame.video_set';
 
 // A frame that tells the model how to approach a video carries the angle hints after its text.
@@ -48,5 +53,6 @@ export const PLANNER_PROMPTS: Record<
   'planner.frame.day': { body: withAngles(DAY_FRAME), effort: 'medium' },
   'planner.frame.instant': { body: INSTANT_FRAME, effort: 'medium' },
   'planner.frame.video_set_round': { body: VIDEO_SET_ROUND_FRAME, effort: 'low' },
+  'planner.frame.video_set_free_round': { body: VIDEO_SET_FREE_ROUND_FRAME, effort: 'low' },
   'planner.frame.video_set': { body: VIDEO_SET_FRAME, effort: 'medium' },
 };

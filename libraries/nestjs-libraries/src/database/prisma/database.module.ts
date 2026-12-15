@@ -122,6 +122,7 @@ import { PlanSessionKinds } from '@gitroom/nestjs-libraries/database/prisma/cont
 import { PlanSetupSessionKind } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.setup.kind';
 import { ContentPlanSetupService } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.setup.service';
 import { VideoSetSessionKind } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.video.set.kind';
+import { VideoSetFreeSessionKind } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.video.set.free.kind';
 import { ClefOmniClient } from '@gitroom/nestjs-libraries/ai-video-edit/clef.omni.client';
 import { PexelsClient } from '@gitroom/nestjs-libraries/ai-video-edit/assets/pexels.client';
 import { EditAssetsService } from '@gitroom/nestjs-libraries/ai-video-edit/assets/edit.assets.service';
@@ -278,6 +279,7 @@ import { TrackerPeopleService } from '@gitroom/nestjs-libraries/database/prisma/
     PlanSetupSessionKind,
     ContentPlanSetupService,
     VideoSetSessionKind,
+    VideoSetFreeSessionKind,
     ClefOmniClient,
     PexelsClient,
     IconscoutClient,

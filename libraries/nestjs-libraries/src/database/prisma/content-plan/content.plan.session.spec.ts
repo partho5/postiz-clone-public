@@ -98,6 +98,15 @@ class FakeSessionRepository {
     this.sessions.push(row);
     return row;
   };
+  findOpen = async (organizationId: string, kind: string | string[]) =>
+    [...this.sessions]
+      .reverse()
+      .find(
+        (row) =>
+          row.organizationId === organizationId &&
+          (Array.isArray(kind) ? kind.includes(row.kind) : row.kind === kind) &&
+          ['ASKING', 'PROPOSING', 'PROPOSED'].includes(row.status)
+      ) ?? null;
   update = async (id: string, data: any) => Object.assign(this.find(id), data);
   claimBusy = async (id: string, busy: string) => {
     if (this.find(id).busy) {
@@ -224,7 +233,7 @@ const build = (generatorOverrides: Record<string, any> = {}) => {
     plans,
     kinds
   );
-  return { service, repository, generator, spend, start, kind };
+  return { service, repository, generator, spend, start, kind, kinds };
 };
 
 // The code of an HttpException a call rejects with, or undefined when it resolves.
@@ -897,5 +906,87 @@ describe('ContentPlanSessionService failure path', () => {
     await ctx.service.sessionFailed('session-1');
     expect(ctx.repository.sessions[0]).toMatchObject({ status: 'DISCARDED', busy: null });
     await expect(ctx.service.sessionFailed('nope')).resolves.toBeUndefined();
+  });
+});
+
+// A kind that has no weekly plan and asks exactly one round (TSS-01); registered next to the `test` kind.
+const buildFreeKind = () => {
+  const kind = buildKind();
+  return Object.assign(kind, {
+    kind: 'free',
+    singleRound: true,
+    planOf: jest.fn(async (_org: unknown) => null),
+  });
+};
+
+const buildFree = (generatorOverrides: Record<string, any> = {}) => {
+  const ctx = build(generatorOverrides);
+  const free = buildFreeKind();
+  ctx.kinds.register(free);
+  return { ...ctx, free };
+};
+
+describe('ContentPlanSessionService kinds without a plan and with one round', () => {
+  it('starts a session with planId null, saves the first round ready even when the model said not, and books the round on the session id', async () => {
+    const ctx = buildFree();
+    const view = await ctx.service.start(org(), { kind: 'free', sourceText: 'Two slides' });
+    expect(ctx.repository.sessions[0].planId).toBeNull();
+    expect(ctx.free.planOf).toHaveBeenCalledTimes(1);
+    expect(view.kind).toBe('free');
+    expect(view.round?.readyForPlan).toBe(true);
+    expect(ctx.repository.roundRows[0].readyForPlan).toBe(true);
+    expect(ctx.spend.mock.calls[0][0]).toMatchObject({
+      actionKey: 'plan.setup_round',
+      metadata: { planId: 'session-1' },
+    });
+    expect(ctx.spend.mock.calls[0][0].idempotencyKey).toContain('plan:session-1:plan.setup_round:');
+  });
+
+  it('fails the start with 502 PLAN_AI_FAILED and discards the session when the first round holds no question', async () => {
+    const ctx = buildFree({
+      chatRound: jest.fn().mockResolvedValue(roundAnswer({ questions: [], readyForPlan: true })),
+    });
+    expect(await codeOf(ctx.service.start(org(), { kind: 'free', sourceText: 'x' }))).toBe(
+      'PLAN_AI_FAILED'
+    );
+    expect(ctx.repository.sessions[0]).toMatchObject({ status: 'DISCARDED', busy: null });
+    expect(ctx.repository.roundRows).toHaveLength(0);
+  });
+
+  it('refuses answer with 409 ROUND_STALE', async () => {
+    const ctx = buildFree();
+    await ctx.service.start(org(), { kind: 'free', sourceText: 'x' });
+    expect(
+      await codeOf(
+        ctx.service.answer(org(), 'session-1', { roundId: 'round-0', summary: 's', answers: [] })
+      )
+    ).toBe('ROUND_STALE');
+    expect(ctx.generator.chatRound).toHaveBeenCalledTimes(1);
+    expect(ctx.repository.sessions[0].busy).toBeNull();
+  });
+
+  it('books the proposal on the kind action with the session id as scope', async () => {
+    const ctx = buildFree();
+    await ctx.service.start(org(), { kind: 'free', sourceText: 'x' });
+    await ctx.service.propose(org(), 'session-1', { summary: 'We bake for locals' });
+    ctx.spend.mockClear();
+    await ctx.service.buildProposal('session-1', null);
+    expect(ctx.spend.mock.calls[0][0]).toMatchObject({
+      actionKey: 'plan.proposal',
+      metadata: { planId: 'session-1' },
+    });
+    expect(ctx.repository.sessions[0]).toMatchObject({ status: 'PROPOSED', proposalVersion: 1 });
+  });
+
+  it('openOf with two kinds returns the newest open session of either, and findOpen with one kind still works', async () => {
+    const ctx = buildFree();
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'first' });
+    expect((await ctx.service.openOf(org(), ['test', 'free']))?.id).toBe('session-1');
+    await ctx.service.start(org(), { kind: 'free', sourceText: 'second' });
+    expect((await ctx.service.openOf(org(), ['test', 'free']))?.id).toBe('session-2');
+    expect((await ctx.service.openOf(org(), ['free']))?.kind).toBe('free');
+    expect((await ctx.service.open(org(), { kind: 'test' }))?.id).toBe('session-1');
+    expect(await ctx.service.openOf(org(), ['other'])).toBeNull();
+    expect(await ctx.service.openOf(org('org-2'), ['test', 'free'])).toBeNull();
   });
 });

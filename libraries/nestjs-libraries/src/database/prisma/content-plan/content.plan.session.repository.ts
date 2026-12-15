@@ -15,7 +15,7 @@ import {
 // A session that has just been asked for.
 export interface NewPlanSession {
   organizationId: string;
-  planId: string;
+  planId: string | null;
   kind: string;
   sourceText: string;
   options: Prisma.InputJsonObject;
@@ -58,10 +58,15 @@ export class ContentPlanSessionRepository {
     });
   }
 
-  // The latest open session of a kind in the workspace (the one the owner can come back to), or null.
-  findOpen(organizationId: string, kind: string) {
+  // The latest open session of a kind (or of any of several kinds) in the workspace (the one the owner can come back to),
+  // or null.
+  findOpen(organizationId: string, kind: string | string[]) {
     return this._session.model.planSession.findFirst({
-      where: { organizationId, kind, status: { in: OPEN_STATUSES } },
+      where: {
+        organizationId,
+        kind: Array.isArray(kind) ? { in: kind } : kind,
+        status: { in: OPEN_STATUSES },
+      },
       orderBy: { createdAt: 'desc' },
     });
   }

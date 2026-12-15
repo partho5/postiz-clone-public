@@ -4,7 +4,7 @@
 // instant idea linked to the session, after the owner's date edits. It registers itself with the kinds the generic
 // session service runs.
 import { Injectable } from '@nestjs/common';
-import { ContentPlan, Prisma } from '@prisma/client';
+import { ContentPlan, PlanSession, Prisma } from '@prisma/client';
 import { ChatTurn } from '@gitroom/nestjs-libraries/muse/muse.chat.service';
 import { ContentPlanGenerator, PlanAiFailed } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.generator';
 import { ContentPlanRepository } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.repository';
@@ -70,8 +70,11 @@ export class VideoSetSessionKind implements PlanSessionKind {
   async parseOptions(
     options: unknown,
     org: PlanOrganization,
-    plan: ContentPlan
+    plan: ContentPlan | null
   ): Promise<Prisma.InputJsonObject> {
+    if (!plan) {
+      throw new PlanNotFoundException();
+    }
     const body = this._contentPlanService.parse(VideoSetOptionsSchema, options);
     const today = this._contentPlanService.today(org);
     const date = body.date ?? today;
@@ -98,7 +101,7 @@ export class VideoSetSessionKind implements PlanSessionKind {
     turns: ChatTurn[],
     feedback: string | null
   ): Promise<SessionProposalDraft> {
-    const plan = await this._contentPlanRepository.findWithOrganization(session.planId);
+    const plan = await this._contentPlanRepository.findWithOrganization(this.planIdOf(session));
     if (!plan) {
       throw new PlanNotFoundException();
     }
@@ -122,7 +125,7 @@ export class VideoSetSessionKind implements PlanSessionKind {
     });
     const today = this._contentPlanService.today(session.organization);
     const first = options.date < today ? today : options.date;
-    const end = await this._contentPlanService.planEnd(session.planId, today);
+    const end = await this._contentPlanService.planEnd(this.planIdOf(session), today);
     const videos: PlanVideoSetVideo[] = written.videos.map((video, index) => {
       const date = addDays(first, index);
       return { ...video, date: date > end ? end : date };
@@ -141,7 +144,7 @@ export class VideoSetSessionKind implements PlanSessionKind {
     const body = this._contentPlanService.parse(VideoSetEditsSchema, edits);
     const stored = session.proposal as unknown as StoredVideoSet;
     const plan = await this._contentPlanRepository.findByOrganization(session.organizationId);
-    if (!plan || plan.id !== session.planId || plan.status !== 'ACTIVE') {
+    if (!plan || plan.id !== this.planIdOf(session) || plan.status !== 'ACTIVE') {
       throw new PlanConflictException('PLAN_NOT_ACTIVE');
     }
     const fields: { path: string; message: string }[] = [];
@@ -184,6 +187,14 @@ export class VideoSetSessionKind implements PlanSessionKind {
   // The videos with their dates, each ready for a phone-shaped preview.
   viewOf(proposal: Prisma.JsonValue): PlanVideoSetView {
     return { videos: (proposal as unknown as StoredVideoSet).videos };
+  }
+
+  // The plan the session belongs to; 404 PLAN_NOT_FOUND for a session without one (this kind's always has one).
+  private planIdOf(session: PlanSession): string {
+    if (!session.planId) {
+      throw new PlanNotFoundException();
+    }
+    return session.planId;
   }
 
   // 400 INVALID_PLAN unless the date is from today to the end of the plan.

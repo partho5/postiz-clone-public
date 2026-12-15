@@ -36,6 +36,7 @@ import {
   DEFAULT_VIDEO_SECONDS,
   LIMITS,
   MAX_ANSWER_OPTIONS,
+  MAX_INSTANT_BEATS,
   MAX_VIDEO_SET,
   PlanBeat,
   PlanFacts,
@@ -174,8 +175,10 @@ const instantSchema = z.object({
   closingLine: z.string().describe(INSTANT_FIELD_HINTS.closingLine),
 });
 
-// A video-set answer: the videos of the set, each one an instant idea's video with a ref.
+// A video-set answer: the videos of the set, each one an instant idea's video with a ref, and the number of slides the
+// owner named (`slideCount`, a plain number because Meta's subset has no nullable: 0 means the owner named none).
 const videoSetSchema = z.object({
+  slideCount: z.number().describe(VIDEO_SET_FIELD_HINTS.slideCount),
   videos: z
     .array(
       z.object({
@@ -209,6 +212,16 @@ export interface PlanWriteContext {
   locale: string;
   direction: string;
   facts: PlanFacts;
+}
+
+// What a video set is written from: the brand's confirmed `facts` and `direction`, or null for both when the brand has no
+// weekly plan (a video of its own: then only the name and the language are known). A `PlanWriteContext` fits it.
+export interface VideoSetWriteContext {
+  orgId: string;
+  name: string;
+  locale: string;
+  direction: string | null;
+  facts: PlanFacts | null;
 }
 
 // What a week or a day is written from.
@@ -528,7 +541,7 @@ export class ContentPlanGenerator {
   }
 
   // The brand context message of a confirmed plan.
-  private contextOf(context: PlanWriteContext) {
+  private contextOf(context: VideoSetWriteContext) {
     return brandContextMessage({
       name: context.name,
       locale: context.locale,
@@ -691,10 +704,12 @@ export class ContentPlanGenerator {
   // The videos of a video set from the owner's idea (`idea` is what was understood, `answers` what the owner chose), as
   // the first turn of the proposal chat, or from the owner's `feedback` as the next turn after `turns`. `count` is how
   // many videos to write, exactly when `countFixed` (the owner chose it), else a default that the idea or the answers may
-  // change; a revise may change it too. Videos get refs v1.. made here and no date. `userTurn` and `assistantTurn` are
-  // the texts of the turns, stored as they were said.
+  // change; a revise may change it too. Videos get refs v1.. made here and no date. The writer states `slideCount`, the
+  // number of slides the owner named (0 = none): code clamps it to 1..30 and a video with fewer usable beats than that
+  // fails the call; with none, a first proposal has 3 to 6 beats and a revise keeps what the writer returns, up to 30.
+  // `userTurn` and `assistantTurn` are the texts of the turns, stored as they were said.
   async writeVideoSet(
-    input: PlanWriteContext & {
+    input: VideoSetWriteContext & {
       idea: string;
       answers: { question: string; answer: string }[];
       count: number;
@@ -736,15 +751,28 @@ export class ContentPlanGenerator {
     if (data.videos.length < (exact ?? 1)) {
       throw new PlanAiFailed();
     }
+    const asked = Math.max(
+      0,
+      Math.min(MAX_INSTANT_BEATS, Math.round(Number(data.slideCount)) || 0)
+    );
+    const limits =
+      asked > 0
+        ? { min: asked, max: asked }
+        : input.feedback
+        ? { min: 1, max: MAX_INSTANT_BEATS }
+        : { min: MIN_BEATS, max: MAX_BEATS };
     const videos = data.videos
       .slice(0, exact ?? MAX_VIDEO_SET)
-      .map((video, index) => ({ ref: `v${index + 1}`, ...this.tidyVideo(video) }));
+      .map((video, index) => ({
+        ref: `v${index + 1}`,
+        ...this.tidyVideo(video, limits),
+      }));
     return { videos, userTurn, assistantTurn: text, usage };
   }
 
-  // The video length of the facts when it is an allowed one, else the default.
-  private videoSecondsOf(facts: PlanFacts) {
-    return (VIDEO_SECONDS as readonly number[]).includes(facts.videoSeconds)
+  // The video length of the facts when it is an allowed one, else the default (also when there are no facts).
+  private videoSecondsOf(facts: PlanFacts | null) {
+    return facts && (VIDEO_SECONDS as readonly number[]).includes(facts.videoSeconds)
       ? facts.videoSeconds
       : DEFAULT_VIDEO_SECONDS;
   }
@@ -801,8 +829,12 @@ export class ContentPlanGenerator {
   }
 
   // One written video, tidied and clamped: visible texts cut at a word, hooks cleaned for a slide, beats with an empty
-  // hook or say dropped. Fails when the video has no title or fewer than 3 usable beats.
-  private tidyVideo(video: RawVideo): PlanInstantDraft {
+  // hook or say dropped. Fails when the video has no title or fewer usable beats than `limits.min` (3 unless the owner
+  // named a number of slides); keeps at most `limits.max` beats (6 unless the owner named a number of slides).
+  private tidyVideo(
+    video: RawVideo,
+    limits: { min: number; max: number } = { min: MIN_BEATS, max: MAX_BEATS }
+  ): PlanInstantDraft {
     const title = cut(video.title, LIMITS.title);
     const beats = video.beats
       .map((beat) => ({
@@ -810,8 +842,8 @@ export class ContentPlanGenerator {
         say: cut(beat.say, LIMITS.say),
       }))
       .filter((beat) => beat.hook && beat.say)
-      .slice(0, MAX_BEATS);
-    if (!title || beats.length < MIN_BEATS) {
+      .slice(0, limits.max);
+    if (!title || beats.length < limits.min) {
       throw new PlanAiFailed();
     }
     return {

@@ -1007,6 +1007,12 @@ export class ContentPlanService {
     return last ? addDays(last.weekStart, 6) : today;
   }
 
+  // Whether the workspace has a weekly plan that is ACTIVE (the phone start route's choice between a video inside the plan
+  // and a video of its own).
+  async hasActivePlan(org: PlanOrganization): Promise<boolean> {
+    return (await this._contentPlanRepository.findByOrganization(org.id))?.status === 'ACTIVE';
+  }
+
   // The plan of the workspace when it is ACTIVE; the changes below need a confirmed plan (the video-set sessions too).
   async activePlan(org: PlanOrganization) {
     const plan = await this._contentPlanRepository.findByOrganization(org.id);
@@ -1498,7 +1504,8 @@ export class ContentPlanService {
     }
   }
 
-  // One AI call, booked on a price-0 action so charging can be switched on in the pricing table without code.
+  // One AI call, booked on a price-0 action so charging can be switched on in the pricing table without code. The second
+  // argument only names the idempotency key and the metadata (`planId`); a session without a plan passes its own id.
   charge<T>(
     organizationId: string,
     planId: string,

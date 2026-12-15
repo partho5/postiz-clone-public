@@ -286,6 +286,20 @@ export interface PlanVideoSetVideo {
 export interface PlanVideoSetView {
   videos: PlanVideoSetVideo[];
 }
+// The kind of the video set that belongs to no weekly plan (the phone's video of a brand without an active plan).
+export const VIDEO_SET_FREE_KIND = 'video_set_free';
+// The options of a video-set-free session as they are stored: how many videos, and whether the owner chose that number.
+// There is no date: such a video is planned on no day.
+export interface PlanVideoSetFreeOptions {
+  count: number;
+  countSet: boolean;
+}
+// One video of a video-set-free proposal: a video-set video with no date.
+export type PlanVideoSetFreeVideo = Omit<PlanVideoSetVideo, 'date'>;
+// A video-set-free proposal as the phone draws it.
+export interface PlanVideoSetFreeView {
+  videos: PlanVideoSetFreeVideo[];
+}
 
 // A required text: trimmed, not empty, at most `max` characters.
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -430,6 +444,18 @@ export const VideoSetOptionsSchema = z
     count: z.number().int().min(1).max(MAX_VIDEO_SET).optional(),
   })
   .strict();
+
+// The options of a video-set-free session: how many videos, 1 to 7 (leave it out when the owner did not choose it). A
+// `date` is accepted and ignored: an app with a stale cache may still send one.
+export const VideoSetFreeOptionsSchema = z
+  .object({
+    date: date.optional(),
+    count: z.number().int().min(1).max(MAX_VIDEO_SET).optional(),
+  })
+  .strict();
+
+// A video-set-free proposal takes no edit when confirmed (it has no date to change): any key is 400 INVALID_PLAN.
+export const VideoSetFreeEditsSchema = z.object({}).strict();
 
 // The edits the owner makes to a video-set proposal when confirming it: another date for any of its videos (the kind
 // checks each against today and the end of the plan).

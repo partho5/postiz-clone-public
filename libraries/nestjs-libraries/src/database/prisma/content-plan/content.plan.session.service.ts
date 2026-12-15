@@ -8,7 +8,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PlanSession } from '@prisma/client';
 import { ChatTurn } from '@gitroom/nestjs-libraries/muse/muse.chat.service';
 import { canEditRole } from '@gitroom/nestjs-libraries/database/prisma/brands/brands.service';
-import { ContentPlanGenerator } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.generator';
+import { ContentPlanGenerator, PlanAiFailed } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.generator';
 import {
   ContentPlanService,
   InvalidPlanException,
@@ -73,6 +73,13 @@ export class ContentPlanSessionService {
     return session ? this.viewOf(org, session) : null;
   }
 
+  // The latest open session of any of the kinds in the workspace (the phone's instant video is one of two kinds); null when
+  // there is none.
+  async openOf(org: PlanOrganization, kinds: string[]): Promise<PlanSessionView | null> {
+    const session = await this._sessionRepository.findOpen(org.id, kinds);
+    return session ? this.viewOf(org, session) : null;
+  }
+
   // Starts a session from the owner's first text and answers the first round. The open sessions of the same kind are
   // discarded. A first round that fails leaves no session behind.
   async start(org: PlanOrganization, input: unknown): Promise<PlanSessionView> {
@@ -87,7 +94,7 @@ export class ContentPlanSessionService {
     const options = await kind.parseOptions(body.options ?? {}, org, plan);
     const session = await this._sessionRepository.create({
       organizationId: org.id,
-      planId: plan.id,
+      planId: plan?.id ?? null,
       kind: kind.kind,
       sourceText: body.sourceText,
       options,
@@ -123,6 +130,9 @@ export class ContentPlanSessionService {
     const body = this._contentPlanService.parse(AnswerSessionSchema, input);
     const session = await this.owned(org, sessionId);
     const kind = this.kindOf(session);
+    if (kind.singleRound) {
+      throw new PlanConflictException('ROUND_STALE');
+    }
     const all = await this._sessionRepository.rounds(session.id);
     const position = all.findIndex((round) => round.id === body.roundId);
     if (!ANSWERABLE.includes(session.status) || position < 0) {
@@ -323,7 +333,7 @@ export class ContentPlanSessionService {
     const draft = kind.proposalAction
       ? await this._contentPlanService.charge(
           session.organizationId,
-          session.planId,
+          this.scopeOf(session),
           kind.proposalAction,
           () => kind.buildProposal(session, earlier, feedback)
         )
@@ -376,6 +386,11 @@ export class ContentPlanSessionService {
     return kind;
   }
 
+  // The id an AI call of the session is booked under: its plan, or its own id when it belongs to no plan.
+  private scopeOf(session: PlanSession) {
+    return session.planId ?? session.id;
+  }
+
   // Takes the session for a job or a round; 409 PLAN_BUSY when another one holds it.
   private async claim(sessionId: string, busy: string) {
     if (!(await this._sessionRepository.claimBusy(sessionId, busy))) {
@@ -395,21 +410,26 @@ export class ContentPlanSessionService {
   ) {
     return this._contentPlanService.writeChatRound(
       org,
-      session.planId,
+      this.scopeOf(session),
       (input) =>
         this._contentPlanGenerator.chatRound(kind.roundFrame, input, kind.roundHints),
       turns,
       newUserTurn,
-      (round) =>
-        this._sessionRepository.saveRound({
+      (round) => {
+        // a kind that asks one round must ask something, and that round is the last
+        if (kind.singleRound && round.questions.length === 0) {
+          throw new PlanAiFailed('The first round holds no question');
+        }
+        return this._sessionRepository.saveRound({
           sessionId: session.id,
           index,
           summary: round.direction,
           questions: round.questions,
-          readyForPlan: round.readyForPlan,
+          readyForPlan: kind.singleRound ? true : round.readyForPlan,
           userTurn: newUserTurn,
           assistantTurn: round.assistantTurn,
-        }),
+        });
+      },
       beforeSave
     );
   }

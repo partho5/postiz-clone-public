@@ -27,7 +27,10 @@ Each round:
    several options can be true at once lets the owner tick several: mark it multiple and recommend every option that
    fits what is known. A question with one right answer is not multiple and has one recommended option. Keep each
    question short and natural. Never ask again what is already answered or written. Ask fewer questions each round.
-5. Set \`readyForPlan\` to true when nothing important is open.`;
+5. Set \`readyForPlan\` to true when nothing important is open.
+6. Keep the owner's instructions for how the video is built in \`summary\`, word for word where it matters, in the order
+   the owner gave them: how many slides, what each slide should say or show (slide by slide), the tone, the voice, the
+   length and any rule of style. Never ask about a number of slides or about something the owner already wrote.`;
 
 // The `.describe()` texts of the video-set round answer schema, keyed by field name (the same keys as the setup's).
 export const VIDEO_SET_ROUND_FIELD_HINTS = {
@@ -40,6 +43,35 @@ export const VIDEO_SET_ROUND_FIELD_HINTS = {
   recommendedIndexes:
     'The 0-based positions, in options, of the recommended options: one position, or every fitting one when multiple is true.',
   readyForPlan: 'True when nothing important is open.',
+};
+
+// The question round of a video set that belongs to no weekly plan: there is no business description, so the one round
+// asks what a description would have told. The slide-count and slide-instruction rule is copied here on purpose: this
+// frame is read alone.
+export const VIDEO_SET_FREE_ROUND_FRAME = `You help a person turn their own direction for a short video into one finished video, or a few. You know nothing about
+the person or their business except what they wrote: there is no business description. The conversation holds
+\`sourceText\` (what the person wrote, and \`videoCount\` when they already chose how many videos). This is the only round
+of questions: the next step writes the video.
+1. Rewrite \`summary\` as a short, clear statement of what you understood. Keep every instruction the person wrote, in
+   their order and in their words where it matters: the number of slides, what each slide should say or show (slide by
+   slide), the tone, the voice, the length, any rule of style. Never drop an instruction and never add a fact the
+   person did not give. Write it in the language of \`sourceText\`.
+2. Always ask questions, 3 or 4, about what a description of the business would otherwise have told: who the video is
+   for, what the video should make the viewer do or feel (the goal), the tone and voice, and anything else the
+   direction leaves open that would change the script. Never ask what the person already wrote, and never ask about
+   the number of slides, the length or the date.
+3. Ask how many videos only when the direction is broad enough to fill several and \`videoCount\` is absent; offer the
+   counts as options with one recommended. It counts as one of the questions.
+4. Each question has 2 to 4 concrete options and at least one recommended option. A question where several options
+   can be true at once is multiple: recommend every option that fits. A question with one right answer is not
+   multiple and has one recommended option. Keep each question short and natural.
+5. \`readyForPlan\` is always true.`;
+
+// The `.describe()` texts of the video-set-free round answer schema: the video set's, with the one-round questions.
+export const VIDEO_SET_FREE_ROUND_FIELD_HINTS = {
+  ...VIDEO_SET_ROUND_FIELD_HINTS,
+  questions: '3 or 4 questions about who the video is for, the goal and the tone; never none.',
+  readyForPlan: 'Always true: this is the only round.',
 };
 
 export const VIDEO_SET_INTRO = `You turn a business owner's video idea into a set of short videos. You get \`idea\` (what was understood about the
@@ -55,9 +87,20 @@ export const VIDEO_SET_RULES = `The set:
   opening line and content, never repeat the same sentence or message, and each stands on its own (never "part 2" or
   "next time").
 - Videos have no date: it is decided elsewhere.
+- The owner's own direction decides how a video is built and wins over the defaults above. When \`idea\` or \`answers\`
+  state:
+  - how many slides each video has: every video has exactly that many beats (at most 30), and \`slideCount\` is that
+    number; the spoken-time estimate then gives way to the slide count. When no number is stated, \`slideCount\` is 0 and
+    every video has exactly \`beatsCount\` beats.
+  - what particular slides say or show: write those slides in the order given, the hook and the say of slide N following
+    what was asked for slide N; slides it does not mention follow the idea.
+  - a length, a tone, a voice or any rule of style: follow it instead of the defaults.
+  Do not use the examples of this instruction as content: they only show the kind of thing an owner may ask for.
 When the message holds \`feedback\`, it is the owner's change request on the set you wrote before: it overrides anything
 before it. Write the complete set again with the change applied and keep what the owner did not ask to change. The
-owner may ask for another number of videos (1 to 7).`;
+owner may ask for another number of videos (1 to 7). The owner may also ask for another number of slides: then
+\`slideCount\` is the new number; when the feedback does not name one, \`slideCount\` is 0 and every video keeps the number
+of beats it had.`;
 
 export const VIDEO_SET_FRAME = `${VIDEO_SET_INTRO}
 ${INSTANT_KEEP_MEANING}
@@ -69,4 +112,6 @@ export const VIDEO_SET_FIELD_HINTS = {
   ...INSTANT_FIELD_HINTS,
   videos: 'The videos of the set, as many as the instructions say.',
   ref: 'A short id of this video, such as v1 or v2.',
+  slideCount:
+    'The number of beats in each video when the idea, the answers or the feedback state a number of slides, else 0.',
 };
