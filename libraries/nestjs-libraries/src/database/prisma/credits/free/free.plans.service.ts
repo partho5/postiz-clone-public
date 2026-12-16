@@ -104,8 +104,9 @@ export class FreePlansService {
       dayStart: this.dayStart(),
     });
     if (!outcome.reserved) {
+      // `in`, not `!outcome.reserved`, narrows the union: the backend builds with strictNullChecks off
       throw new FreePlansException(
-        outcome.reason === 'USED' ? 'FREE_PLANS_USED' : 'FREE_PLANS_PAUSED'
+        'reason' in outcome && outcome.reason === 'USED' ? 'FREE_PLANS_USED' : 'FREE_PLANS_PAUSED'
       );
     }
   }
