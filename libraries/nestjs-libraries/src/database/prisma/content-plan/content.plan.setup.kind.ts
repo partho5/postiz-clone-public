@@ -40,6 +40,7 @@ import {
   PREVIEW_WEEKS,
   PlanOutlineItem,
   PlanProposal,
+  PlanAbout,
   PlanSetupOptions,
   PlanSetupOptionsSchema,
   ROADMAP_WEEKS,
@@ -73,16 +74,30 @@ export class PlanSetupSessionKind implements PlanSessionKind {
     return this._contentPlanRepository.ensure(org.id);
   }
 
-  // The videos a week the owner starts from: the plan's own number unless one is given.
+  // The videos a week the owner starts from (the plan's own number unless one is given) and the answers to the guided
+  // questions that are not empty.
   parseOptions(options: unknown, _org: PlanOrganization, plan: ContentPlan | null): Prisma.InputJsonObject {
     const body = this._contentPlanService.parse(PlanSetupOptionsSchema, options);
-    const stored: PlanSetupOptions = { videosPerWeek: body.videosPerWeek ?? plan?.videosPerWeek ?? DEFAULT_VIDEOS_PER_WEEK };
+    const about = Object.fromEntries(
+      Object.entries(body.about ?? {}).filter(([, answer]) => !!answer)
+    ) as PlanAbout;
+    const stored: PlanSetupOptions = {
+      videosPerWeek: body.videosPerWeek ?? plan?.videosPerWeek ?? DEFAULT_VIDEOS_PER_WEEK,
+      ...(Object.keys(about).length ? { about } : {}),
+    };
     return { ...stored };
   }
 
-  // The videos a week the owner chose when asking for the proposal, over the stored ones.
+  // The answers to the guided questions go with the owner's first text into the first turn of the rounds.
+  openingOf(options: Prisma.InputJsonObject) {
+    const { about } = options as unknown as PlanSetupOptions;
+    return about ? { about } : {};
+  }
+
+  // The videos a week the owner chose when asking for the proposal, over the stored ones. The answers to the guided
+  // questions belong to the start and are kept as they were.
   parseProposeOptions(options: unknown, session: PlanSession): Prisma.InputJsonObject {
-    const body = this._contentPlanService.parse(PlanSetupOptionsSchema, options);
+    const { about: _about, ...body } = this._contentPlanService.parse(PlanSetupOptionsSchema, options);
     return { ...(session.options as Prisma.InputJsonObject), ...body };
   }
 

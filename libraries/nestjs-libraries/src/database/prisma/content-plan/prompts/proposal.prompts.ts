@@ -16,7 +16,9 @@ anything before it), produce the long-term structure of the plan.
 export const PROPOSAL_FIELD_HINTS = {
   facts: 'Filled only from the direction, never invented.',
   whatWeDo: "What the business does, in the owner's words.",
+  usp: 'What makes the business different from others (its unique selling point); empty when not given.',
   audience: 'Who the customers are.',
+  idealCustomer: 'The ideal customer in detail (who they are, their situation, what they want); empty when not given.',
   problems: "The customers' core problems.",
   solution: 'How the business solves them.',
   objections: 'Common questions, objections or misunderstandings.',

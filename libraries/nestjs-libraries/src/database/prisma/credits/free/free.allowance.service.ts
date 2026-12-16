@@ -1,8 +1,9 @@
 // Free allowances (R19 to R21): the three free AI edits of an account's first sign-in, and the three free
 // recordings of each of the five tools, counted against the phone and then against the account.
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { AccountsService } from '@gitroom/nestjs-libraries/database/prisma/accounts/accounts.service';
 import { CreditGrantsService } from '@gitroom/nestjs-libraries/database/prisma/credits/grants/credit.grants.service';
+import { FreePlansService } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.plans.service';
 import { FreeAllowanceRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.allowance.repository';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { FeatureKey } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
@@ -21,12 +22,15 @@ export interface FreeToolCounts {
 
 @Injectable()
 export class FreeAllowanceService {
+  private readonly _logger = new Logger(FreeAllowanceService.name);
+
   constructor(
     private _freeAllowanceRepository: FreeAllowanceRepository,
     private _accountsService: AccountsService,
     private _creditGrantsService: CreditGrantsService,
     private _pricingService: PricingService,
-    private _entitlementsService: EntitlementsService
+    private _entitlementsService: EntitlementsService,
+    private _freePlansService: FreePlansService
   ) {}
 
   // Links the phone to the account of the user who just signed in on it; a user without an account is left alone.
@@ -37,9 +41,18 @@ export class FreeAllowanceService {
     }
   }
 
-  // Links the phone to the account, then grants the trial AI edits when they are due.
+  // Links the phone to the account, ties the free video plans the phone made signed out to the account, then grants
+  // the trial AI edits when they are due.
   async linkDevice(deviceId: string, accountId: string) {
     await this._freeAllowanceRepository.upsertDevice(deviceId, accountId);
+    try {
+      await this._freePlansService.attachDevice(deviceId, accountId);
+    } catch (err) {
+      // a problem with the free plan ledger never blocks the sign-in or the trial AI edits
+      this._logger.error(
+        `free plans: could not tie the phone's plans to the account: ${(err as Error).message}`
+      );
+    }
     await this.grantTrialIfDue(deviceId, accountId);
   }
 

@@ -5,6 +5,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { PostsRepository } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.repository';
+import { SchedulePlanService } from '@gitroom/nestjs-libraries/database/prisma/schedule-plan/schedule.plan.service';
 import { CreatePostDto } from '@gitroom/nestjs-libraries/dtos/posts/create.post.dto';
 import dayjs from 'dayjs';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
@@ -83,7 +84,8 @@ export class PostsService {
     private _refreshIntegrationService: RefreshIntegrationService,
     private _postLimitService: PostLimitService,
     private _mediaRetentionService: MediaRetentionService,
-    private _appCredentialsService: AppCredentialsService
+    private _appCredentialsService: AppCredentialsService,
+    private _schedulePlanService: SchedulePlanService
   ) {}
 
   searchForMissingThreeHoursPosts() {
@@ -1445,7 +1447,13 @@ export class PostsService {
     return this._postRepository.findPopularPosts(category, topic);
   }
 
+  // The next free posting time. A workspace with a Schedule Plan takes the plan's next free time (for every channel);
+  // without one, the channels' own posting times are used.
   async findFreeDateTime(orgId: string, integrationId?: string) {
+    const planned = await this._schedulePlanService.nextFreeSlot(orgId);
+    if (planned) {
+      return planned;
+    }
     const findTimes = await this._integrationService.findFreeDateTime(
       orgId,
       integrationId
@@ -1454,6 +1462,14 @@ export class PostsService {
       orgId,
       findTimes,
       dayjs.utc().startOf('day')
+    );
+  }
+
+  // Whether the workspace has any posting time to take: a Schedule Plan, or posting times on its channels.
+  async hasPostingTimes(orgId: string) {
+    return (
+      (await this._schedulePlanService.hasSlots(orgId)) ||
+      (await this._integrationService.findFreeDateTime(orgId)).length > 0
     );
   }
 

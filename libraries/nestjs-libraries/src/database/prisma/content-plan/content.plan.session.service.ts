@@ -5,6 +5,7 @@
 // every AI call is booked through the plan service's `charge` on the same price-0 actions as the setup's. What differs
 // per kind (the round frame, the proposal, the confirmation) is in a `PlanSessionKind`; this file never names a kind.
 import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { PlanSession } from '@prisma/client';
 import { ChatTurn } from '@gitroom/nestjs-libraries/muse/muse.chat.service';
 import { canEditRole } from '@gitroom/nestjs-libraries/database/prisma/brands/brands.service';
@@ -47,6 +48,25 @@ const CLOSED: string[] = ['DONE', 'DISCARDED'];
 // The key of the owner's edit of the summary in a round's first turn, for a kind that has no key of its own.
 const EDITED_KEY = 'editedSummary';
 
+// What a caller that must book something per session (the free plan ledger) hands to `start`.
+export interface SessionStartGate {
+  // Called once with the id the session will get, after the input is valid and before the session row and the first AI
+  // round exist. Throwing refuses the start and nothing remains.
+  before(sessionId: string): Promise<void>;
+  // Called when the start failed after `before` passed (the row or the first AI round failed); gives back what `before` took.
+  failed(sessionId: string): Promise<void>;
+}
+
+// What only a special start passes to `start`.
+export interface SessionStartOptions {
+  // The phone of a free guest session (the session belongs to that phone inside the system guest workspace)
+  deviceId?: string;
+  // The session is made on a free video plan of a signed-in account that has no weekly plan feature: it is stored so, and
+  // only such a session is reachable without the feature
+  freeGrant?: boolean;
+  gate?: SessionStartGate;
+}
+
 // The sessions of the planning engine: start, answer, propose, revise, confirm, discard and view.
 @Injectable()
 export class ContentPlanSessionService {
@@ -73,16 +93,47 @@ export class ContentPlanSessionService {
     return session ? this.viewOf(org, session) : null;
   }
 
+  // The session as the page draws it, for the phone it belongs to; 404 SESSION_NOT_FOUND for a session of another phone or
+  // of no phone (the free guest routes).
+  async viewForDevice(
+    org: PlanOrganization,
+    sessionId: string,
+    deviceId: string
+  ): Promise<PlanSessionView> {
+    const session = await this.owned(org, sessionId);
+    if (session.deviceId !== deviceId) {
+      throw new PlanNotFoundException('SESSION_NOT_FOUND');
+    }
+    return this.viewOf(org, session);
+  }
+
   // The latest open session of any of the kinds in the workspace (the phone's instant video is one of two kinds); null when
   // there is none.
-  async openOf(org: PlanOrganization, kinds: string[]): Promise<PlanSessionView | null> {
-    const session = await this._sessionRepository.findOpen(org.id, kinds);
+  // With `freeGrant`, only an open session made on a free video plan counts (the caller has no weekly plan feature).
+  async openOf(
+    org: PlanOrganization,
+    kinds: string[],
+    freeGrant = false
+  ): Promise<PlanSessionView | null> {
+    const session = await this._sessionRepository.findOpen(org.id, kinds, freeGrant);
     return session ? this.viewOf(org, session) : null;
   }
 
+  // Whether the session of the workspace was made on a free video plan; false for an unknown id or another workspace's.
+  async isFreeGrant(org: PlanOrganization, sessionId: string): Promise<boolean> {
+    const session = await this._sessionRepository.findByOrganization(org.id, sessionId);
+    return session?.freeGrant === true;
+  }
+
   // Starts a session from the owner's first text and answers the first round. The open sessions of the same kind are
-  // discarded. A first round that fails leaves no session behind.
-  async start(org: PlanOrganization, input: unknown): Promise<PlanSessionView> {
+  // discarded. A first round that fails leaves no session behind. With a `gate`, the gate runs once the input is known to
+  // be valid and before the row and the AI exist, so a refusal discards nothing and costs nothing, and its `failed` runs when
+  // the row or the first round fails after that.
+  async start(
+    org: PlanOrganization,
+    input: unknown,
+    options: SessionStartOptions = {}
+  ): Promise<PlanSessionView> {
     const body = this._contentPlanService.parse(StartSessionSchema, input);
     const kind = this._kinds.get(body.kind);
     if (!kind) {
@@ -91,14 +142,25 @@ export class ContentPlanSessionService {
       ]);
     }
     const plan = await kind.planOf(org);
-    const options = await kind.parseOptions(body.options ?? {}, org, plan);
-    const session = await this._sessionRepository.create({
-      organizationId: org.id,
-      planId: plan?.id ?? null,
-      kind: kind.kind,
-      sourceText: body.sourceText,
-      options,
-    });
+    const kindOptions = await kind.parseOptions(body.options ?? {}, org, plan);
+    const sessionId = randomUUID();
+    await options.gate?.before(sessionId);
+    let session: PlanSession;
+    try {
+      session = await this._sessionRepository.create({
+        id: sessionId,
+        organizationId: org.id,
+        deviceId: options.deviceId ?? null,
+        freeGrant: options.freeGrant === true,
+        planId: plan?.id ?? null,
+        kind: kind.kind,
+        sourceText: body.sourceText,
+        options: kindOptions,
+      });
+    } catch (err) {
+      await this.gateFailed(options.gate, sessionId);
+      throw err;
+    }
     try {
       await this.writeRound(
         org,
@@ -108,11 +170,12 @@ export class ContentPlanSessionService {
         [],
         stableJson({
           sourceText: body.sourceText,
-          ...kind.openingOf?.(options),
+          ...kind.openingOf?.(kindOptions),
         })
       );
     } catch (err) {
       await this._sessionRepository.release(session.id, { status: 'DISCARDED' });
+      await this.gateFailed(options.gate, sessionId);
       throw this._contentPlanService.aiError(err);
     }
     await this._sessionRepository.release(session.id);
@@ -366,6 +429,21 @@ export class ContentPlanSessionService {
         ? { status: session.proposal ? 'PROPOSED' : 'ASKING' }
         : {}),
     });
+  }
+
+  // Gives back what the gate took for a start that failed. A failure of the give-back is logged and never hides the
+  // failure of the start.
+  private async gateFailed(gate: SessionStartGate | undefined, sessionId: string) {
+    if (!gate) {
+      return;
+    }
+    try {
+      await gate.failed(sessionId);
+    } catch (err) {
+      this._logger.error(
+        `content plan: the failed start of session ${sessionId} could not be given back: ${(err as Error).message}`
+      );
+    }
   }
 
   // The session of the workspace; 404 SESSION_NOT_FOUND when it has none (also for one of another workspace).

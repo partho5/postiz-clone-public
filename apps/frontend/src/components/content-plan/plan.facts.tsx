@@ -29,7 +29,9 @@ const fromLines = (text: string) =>
 // What the owner edits: the lists are text with one entry per line.
 interface FactsDraft {
   whatWeDo: string;
+  usp: string;
   audience: string;
+  idealCustomer: string;
   problems: string;
   solution: string;
   objections: string;
@@ -39,13 +41,17 @@ interface FactsDraft {
 
 const draftOf = (facts: PlanFacts): FactsDraft => ({
   ...facts,
+  usp: facts.usp ?? '',
+  idealCustomer: facts.idealCustomer ?? '',
   problems: toLines(facts.problems),
   objections: toLines(facts.objections),
 });
 
 const factsOf = (draft: FactsDraft): PlanFacts => ({
   whatWeDo: draft.whatWeDo.trim(),
+  usp: draft.usp.trim(),
   audience: draft.audience.trim(),
+  idealCustomer: draft.idealCustomer.trim(),
   problems: fromLines(draft.problems),
   solution: draft.solution.trim(),
   objections: fromLines(draft.objections),
@@ -85,6 +91,18 @@ const PlanFactsForm: FC<{ plan: PlanView; facts: PlanFacts }> = ({
         onChange={(event) => set('whatWeDo', event.target.value)}
       />
       <Input
+        label={t('plan_fact_usp', 'What makes you different')}
+        name="planFactUsp"
+        data-testid="plan-fact-usp"
+        disableForm={true}
+        removeError={true}
+        disabled={disabled}
+        dir="auto"
+        value={draft.usp}
+        maxLength={2000}
+        onChange={(event) => set('usp', event.target.value)}
+      />
+      <Input
         label={t('plan_fact_audience', 'Who it is for')}
         name="planFactAudience"
         disableForm={true}
@@ -94,6 +112,18 @@ const PlanFactsForm: FC<{ plan: PlanView; facts: PlanFacts }> = ({
         value={draft.audience}
         maxLength={2000}
         onChange={(event) => set('audience', event.target.value)}
+      />
+      <Textarea
+        label={t('plan_fact_ideal_customer', 'Your ideal customer')}
+        name="planFactIdealCustomer"
+        data-testid="plan-fact-ideal-customer"
+        disableForm={true}
+        disabled={disabled}
+        dir="auto"
+        value={draft.idealCustomer}
+        maxLength={2000}
+        className="min-h-[100px] w-full"
+        onChange={(event) => set('idealCustomer', event.target.value)}
       />
       <Textarea
         label={t('plan_fact_problems', 'Problems you solve')}

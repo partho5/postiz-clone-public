@@ -10,6 +10,7 @@ import { CodesService } from '@gitroom/nestjs-libraries/services/codes.service';
 import { PublicIntegrationsController } from '@gitroom/backend/public-api/routes/v1/public.integrations.controller';
 import { PublicContentPlanController } from '@gitroom/backend/public-api/routes/v1/public.content.plan.controller';
 import { PublicContentPlanInstantController } from '@gitroom/backend/public-api/routes/v1/public.content.plan.instant.controller';
+import { InstantPlanAccess } from '@gitroom/backend/public-api/routes/v1/instant.plan.access';
 import { PublicWebLinkController } from '@gitroom/backend/public-api/routes/v1/public.web.link.controller';
 import { PublicAuthMiddleware } from '@gitroom/backend/services/auth/public.auth.middleware';
 import { SuperAdminGuard } from '@gitroom/backend/services/auth/super.admin.guard';
@@ -33,6 +34,7 @@ const authenticatedController = [
     CodesService,
     IntegrationManager,
     SuperAdminGuard,
+    InstantPlanAccess,
   ],
   get exports() {
     return [...this.imports, ...this.providers];

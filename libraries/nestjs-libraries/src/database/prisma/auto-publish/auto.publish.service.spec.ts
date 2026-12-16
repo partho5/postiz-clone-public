@@ -221,6 +221,7 @@ describe('api.mobile-auto-publish: AutoPublishService', () => {
           slotCalls.push(args);
           return '2030-05-06T09:30:00';
         },
+        hasPostingTimes: async () => postingTimes.length > 0,
       } as any,
       {
         getMediaStatus: (org: string, id: string) => mediaStatus(org, id),

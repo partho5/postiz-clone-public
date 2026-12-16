@@ -21,7 +21,9 @@ import { CONTENT_PLAN_KEY } from '@gitroom/frontend/components/content-plan/use.
 import {
   DEFAULT_VIDEOS_PER_WEEK,
   LIMITS,
+  PLAN_ABOUT_KEYS,
   PLAN_SESSION_KIND,
+  PlanAbout,
   PlanAnswer,
   PlanSessionRoundView,
   PlanSessionView,
@@ -30,9 +32,61 @@ import {
   VIDEOS_PER_WEEK,
 } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
 
-// The first step: one big text about the business, and the button that starts the questions. Gone back to, it shows the
-// text and goes on without asking again when nothing changed. `session` is the plan's open session, null before there is one;
-// `onStarted` gets the id of the session a start made.
+// The longest answer to one guided question (the server's limit).
+const ABOUT_MAX = 2000;
+
+// The guided questions of the first step, in the order a new owner answers them. `business` is the session's first text;
+// the others go with it as the setup's `about` option. Only `business` and `audience` must be filled to start.
+const ABOUT_QUESTIONS: {
+  key: 'business' | (typeof PLAN_ABOUT_KEYS)[number];
+  label: string;
+  example: string;
+  required?: boolean;
+}[] = [
+  {
+    key: 'business',
+    label: 'What does your business do?',
+    example: 'Example: We make handmade leather bags and sell them online.',
+    required: true,
+  },
+  {
+    key: 'usp',
+    label: 'What makes you different from others?',
+    example: 'Example: Every bag is stitched by hand and we repair it free for 10 years.',
+  },
+  {
+    key: 'problem',
+    label: 'What problem do you solve?',
+    example: 'Example: Cheap bags break within a year and people keep buying new ones.',
+  },
+  {
+    key: 'audience',
+    label: 'Who do you solve it for?',
+    example: 'Example: Office workers who carry a laptop every day.',
+    required: true,
+  },
+  {
+    key: 'idealCustomer',
+    label: 'Describe your ideal customer',
+    example:
+      'Example: 30 to 45 years old, works in an office, buys few things but wants them to last, shops on Instagram.',
+  },
+  {
+    key: 'other',
+    label: 'Anything else that matters for your content?',
+    example: 'Example: We never show prices in videos. We speak in a warm, simple way.',
+  },
+];
+
+// The answers as they are sent and compared: trimmed, the empty ones left out.
+const cleanAbout = (about: PlanAbout): PlanAbout =>
+  Object.fromEntries(
+    PLAN_ABOUT_KEYS.map((key) => [key, about[key]?.trim() ?? ''] as const).filter(([, answer]) => !!answer)
+  );
+
+// The first step: the guided questions about the business, and the button that starts the AI's questions. Gone back to,
+// it shows the answers and goes on without asking again when nothing changed. `session` is the plan's open session, null
+// before there is one; `onStarted` gets the id of the session a start made.
 export const PlanStartStep: FC<{
   plan: PlanView;
   session: PlanSessionView | null;
@@ -42,25 +96,33 @@ export const PlanStartStep: FC<{
   const t = useT();
   const { start: open, pending } = usePlanSessionRequest();
   const { mutate } = useSWRConfig();
+  const startedAbout = (session?.options as Partial<PlanSetupOptions> | null)?.about ?? {};
   const [sourceText, setSourceText] = useState(
     session?.sourceText ?? plan.sourceText ?? plan.prefill
   );
+  const [about, setAbout] = useState<PlanAbout>(startedAbout);
   const working = pending || !!session?.busy || session?.status === 'PROPOSING';
   const started = !!session && session.rounds.length > 0;
   const changed =
-    started && sourceText.trim() !== (session?.sourceText ?? '').trim();
+    started &&
+    (sourceText.trim() !== (session?.sourceText ?? '').trim() ||
+      JSON.stringify(cleanAbout(about)) !== JSON.stringify(cleanAbout(startedAbout)));
+  // A start needs what the business does and who it is for; a session started before the questions goes on as it is.
+  const starting = !started || changed;
+  const ready = !!sourceText.trim() && (!starting || !!about.audience?.trim());
 
   const start = useCallback(async () => {
     const view = await open({
       kind: PLAN_SESSION_KIND,
       sourceText: sourceText.trim(),
+      options: { about: cleanAbout(about) },
     });
     if (view) {
       onStarted(view.id);
     } else {
       await mutate(CONTENT_PLAN_KEY);
     }
-  }, [mutate, onStarted, open, sourceText]);
+  }, [about, mutate, onStarted, open, sourceText]);
 
   if (!plan.canEdit) {
     return (
@@ -75,17 +137,32 @@ export const PlanStartStep: FC<{
 
   return (
     <div className="flex flex-col gap-[12px]">
-      <Textarea
-        label={t('plan_tell_business', 'Tell me about your business')}
-        name="planSourceText"
-        disableForm={true}
-        disabled={working}
-        dir="auto"
-        value={sourceText}
-        maxLength={LIMITS.sourceText}
-        className="min-h-[220px] w-full"
-        onChange={(event) => setSourceText(event.target.value)}
-      />
+      <div className="text-newTextColor/70 text-[15px]">
+        {t(
+          'plan_about_intro',
+          'Answer in your own words. Short answers are fine. Questions with * are needed to start; the AI asks about anything that is missing.'
+        )}
+      </div>
+      {ABOUT_QUESTIONS.map((question) => (
+        <Textarea
+          key={question.key}
+          label={`${t(`plan_about_${question.key}`, question.label)}${question.required ? ' *' : ''}`}
+          name={`planAbout_${question.key}`}
+          data-testid={`plan-about-${question.key}`}
+          disableForm={true}
+          disabled={working}
+          dir="auto"
+          placeholder={t(`plan_about_${question.key}_example`, question.example)}
+          value={question.key === 'business' ? sourceText : about[question.key] ?? ''}
+          maxLength={question.key === 'business' ? LIMITS.sourceText : ABOUT_MAX}
+          className="!min-h-[88px] w-full"
+          onChange={(event) =>
+            question.key === 'business'
+              ? setSourceText(event.target.value)
+              : setAbout((held) => ({ ...held, [question.key]: event.target.value }))
+          }
+        />
+      ))}
       {changed && (
         <PlanChangeNote
           text={t(
@@ -99,11 +176,12 @@ export const PlanStartStep: FC<{
       ) : (
         <div className="flex">
           <Button
-            onClick={!started || changed ? start : nav.next}
-            disabled={!sourceText.trim()}
+            onClick={starting ? start : nav.next}
+            disabled={!ready}
+            data-testid="plan-about-start"
             className={PLAN_PRIMARY_BUTTON}
           >
-            {started && !changed
+            {!starting
               ? t('plan_continue', 'Continue')
               : t('plan_start', 'Start')}
             <span aria-hidden="true" className="ms-[8px] inline-block rtl:rotate-180">

@@ -66,6 +66,9 @@ model Organization {
   profile             Json?
   // Whether a post is written for a slot nobody posted in (missed-slot posting, plans from the second post tier up)
   missedSlotOn        Boolean              @default(true)
+  // The workspace's weekly posting rhythm (Schedule Plan): { days: [{ day: 0-6 (0 = Sunday), times: minutes after local
+  // midnight }] } in the workspace's time zone; null uses the channels' own posting times
+  schedulePlan        Json?
 
   @@unique([accountId, slug])
   @@index([profile], type: Gin)
@@ -685,6 +688,11 @@ model PlanSession {
   planId          String?
   plan            ContentPlan?       @relation(fields: [planId], references: [id], onDelete: Cascade)
   kind            String
+  // The phone a free guest session belongs to (set TSF); null for every session of a real workspace
+  deviceId        String?
+  // The session of a signed-in account without the weekly plan, made on a free video plan (set TSF): its routes work
+  // without the `content_plan` feature, and only for it. False for every other session.
+  freeGrant       Boolean            @default(false)
   status          String             @default("ASKING")
   sourceText      String?            @db.Text
   summary         String?            @db.Text
@@ -702,6 +710,7 @@ model PlanSession {
 
   @@index([organizationId, kind, status])
   @@index([planId])
+  @@index([deviceId])
 }
 
 // One question round of a session: what the AI understood and what it asked. userTurn and assistantTurn are the exact
@@ -2510,6 +2519,21 @@ model DeviceAccount {
   trialGranted Boolean  @default(false)
 
   @@index([accountId])
+}
+
+// One free AI video plan (the Instant video plan), counted per phone and, once the phone is linked or the caller is
+// signed in, per account. One row per planning session; a plan whose AI call failed is given back (refundedAt).
+model FreePlanUse {
+  id         String    @id @default(uuid())
+  deviceId   String
+  accountId  String?
+  sessionId  String    @unique
+  refundedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([deviceId])
+  @@index([accountId])
+  @@index([createdAt])
 }
 
 // A signed-in device: its current refresh token is kept only as a hash,

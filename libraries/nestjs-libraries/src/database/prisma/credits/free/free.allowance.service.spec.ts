@@ -54,7 +54,8 @@ describe('free allowances: FreeAllowanceService', () => {
       accounts as any,
       grants as any,
       new PricingService({} as any),
-      entitlements as any
+      entitlements as any,
+      { attachDevice: jest.fn().mockResolvedValue(undefined) } as any
     );
   });
 
@@ -106,6 +107,23 @@ describe('free allowances: FreeAllowanceService', () => {
       expect(marked.has('phone-1')).toBe(false);
 
       await service.linkDevice('phone-1', 'acc-1');
+      expect(granted.has('trial:acc-1')).toBe(true);
+    });
+
+    it('still grants the trial AI edits when the free plan ledger fails to tie the phone to the account', async () => {
+      const attachDevice = jest.fn().mockRejectedValue(new Error('ledger down'));
+      const broken = new FreeAllowanceService(
+        repo,
+        accounts as any,
+        grants as any,
+        new PricingService({} as any),
+        entitlements as any,
+        { attachDevice } as any
+      );
+
+      await expect(broken.linkDevice('phone-1', 'acc-1')).resolves.toBeUndefined();
+
+      expect(attachDevice).toHaveBeenCalledWith('phone-1', 'acc-1');
       expect(granted.has('trial:acc-1')).toBe(true);
     });
 

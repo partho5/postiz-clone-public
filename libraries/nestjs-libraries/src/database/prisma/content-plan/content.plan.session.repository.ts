@@ -14,7 +14,13 @@ import {
 
 // A session that has just been asked for.
 export interface NewPlanSession {
+  // Chosen by the caller when something must be booked under the id before the row exists (the free plan ledger)
+  id?: string;
   organizationId: string;
+  // The phone of a free guest session; null or absent for a real workspace's session
+  deviceId?: string | null;
+  // The session of a signed-in account without the weekly plan, made on a free video plan (set TSF)
+  freeGrant?: boolean;
   planId: string | null;
   kind: string;
   sourceText: string;
@@ -59,13 +65,14 @@ export class ContentPlanSessionRepository {
   }
 
   // The latest open session of a kind (or of any of several kinds) in the workspace (the one the owner can come back to),
-  // or null.
-  findOpen(organizationId: string, kind: string | string[]) {
+  // or null. With `freeGrant`, only a session made on a free video plan.
+  findOpen(organizationId: string, kind: string | string[], freeGrant?: boolean) {
     return this._session.model.planSession.findFirst({
       where: {
         organizationId,
         kind: Array.isArray(kind) ? { in: kind } : kind,
         status: { in: OPEN_STATUSES },
+        ...(freeGrant ? { freeGrant: true } : {}),
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -84,7 +91,8 @@ export class ContentPlanSessionRepository {
   }
 
   // Starts a session already held by its first round. The open sessions of the same kind of the workspace are
-  // discarded: the owner starts over.
+  // discarded: the owner starts over. A guest session (it has a phone) discards only the open sessions of that same
+  // phone, never another phone's, because every guest session lives in the one system workspace.
   async create(session: NewPlanSession) {
     const [, created] = await this._transaction.model.$transaction([
       this._session.model.planSession.updateMany({
@@ -92,6 +100,7 @@ export class ContentPlanSessionRepository {
           organizationId: session.organizationId,
           kind: session.kind,
           status: { in: OPEN_STATUSES },
+          ...(session.deviceId ? { deviceId: session.deviceId } : {}),
         },
         data: { status: 'DISCARDED', busy: null },
       }),

@@ -62,9 +62,11 @@ class FakeSessionRepository {
 
   private find = (id: string) => this.sessions.find((row) => row.id === id);
 
-  findByOrganization = async (organizationId: string, id: string) =>
-    this.sessions.find((row) => row.id === id && row.organizationId === organizationId) ??
-    null;
+  // A copy, as the database gives: a later update does not change a row the service already read.
+  findByOrganization = async (organizationId: string, id: string) => {
+    const row = this.sessions.find((held) => held.id === id && held.organizationId === organizationId);
+    return row ? { ...row } : null;
+  };
   findWithOrganization = async (id: string) => {
     const row = this.find(id);
     return (
@@ -98,13 +100,14 @@ class FakeSessionRepository {
     this.sessions.push(row);
     return row;
   };
-  findOpen = async (organizationId: string, kind: string | string[]) =>
+  findOpen = async (organizationId: string, kind: string | string[], freeGrant?: boolean) =>
     [...this.sessions]
       .reverse()
       .find(
         (row) =>
           row.organizationId === organizationId &&
           (Array.isArray(kind) ? kind.includes(row.kind) : row.kind === kind) &&
+          (!freeGrant || row.freeGrant === true) &&
           ['ASKING', 'PROPOSING', 'PROPOSED'].includes(row.status)
       ) ?? null;
   update = async (id: string, data: any) => Object.assign(this.find(id), data);
@@ -662,7 +665,7 @@ describe('ContentPlanSessionService revise', () => {
     expect(view.status).toBe('PROPOSING');
     expect(view.busy).toBe('proposal');
     expect(view.proposalVersion).toBe(1);
-    expect(view.proposal).toEqual({ shown: ['We bake sourdough', null] });
+    expect(view.proposal).toEqual({ shown: ['We bake for locals', null] });
     const [, options] = ctx.start.mock.calls[1];
     expect(options.workflowId).toBe('content_plan_session_revise_session-1');
     expect(options.args).toEqual([
@@ -988,5 +991,191 @@ describe('ContentPlanSessionService kinds without a plan and with one round', ()
     expect((await ctx.service.open(org(), { kind: 'test' }))?.id).toBe('session-1');
     expect(await ctx.service.openOf(org(), ['other'])).toBeNull();
     expect(await ctx.service.openOf(org('org-2'), ['test', 'free'])).toBeNull();
+  });
+});
+
+describe('ContentPlanSessionService start with a gate (free plans, TSF-02)', () => {
+  const gate = () => ({
+    before: jest.fn(async (_sessionId: string) => undefined),
+    failed: jest.fn(async (_sessionId: string) => undefined),
+  });
+
+  it('runs the gate once with the new session id, after the input is valid and before the row and the AI exist', async () => {
+    const { service, repository, generator } = build();
+    const held = gate();
+    const seen: string[] = [];
+    held.before.mockImplementation(async () => {
+      seen.push(`rows=${repository.sessions.length} ai=${generator.chatRound.mock.calls.length}`);
+    });
+
+    await service.start(org(), { kind: 'test', sourceText: 'We bake bread' }, { gate: held });
+
+    expect(held.before).toHaveBeenCalledTimes(1);
+    expect(held.before.mock.calls[0][0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(seen).toEqual(['rows=0 ai=0']);
+    expect(held.failed).not.toHaveBeenCalled();
+  });
+
+  it('does not run the gate for an invalid input', async () => {
+    const { service } = build();
+    const held = gate();
+
+    expect(await codeOf(service.start(org(), { kind: 'test', sourceText: '' }, { gate: held }))).toBe('INVALID_PLAN');
+
+    expect(held.before).not.toHaveBeenCalled();
+  });
+
+  it('a refusal by the gate leaves nothing: no session, no AI call, and the open session of the phone is not discarded', async () => {
+    const ctx = await withRound(build());
+    const held = gate();
+    held.before.mockRejectedValueOnce(Object.assign(new Error('used'), { status: 403 }));
+
+    await expect(
+      ctx.service.start(org(), { kind: 'test', sourceText: 'Another idea' }, { gate: held })
+    ).rejects.toMatchObject({ status: 403 });
+
+    expect(ctx.repository.sessions).toHaveLength(1);
+    expect(ctx.repository.sessions[0].status).toBe('ASKING');
+    expect(ctx.generator.chatRound).toHaveBeenCalledTimes(1);
+    expect(held.failed).not.toHaveBeenCalled();
+  });
+
+  it('gives back through `failed` with the same id when the first AI round fails, and still answers the AI error', async () => {
+    const ctx = build({ chatRound: jest.fn().mockRejectedValue(new PlanAiFailed()) });
+    const held = gate();
+
+    expect(await codeOf(ctx.service.start(org(), { kind: 'test', sourceText: 'x' }, { gate: held }))).toBe(
+      'PLAN_AI_FAILED'
+    );
+
+    expect(held.failed).toHaveBeenCalledTimes(1);
+    expect(held.failed).toHaveBeenCalledWith(held.before.mock.calls[0][0]);
+    expect(ctx.repository.sessions[0]).toMatchObject({ status: 'DISCARDED', busy: null });
+  });
+
+  it('gives back through `failed` when the row cannot be written, and rethrows that error', async () => {
+    const ctx = build();
+    ctx.repository.create = jest.fn().mockRejectedValue(new Error('database down'));
+    const held = gate();
+
+    await expect(
+      ctx.service.start(org(), { kind: 'test', sourceText: 'x' }, { gate: held })
+    ).rejects.toThrow('database down');
+
+    expect(held.failed).toHaveBeenCalledWith(held.before.mock.calls[0][0]);
+    expect(ctx.generator.chatRound).not.toHaveBeenCalled();
+  });
+
+  it('a failing `failed` never hides the failure of the start', async () => {
+    const ctx = build({ chatRound: jest.fn().mockRejectedValue(new PlanAiFailed()) });
+    const held = gate();
+    held.failed.mockRejectedValueOnce(new Error('ledger down'));
+
+    expect(await codeOf(ctx.service.start(org(), { kind: 'test', sourceText: 'x' }, { gate: held }))).toBe(
+      'PLAN_AI_FAILED'
+    );
+  });
+
+  it('stores the phone of a guest session and hands the same id to the row', async () => {
+    const ctx = build();
+    const create = jest.spyOn(ctx.repository, 'create');
+    const held = gate();
+
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'x' }, { deviceId: 'phone-1', gate: held });
+
+    expect(create.mock.calls[0][0]).toMatchObject({ id: held.before.mock.calls[0][0], deviceId: 'phone-1' });
+  });
+
+  it('a start without options writes the row with no phone and no gate (a signed-in start is as before)', async () => {
+    const ctx = build();
+    const create = jest.spyOn(ctx.repository, 'create');
+
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'x' });
+
+    expect(create.mock.calls[0][0]).toMatchObject({ deviceId: null });
+  });
+});
+
+describe('ContentPlanSessionService viewForDevice (free guest routes, TSF-02)', () => {
+  it('shows a session to the phone it belongs to', async () => {
+    const ctx = build();
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'x' }, { deviceId: 'phone-1' });
+
+    const view = await ctx.service.viewForDevice(org(), 'session-1', 'phone-1');
+
+    expect(view.id).toBe('session-1');
+  });
+
+  it('answers 404 SESSION_NOT_FOUND for another phone and for a session of no phone', async () => {
+    const ctx = build();
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'x' }, { deviceId: 'phone-1' });
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'y' });
+
+    expect(await codeOf(ctx.service.viewForDevice(org(), 'session-1', 'phone-2'))).toBe('SESSION_NOT_FOUND');
+    expect(await codeOf(ctx.service.viewForDevice(org(), 'session-2', 'phone-1'))).toBe('SESSION_NOT_FOUND');
+    expect(await codeOf(ctx.service.viewForDevice(org('other-org'), 'session-1', 'phone-1'))).toBe('SESSION_NOT_FOUND');
+  });
+});
+
+describe('ContentPlanService charge in the guest workspace (free plans, TSF-02)', () => {
+  it('runs the call without booking any credits for the system guest workspace', async () => {
+    const { spend, service } = build();
+    const guest = { ...org(), id: 'free-guest-video-plans' } as PlanOrganization;
+
+    await service.start(guest, { kind: 'test', sourceText: 'x' }, { deviceId: 'phone-1' });
+
+    expect(spend).not.toHaveBeenCalled();
+  });
+
+  it('still books the credits of every other workspace', async () => {
+    const { spend, service } = build();
+
+    await service.start(org(), { kind: 'test', sourceText: 'x' });
+
+    expect(spend).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ContentPlanSessionService free grant sessions (signed-in free plans, TSF-03)', () => {
+  it('stores freeGrant true for a start made on a free plan, and false otherwise', async () => {
+    const ctx = build();
+    const create = jest.spyOn(ctx.repository, 'create');
+
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'x' }, { freeGrant: true });
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'y' });
+
+    expect(create.mock.calls[0][0]).toMatchObject({ freeGrant: true, deviceId: null });
+    expect(create.mock.calls[1][0]).toMatchObject({ freeGrant: false });
+  });
+
+  it('isFreeGrant is true only for a free session of that workspace', async () => {
+    const ctx = build();
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'x' }, { freeGrant: true });
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'y' });
+
+    expect(await ctx.service.isFreeGrant(org(), 'session-1')).toBe(true);
+    expect(await ctx.service.isFreeGrant(org(), 'session-2')).toBe(false);
+    expect(await ctx.service.isFreeGrant(org('other-org'), 'session-1')).toBe(false);
+    expect(await ctx.service.isFreeGrant(org(), 'unknown')).toBe(false);
+  });
+
+  it('openOf with freeGrant returns only an open free session, and without it returns any', async () => {
+    const ctx = build();
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'free' }, { freeGrant: true });
+    expect((await ctx.service.openOf(org(), ['test'], true))?.id).toBe('session-1');
+
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'not free' }, { freeGrant: false });
+    // the first one was discarded by the second start (the same kind in the workspace), and the second is not free
+    expect(await ctx.service.openOf(org(), ['test'], true)).toBeNull();
+    expect((await ctx.service.openOf(org(), ['test']))?.id).toBe('session-2');
+  });
+
+  it('a free start keeps the rule that a new start discards the open session of the workspace (no phone filter)', async () => {
+    const ctx = build();
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'a' }, { freeGrant: true });
+    await ctx.service.start(org(), { kind: 'test', sourceText: 'b' }, { freeGrant: true });
+
+    expect(ctx.repository.sessions[0].status).toBe('DISCARDED');
+    expect(ctx.repository.sessions[1].status).toBe('ASKING');
   });
 });

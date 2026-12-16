@@ -18,6 +18,7 @@ import {
   zoneOffsetMinutes,
 } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.rules';
 import { BRAND_DEFAULT_TIMEZONE } from '@gitroom/nestjs-libraries/dtos/brands/brand.profile.schema';
+import { SchedulePlanService } from '@gitroom/nestjs-libraries/database/prisma/schedule-plan/schedule.plan.service';
 dayjs.extend(utc);
 
 const MINUTE_MS = 60 * 1000;
@@ -34,6 +35,8 @@ const RECENT_POSTS = 20;
 // The slots of a brand with no posting times set: its posts a day spread from 09:00 local, every 12 / N hours.
 const FALLBACK_START_MINUTE = 9 * 60;
 const FALLBACK_SPAN_HOURS = 12;
+// How many local days back a Schedule Plan's times are read (a weekly plan's previous time is at most 7 days back).
+const PLAN_DAYS_BACK = 8;
 
 // One slot of a brand's day: the post owed for it is in [start, end).
 export interface SlotWindow {
@@ -52,7 +55,8 @@ export class MissedSlotService {
     private _entitlementsService: EntitlementsService,
     private _pricingService: PricingService,
     private _openaiService: OpenaiService,
-    private _postsService: PostsService
+    private _postsService: PostsService,
+    private _schedulePlanService: SchedulePlanService
   ) {}
 
   // The brand's switch (the settings toggle).
@@ -106,13 +110,23 @@ export class MissedSlotService {
     if (!channels.length) {
       return;
     }
+    const timeZone = brand.timezone ?? BRAND_DEFAULT_TIMEZONE;
+    const perDay = this._pricingService.postsPerDay(plan);
+    // A brand with a Schedule Plan owes its posts at the plan's times; else at its channels' posting times
+    const { plan: schedule } = await this._schedulePlanService.load(brand.id);
     const slot = this.dueSlot(
-      this.slotWindows(
-        this.postingTimes(channels),
-        this._pricingService.postsPerDay(plan),
-        brand.timezone ?? BRAND_DEFAULT_TIMEZONE,
-        now
-      ),
+      schedule
+        ? this.planWindows(
+            this._schedulePlanService.slotsBetween(
+              schedule,
+              timeZone,
+              addDays(localToday(now, timeZone), -PLAN_DAYS_BACK),
+              PLAN_DAYS_BACK + 2
+            ),
+            perDay,
+            timeZone
+          )
+        : this.slotWindows(this.postingTimes(channels), perDay, timeZone, now),
       now
     );
     if (!slot) {
@@ -248,6 +262,22 @@ export class MissedSlotService {
       }
     }
     return windows;
+  }
+
+  // The slots of a Schedule Plan: from each of its times (`starts`, ascending) to the next; a local day keeps only its
+  // `perDay` earliest times.
+  planWindows(starts: Date[], perDay: number, timeZone: string): SlotWindow[] {
+    if (perDay < 1) {
+      return [];
+    }
+    const used = new Map<string, number>();
+    const kept = starts.filter((start) => {
+      const day = localToday(start, timeZone);
+      const count = used.get(day) ?? 0;
+      used.set(day, count + 1);
+      return count < perDay;
+    });
+    return kept.slice(0, -1).map((start, index) => ({ start, end: kept[index + 1] }));
   }
 
   // The latest slot whose end passed within the grace time, or null.

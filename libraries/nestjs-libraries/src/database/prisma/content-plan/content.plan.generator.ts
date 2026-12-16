@@ -99,7 +99,9 @@ const proposalSchema = z.object({
   facts: z
     .object({
       whatWeDo: z.string().describe(PROPOSAL_FIELD_HINTS.whatWeDo),
+      usp: z.string().describe(PROPOSAL_FIELD_HINTS.usp),
       audience: z.string().describe(PROPOSAL_FIELD_HINTS.audience),
+      idealCustomer: z.string().describe(PROPOSAL_FIELD_HINTS.idealCustomer),
       problems: z.array(z.string()).describe(PROPOSAL_FIELD_HINTS.problems),
       solution: z.string().describe(PROPOSAL_FIELD_HINTS.solution),
       objections: z
@@ -531,7 +533,9 @@ export class ContentPlanGenerator {
       : DEFAULT_VIDEO_SECONDS;
     return {
       whatWeDo: cut(facts.whatWeDo, 2000),
+      usp: cut(facts.usp ?? '', 2000),
       audience: cut(facts.audience, 2000),
+      idealCustomer: cut(facts.idealCustomer ?? '', 2000),
       problems: list(facts.problems),
       solution: cut(facts.solution, 2000),
       objections: list(facts.objections),

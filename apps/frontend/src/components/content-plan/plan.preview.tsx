@@ -55,8 +55,16 @@ const PlanFactsText: FC<{ facts: PlanFacts }> = ({ facts }) => {
     <div className="flex flex-col gap-[10px]">
       <Fact label={t('plan_fact_what', 'What you do')} value={facts.whatWeDo} />
       <Fact
+        label={t('plan_fact_usp', 'What makes you different')}
+        value={facts.usp ?? ''}
+      />
+      <Fact
         label={t('plan_fact_audience', 'Who it is for')}
         value={facts.audience}
+      />
+      <Fact
+        label={t('plan_fact_ideal_customer', 'Your ideal customer')}
+        value={facts.idealCustomer ?? ''}
       />
       <Fact
         label={t('plan_fact_problems', 'Problems you solve')}

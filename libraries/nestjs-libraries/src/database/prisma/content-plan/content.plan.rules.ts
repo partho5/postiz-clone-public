@@ -96,7 +96,10 @@ export const brandContextMessage = (ctx: BrandContext) => {
     blocks.push(
       `${labels.facts}:\n${stableJson({
         whatWeDo: facts.whatWeDo,
+        // Only when given, so the context of a plan written before these were asked stays the same text
+        ...(facts.usp?.trim() ? { usp: facts.usp } : {}),
         audience: facts.audience,
+        ...(facts.idealCustomer?.trim() ? { idealCustomer: facts.idealCustomer } : {}),
         problems: facts.problems,
         solution: facts.solution,
         objections: facts.objections,

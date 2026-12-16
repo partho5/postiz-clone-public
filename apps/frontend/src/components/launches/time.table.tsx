@@ -22,6 +22,7 @@ import {
   PlusIcon,
   DelayIcon,
 } from '@gitroom/frontend/components/ui/icons';
+import { useSchedulePlan } from '@gitroom/frontend/components/schedule-plan/use.schedule.plan';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -48,6 +49,7 @@ export const TimeTable: FC<{
   const [minute, setMinute] = useState(0);
   const fetch = useFetch();
   const modal = useModals();
+  const { data: schedulePlan } = useSchedulePlan();
   usePreventWindowUnload(true);
 
   const askClose = useCallback(async () => {
@@ -129,6 +131,18 @@ export const TimeTable: FC<{
 
   return (
     <div className="relative w-full max-w-[400px] mx-auto">
+      {!!schedulePlan?.plan && (
+        <div
+          role="status"
+          data-testid="time-table-schedule-plan-note"
+          className="mb-[16px] rounded-[10px] border border-btnPrimary/40 bg-btnPrimary/10 px-[12px] py-[10px] text-[14px]"
+        >
+          {t(
+            'time_table_schedule_plan_used',
+            'Your Schedule Plan is used for all channels. These times are used again only if you clear the Schedule Plan.'
+          )}
+        </div>
+      )}
       {/* Add Time Slot Section */}
       <div className="bg-newBgColorInner rounded-[12px] p-[20px] border border-newTableBorder">
         <div className="text-[15px] font-semibold mb-[16px] flex items-center gap-[8px]">

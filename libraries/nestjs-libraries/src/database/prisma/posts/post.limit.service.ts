@@ -143,6 +143,21 @@ export class PostLimitService {
     };
   }
 
+  // The local days (YYYY-MM-DD, in the workspace's time zone) from the day of `from` and `daysAhead` days on that
+  // already hold as many posts as the plan allows a day; none when the plan posts nothing (every day is refused then).
+  async fullDays(orgId: string, from: Date, daysAhead: number) {
+    const accountId = await this._accountsService.getAccountIdForOrganization(orgId);
+    const account = await this._accountsService.getAccountById(accountId);
+    const limit = this._pricingService.postsPerDay(account!.planKey);
+    if (limit === 0) {
+      return new Set<string>();
+    }
+    const days = await this.unitsByDay(accountId, from, await this.timezone(orgId), daysAhead);
+    return new Set(
+      [...days.entries()].filter(([, used]) => used.size >= limit).map(([day]) => day)
+    );
+  }
+
   // Whether an AI edit of the account was paid for and may be posted to these channels (R27): finished, its
   // charge committed, no more channels than a paid edit reaches, none of them already carrying it.
   private async paidEdit(

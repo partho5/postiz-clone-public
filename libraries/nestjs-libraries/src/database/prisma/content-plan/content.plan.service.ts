@@ -64,6 +64,7 @@ import {
   DEFAULT_VIDEOS_PER_WEEK,
   DirectionSchema,
   FactsSchema,
+  GUEST_PLAN_ORGANIZATION_ID,
   IdeaSchema,
   InstantBeatsSchema,
   InstantIdeaSchema,
@@ -1506,12 +1507,17 @@ export class ContentPlanService {
 
   // One AI call, booked on a price-0 action so charging can be switched on in the pricing table without code. The second
   // argument only names the idempotency key and the metadata (`planId`); a session without a plan passes its own id.
+  // The system guest workspace (free guest plans) has no account to book on, and its calls are never priced: they run as
+  // they are, and their cost is still logged per workspace by the AI cost log.
   charge<T>(
     organizationId: string,
     planId: string,
     actionKey: string,
     run: () => Promise<T>
   ) {
+    if (organizationId === GUEST_PLAN_ORGANIZATION_ID) {
+      return run();
+    }
     return this._creditsService.spend(
       {
         organizationId,

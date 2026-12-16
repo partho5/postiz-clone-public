@@ -8,6 +8,16 @@ jest.mock(
   () => ({ AiCaptionsService: class {} })
 );
 
+// The integration manager and the upload chain load ES modules jest cannot read; the test gives its own stand-ins.
+jest.mock('file-type', () => ({}));
+jest.mock('@gitroom/nestjs-libraries/integrations/integration.manager', () => ({
+  IntegrationManager: class {},
+}));
+jest.mock('@gitroom/helpers/utils/sanitize.post.content', () => ({
+  sanitizePostContent: (value: string) => value,
+  postContentPlainText: (value: string) => value,
+}));
+
 const ORG = 'org-1';
 
 // A provider as IntegrationManager.getAllIntegrations lists it.

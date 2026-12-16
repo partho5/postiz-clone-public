@@ -371,11 +371,11 @@ export class AutoPublishService {
       byRatio[ratio] = { id: own.id, path: own.path };
     }
     const name = recordingName();
-    // A workspace without posting times has no slot to take, so next_slot publishes now.
+    // A workspace without posting times (no Schedule Plan and no channel times) has no slot to take, so next_slot
+    // publishes now.
     const scheduled =
       loaded.timing === 'next_slot' &&
-      (await this._integrationService.findFreeDateTime(organizationId)).length >
-        0;
+      (await this._postsService.hasPostingTimes(organizationId));
     const date = scheduled
       ? await this._postsService.findFreeDateTime(organizationId)
       : dayjs.utc().format('YYYY-MM-DDTHH:mm:ss');

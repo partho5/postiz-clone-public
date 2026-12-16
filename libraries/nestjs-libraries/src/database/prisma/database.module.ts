@@ -11,6 +11,8 @@ import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/po
 import { PostsRepository } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.repository';
 import { PostLimitRepository } from '@gitroom/nestjs-libraries/database/prisma/posts/post.limit.repository';
 import { PostLimitService } from '@gitroom/nestjs-libraries/database/prisma/posts/post.limit.service';
+import { SchedulePlanRepository } from '@gitroom/nestjs-libraries/database/prisma/schedule-plan/schedule.plan.repository';
+import { SchedulePlanService } from '@gitroom/nestjs-libraries/database/prisma/schedule-plan/schedule.plan.service';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 import { MediaRepository } from '@gitroom/nestjs-libraries/database/prisma/media/media.repository';
@@ -72,6 +74,14 @@ import { CreditBalanceRepository } from '@gitroom/nestjs-libraries/database/pris
 import { CreditBalanceService } from '@gitroom/nestjs-libraries/database/prisma/credits/balance/credit.balance.service';
 import { FreeAllowanceRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.allowance.repository';
 import { FreeAllowanceService } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.allowance.service';
+import { FreePlansRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.plans.repository';
+import { FreePlansService } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.plans.service';
+import { FreePlansGuestService } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.plans.guest.service';
+import { GuestChallengeService } from '@gitroom/nestjs-libraries/database/prisma/credits/free/guest.challenge.service';
+import { GuestPlanTokenService } from '@gitroom/nestjs-libraries/database/prisma/credits/free/guest.plan.token.service';
+import { PlayIntegrityService } from '@gitroom/nestjs-libraries/database/prisma/credits/free/play.integrity.service';
+import { GuestPlanOrganizationService } from '@gitroom/nestjs-libraries/database/prisma/content-plan/guest.plan.organization.service';
+import { FreePlansSettings } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.plans.settings';
 import { CreditsReconcileRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/reconcile/credits.reconcile.repository';
 import { CreditsReconcileService } from '@gitroom/nestjs-libraries/database/prisma/credits/reconcile/credits.reconcile.service';
 import { AiChargingService } from '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service';
@@ -167,6 +177,8 @@ import { TrackerPeopleService } from '@gitroom/nestjs-libraries/database/prisma/
     PostsRepository,
     PostLimitRepository,
     PostLimitService,
+    SchedulePlanRepository,
+    SchedulePlanService,
     PaymentService,
     PaymentProviderManager,
     SignatureRepository,
@@ -228,6 +240,17 @@ import { TrackerPeopleService } from '@gitroom/nestjs-libraries/database/prisma/
     CreditBalanceService,
     FreeAllowanceRepository,
     FreeAllowanceService,
+    FreePlansRepository,
+    FreePlansService,
+    FreePlansGuestService,
+    GuestChallengeService,
+    GuestPlanTokenService,
+    PlayIntegrityService,
+    GuestPlanOrganizationService,
+    {
+      provide: FreePlansSettings,
+      useFactory: () => new FreePlansSettings(process.env),
+    },
     CreditsReconcileRepository,
     CreditsReconcileService,
     AiChargingService,

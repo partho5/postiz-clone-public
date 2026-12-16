@@ -74,9 +74,12 @@ import { ApiKeysController } from '@gitroom/backend/api/routes/api-keys.controll
 import { BrandsController } from '@gitroom/backend/api/routes/brands.controller';
 import { ContentPlanController } from '@gitroom/backend/api/routes/content.plan.controller';
 import { AutoPublishController } from '@gitroom/backend/api/routes/auto.publish.controller';
+import { SchedulePlanController } from '@gitroom/backend/api/routes/schedule.plan.controller';
 import { AppCredentialsController } from '@gitroom/backend/api/routes/app.credentials.controller';
 import { TrackerController } from '@gitroom/backend/api/routes/tracker.controller';
 import { FreeToolsController } from '@gitroom/backend/api/routes/free.tools.controller';
+import { FreePlansController } from '@gitroom/backend/api/routes/free.plans.controller';
+import { PublicContentPlanGuestController } from '@gitroom/backend/public-api/routes/v1/public.content.plan.guest.controller';
 import { PaypalProvider } from '@gitroom/nestjs-libraries/services/payment/providers/paypal.provider';
 import { IdempotencyMiddleware } from '@gitroom/backend/services/idempotency/idempotency.middleware';
 
@@ -113,6 +116,7 @@ const authenticatedController = [
   BrandsController,
   ContentPlanController,
   AutoPublishController,
+  SchedulePlanController,
   AppCredentialsController,
   ActivityTimelineController,
 ];
@@ -139,6 +143,8 @@ const authenticatedController = [
         PricingController,
         TrackerController,
         FreeToolsController,
+        FreePlansController,
+        PublicContentPlanGuestController,
         OAuthController,
         MediaWidgetController,
         ClippingWidgetController,

@@ -144,8 +144,11 @@ class FakeSessionRepository {
   private find = (id: string) => this.sessions.find((row) => row.id === id);
   private isOpen = (row: any) => ['ASKING', 'PROPOSING', 'PROPOSED'].includes(row.status);
 
-  findByOrganization = async (organizationId: string, id: string) =>
-    this.sessions.find((row) => row.id === id && row.organizationId === organizationId) ?? null;
+  // A copy, as the database gives: a later update does not change a row the service already read.
+  findByOrganization = async (organizationId: string, id: string) => {
+    const row = this.sessions.find((held) => held.id === id && held.organizationId === organizationId);
+    return row ? { ...row } : null;
+  };
   findOpen = async (organizationId: string, kind: string) =>
     [...this.sessions]
       .reverse()

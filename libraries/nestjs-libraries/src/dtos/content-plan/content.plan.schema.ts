@@ -67,7 +67,11 @@ export const targetWordsFor = (seconds: number) =>
 export type PlanStatus = 'NONE' | 'SETUP' | 'PROPOSED' | 'ACTIVE';
 export interface PlanFacts {
   whatWeDo: string;
+  // What makes the business different (its unique selling point); absent in plans written before it was asked
+  usp?: string;
   audience: string;
+  // The ideal customer in detail; absent in plans written before it was asked
+  idealCustomer?: string;
   problems: string[];
   solution: string;
   objections: string[];
@@ -260,9 +264,11 @@ export interface PlanSessionView {
   proposalVersion: number;
   proposal: unknown | null;
 }
-// The options of the plan's setup session as they are stored: how many videos a week the plan gets.
+// The options of the plan's setup session as they are stored: how many videos a week the plan gets, and the answers
+// to the guided questions (absent when none was given, and in sessions started before they were asked).
 export interface PlanSetupOptions {
   videosPerWeek: number;
+  about?: PlanAbout;
 }
 // The most videos one video-set session writes.
 export const MAX_VIDEO_SET = 7;
@@ -288,6 +294,9 @@ export interface PlanVideoSetView {
 }
 // The kind of the video set that belongs to no weekly plan (the phone's video of a brand without an active plan).
 export const VIDEO_SET_FREE_KIND = 'video_set_free';
+// The id of the one system workspace that holds the free guest sessions of phones that are not signed in (set TSF). It has
+// no member, no account and no channel, so no page or list of a real workspace shows it, and its AI calls book no credits.
+export const GUEST_PLAN_ORGANIZATION_ID = 'free-guest-video-plans';
 // The options of a video-set-free session as they are stored: how many videos, and whether the owner chose that number.
 // There is no date: such a video is planned on no day.
 export interface PlanVideoSetFreeOptions {
@@ -347,7 +356,9 @@ export const FactsSchema = z
     facts: z
       .object({
         whatWeDo: text(2000),
+        usp: z.string().trim().max(2000).optional(),
         audience: text(2000),
+        idealCustomer: z.string().trim().max(2000).optional(),
         problems: z.array(text(500)).max(20),
         solution: text(2000),
         objections: z.array(text(500)).max(20),
@@ -465,9 +476,26 @@ export const VideoSetEditsSchema = z
   })
   .strict();
 
+// The owner's answers to the setup's guided questions, next to the first text (what the business does). Each may be
+// left empty; an empty one is not stored.
+export const PLAN_ABOUT_KEYS = ['usp', 'problem', 'audience', 'idealCustomer', 'other'] as const;
+export type PlanAbout = Partial<Record<(typeof PLAN_ABOUT_KEYS)[number], string>>;
+const aboutAnswer = z.string().trim().max(2000).optional();
+export const PlanAboutSchema = z
+  .object({
+    usp: aboutAnswer,
+    problem: aboutAnswer,
+    audience: aboutAnswer,
+    idealCustomer: aboutAnswer,
+    other: aboutAnswer,
+  })
+  .strict();
+
 // The options of the plan's setup session: how many videos a week (the kind takes the plan's own number when it is left
-// out).
-export const PlanSetupOptionsSchema = z.object({ videosPerWeek: videosPerWeek.optional() }).strict();
+// out) and the answers to the guided questions.
+export const PlanSetupOptionsSchema = z
+  .object({ videosPerWeek: videosPerWeek.optional(), about: PlanAboutSchema.optional() })
+  .strict();
 
 // The body of a session's start: the kind of work, the owner's first text and the kind's own options (the kind checks
 // them).

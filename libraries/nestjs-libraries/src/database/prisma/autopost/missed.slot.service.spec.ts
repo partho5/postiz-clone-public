@@ -1,10 +1,12 @@
 // Missed-slot posting (TSP-14, R26, R29): the real MissedSlotService, PricingService and EntitlementsService on an
 // in-memory store. A missed slot writes one post (and a second tick writes none), a filled slot writes none, tier 1 and
-// Free never get one, the slots of a brand with no posting times start at 09:00 local. Needs no database.
+// Free never get one, the slots of a brand with no posting times start at 09:00 local, a brand with a Schedule Plan owes
+// its posts at the plan's times. Needs no database.
 import { PRICING } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
 import { EntitlementsService } from '@gitroom/nestjs-libraries/database/prisma/entitlements/entitlements.service';
 import { MissedSlotService } from '@gitroom/nestjs-libraries/database/prisma/autopost/missed.slot.service';
+import { SchedulePlanService } from '@gitroom/nestjs-libraries/database/prisma/schedule-plan/schedule.plan.service';
 
 // The posts and AI services pull heavy packages; the service only names them and calls what the test gives it.
 jest.mock('@gitroom/nestjs-libraries/database/prisma/posts/posts.service', () => ({
@@ -12,6 +14,13 @@ jest.mock('@gitroom/nestjs-libraries/database/prisma/posts/posts.service', () =>
 }));
 jest.mock('@gitroom/nestjs-libraries/openai/openai.service', () => ({
   OpenaiService: class {},
+}));
+// The sanitizer loads an ES module jest cannot read; the writer only needs the text without its tags.
+jest.mock('@gitroom/helpers/utils/sanitize.post.content', () => ({
+  postContentPlainText: (value: string) => value.replace(/<[^>]+>/g, ''),
+}));
+jest.mock('@gitroom/nestjs-libraries/database/prisma/posts/post.limit.service', () => ({
+  PostLimitService: class {},
 }));
 
 const ORG = 'brand-a';
@@ -32,6 +41,7 @@ describe('missed-slot posting (R26, R29)', () => {
   let repo: any;
   let posts: any;
   let openai: any;
+  let schedulePlan: any;
   let service: MissedSlotService;
 
   beforeEach(() => {
@@ -89,7 +99,11 @@ describe('missed-slot posting (R26, R29)', () => {
       pricing,
       {} as any
     );
-    service = new MissedSlotService(repo, entitlements, pricing, openai, posts);
+    schedulePlan = {
+      load: jest.fn(async () => ({ plan: null, timezone: 'UTC' })),
+      slotsBetween: jest.fn(() => []),
+    };
+    service = new MissedSlotService(repo, entitlements, pricing, openai, posts, schedulePlan as any);
   });
 
   afterEach(() => {
@@ -224,6 +238,33 @@ describe('missed-slot posting (R26, R29)', () => {
 
       expect(posts.createPost).toHaveBeenCalledTimes(1);
       expect(repo.claim).toHaveBeenCalledWith(ORG, AT('09:00'));
+    });
+  });
+
+  describe('a brand with a Schedule Plan', () => {
+    const real = new SchedulePlanService({} as any, {} as any);
+
+    beforeEach(() => {
+      schedulePlan.slotsBetween.mockImplementation(real.slotsBetween.bind(real));
+    });
+
+    it("owes its posts at the plan's times, not the channels' times", async () => {
+      // Monday 20:00 and Tuesday 10:00 (2026-12-08 is a Tuesday): the slot from Monday 20:00 ended at 10:00
+      schedulePlan.load.mockResolvedValue({
+        plan: { days: [{ day: 1, times: [1200] }, { day: 2, times: [600] }] },
+        timezone: 'UTC',
+      });
+
+      await service.tick(NOW);
+
+      expect(posts.createPost).toHaveBeenCalledTimes(1);
+      expect(repo.claim).toHaveBeenCalledWith(ORG, new Date('2026-12-07T20:00:00Z'));
+    });
+
+    it("keeps only the plan's earliest times a day that the tier allows", () => {
+      const starts = real.slotsBetween({ days: [{ day: 2, times: [540, 600, 660] }] }, 'UTC', '2026-12-08', 1);
+
+      expect(service.planWindows(starts, 2, 'UTC')).toEqual([{ start: AT('09:00'), end: AT('10:00') }]);
     });
   });
 });
