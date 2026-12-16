@@ -13,12 +13,14 @@ import {
   PlatformChannel,
   usePlatforms,
 } from '@gitroom/frontend/components/billing/platforms/use.platforms';
+import { useAppView } from '@gitroom/helpers/utils/use.app.view';
 
 export const PlatformStatus: FC<{ className?: string }> = ({ className }) => {
   const t = useT();
   const fetch = useFetch();
   const { mutate: mutateKey } = useSWRConfig();
   const { data, mutate } = usePlatforms();
+  const appView = useAppView();
   const [busy, setBusy] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
 
@@ -67,7 +69,7 @@ export const PlatformStatus: FC<{ className?: string }> = ({ className }) => {
           limit: data.limit,
         })}
       </div>
-      {data.message && (
+      {data.message && !appView && (
         <div className="text-textItemBlur" data-testid="platforms-message">
           {data.message}
         </div>

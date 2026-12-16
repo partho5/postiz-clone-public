@@ -2,6 +2,7 @@ import {
   currentWorkspaceId,
   getTabUser,
 } from '@gitroom/helpers/utils/workspace.path';
+import { isAppView, toAppViewRefusal } from '@gitroom/helpers/utils/app.view';
 
 export interface Params {
   baseUrl: string;
@@ -181,6 +182,11 @@ export const customFetch = (
         refreshed.response
       );
       fetchRequest = await send();
+    }
+
+    // the app view shows no plan name and no price, whichever screen reads the answer
+    if (fetchRequest.status === 402 && isAppView()) {
+      fetchRequest = await toAppViewRefusal(fetchRequest);
     }
 
     if (

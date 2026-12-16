@@ -5,6 +5,11 @@ import { internalFetch } from '@gitroom/helpers/utils/internal.fetch';
 import acceptLanguage from 'accept-language';
 import { splitWorkspacePath } from '@gitroom/helpers/utils/workspace.path';
 import {
+  addAppParam,
+  hasAppParam,
+  removeAppParam,
+} from '@gitroom/helpers/utils/app.view';
+import {
   cookieName,
   headerName,
   languages,
@@ -60,8 +65,28 @@ const isSuperAdminSession = async () => {
   }
 };
 
+// App view (`?app=1`): a redirect to this site keeps the mark, which the browser has not stored yet when the
+// first address it asks for redirects.
+const keepAppView = (request: NextRequest, response: NextResponse) => {
+  const location = response.headers.get('location');
+  if (!location || !hasAppParam(request.nextUrl.search)) {
+    return response;
+  }
+  const target = new URL(location, request.nextUrl.href);
+  if (target.origin === request.nextUrl.origin) {
+    target.search = addAppParam(target.search);
+    response.headers.set('location', target.toString());
+  }
+  return response;
+};
+
 // This function can be marked `async` if using `await` inside
 export async function proxy(request: NextRequest) {
+  return keepAppView(request, await route(request));
+}
+
+// Decides what answers a request.
+async function route(request: NextRequest) {
   const nextUrl = request.nextUrl;
   const authCookie =
     request.cookies.get('auth') ||
@@ -187,7 +212,7 @@ export async function proxy(request: NextRequest) {
     // built on the site's public address, because the origin of this request is the server's own
     const returnTo = RETURN_PATHS.includes(nextUrl.pathname)
       ? `${(url + additional).indexOf('?') > -1 ? '&' : '?'}returnUrl=${encodeURIComponent(
-          `${(process.env.FRONTEND_URL || nextUrl.origin).replace(/\/+$/, '')}${nextUrl.pathname}${nextUrl.search}`
+          `${(process.env.FRONTEND_URL || nextUrl.origin).replace(/\/+$/, '')}${nextUrl.pathname}${removeAppParam(nextUrl.search)}`
         )}`
       : '';
     return NextResponse.redirect(

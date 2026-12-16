@@ -1,6 +1,9 @@
 // @ts-check
 import { withSentryConfig } from '@sentry/nextjs';
 
+// The app view (`?app=1`) is not sent to the public website's prices
+const APP_VIEW_QUERY = { type: 'query', key: 'app', value: '1' };
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   experimental: {
@@ -41,12 +44,14 @@ const nextConfig = {
         source: '/pricing',
         destination: 'https://nanybot.com/nany-social/pricing',
         permanent: true,
+        missing: [APP_VIEW_QUERY],
       },
       {
         source: '/documentation',
         destination:
           'https://nanybot.com/docs/nany-social/how-videos-are-counted',
         permanent: true,
+        missing: [APP_VIEW_QUERY],
       },
       // The super admin pages moved under one URL, which the proxy closes to everyone else
       {

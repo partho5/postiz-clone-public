@@ -1,5 +1,6 @@
 'use client';
 
+import { isAppView } from '@gitroom/helpers/utils/app.view';
 import React, { FC, useCallback, useMemo, useState } from 'react';
 import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
@@ -340,6 +341,9 @@ export const GeneratorComponent = () => {
   const all = useCalendar();
   const generate = useCallback(async () => {
     if (!user?.tier?.ai) {
+      if (isAppView()) {
+        return;
+      }
       if (
         await deleteDialog(
           t('upgrade_required', 'You need to upgrade to use this feature'),

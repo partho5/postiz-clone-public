@@ -5,9 +5,26 @@ import { ModalWrapperComponent } from '@gitroom/frontend/components/new-launch/m
 import { useModals } from '@gitroom/frontend/components/layout/new-modal';
 import { Button } from '@gitroom/react/form/button';
 import { workspacePath } from '@gitroom/helpers/utils/workspace.path';
+import { useAppView } from '@gitroom/helpers/utils/use.app.view';
 
 export const PreConditionComponentModal: FC = () => {
   const modal = useModals();
+  const appView = useAppView();
+  if (appView) {
+    return (
+      <div className="flex flex-col gap-[16px]">
+        <div>
+          This social channel was connected previously to another{' '}
+          {PRODUCT_NAME} account.
+        </div>
+        <div className="flex justify-center">
+          <Button onClick={modal.closeCurrent} data-testid="precondition-close">
+            Close
+          </Button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-[16px]">
       <div className="whitespace-pre-line">

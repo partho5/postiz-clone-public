@@ -34,6 +34,7 @@ import { ChangeDirClient } from '@gitroom/frontend/components/new-layout/change.
 import { PaypalClient } from '@gitroom/nestjs-libraries/services/paypal/paypal.client';
 import { PRODUCT_DOMAIN } from '@gitroom/helpers/brand/brand.identity';
 import { LegalLinks } from '@gitroom/frontend/components/site/legal/legal.links';
+import { APP_VIEW_SCRIPT } from '@gitroom/helpers/utils/app.view';
 
 // Root layout of every page: providers, analytics for the product domain, and the public legal links.
 export default async function AppLayout({ children }: { children: ReactNode }) {
@@ -42,6 +43,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   return (
     <html>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: APP_VIEW_SCRIPT }} />
         <link rel="icon" href="/favicon.ico" sizes="any" />
         {!!process.env.DATAFAST_WEBSITE_ID && (
           <Script

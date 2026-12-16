@@ -8,6 +8,7 @@ import { useVideoBalance } from '@gitroom/frontend/components/billing/videos/use
 import { usePostsToday } from '@gitroom/frontend/components/billing/use.posts.today';
 import { usePricing } from '@gitroom/frontend/components/site/pricing/use.pricing';
 import { videosText } from '@gitroom/frontend/components/billing/billing.format';
+import { useAppView } from '@gitroom/helpers/utils/use.app.view';
 
 // Nothing until the server has answered: a number is never guessed.
 export const BalanceHeader: FC = () => {
@@ -15,6 +16,7 @@ export const BalanceHeader: FC = () => {
   const { data: balance } = useVideoBalance();
   const { data: today } = usePostsToday();
   const { data: pricing } = usePricing();
+  const appView = useAppView();
 
   if (!balance) {
     return null;
@@ -23,21 +25,28 @@ export const BalanceHeader: FC = () => {
   const onPostPlan =
     pricing?.plans.find((plan) => plan.key === balance.plan)?.kind === 'post';
 
+  const videosLeft =
+    balance.whole === 1
+      ? t('videos_left_one', '{{videos}} video left', {
+          videos: videosText(balance.whole),
+        })
+      : t('videos_left_many', '{{videos}} videos left', {
+          videos: videosText(balance.whole),
+        });
+
   return (
     <div className="flex flex-col sm:flex-row sm:items-center sm:gap-[10px] whitespace-nowrap">
-      <WorkspaceLink
-        href="/billing"
-        className="hover:text-newTextColor"
-        data-testid="header-videos-left"
-      >
-        {balance.whole === 1
-          ? t('videos_left_one', '{{videos}} video left', {
-              videos: videosText(balance.whole),
-            })
-          : t('videos_left_many', '{{videos}} videos left', {
-              videos: videosText(balance.whole),
-            })}
-      </WorkspaceLink>
+      {appView ? (
+        <span data-testid="header-videos-left">{videosLeft}</span>
+      ) : (
+        <WorkspaceLink
+          href="/billing"
+          className="hover:text-newTextColor"
+          data-testid="header-videos-left"
+        >
+          {videosLeft}
+        </WorkspaceLink>
+      )}
       {onPostPlan && !!today?.limit && (
         <>
           <span className="hidden sm:inline">·</span>

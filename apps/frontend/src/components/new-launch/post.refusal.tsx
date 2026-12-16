@@ -10,6 +10,7 @@ import { workspacePath } from '@gitroom/helpers/utils/workspace.path';
 import { getTimezone } from '@gitroom/frontend/components/layout/set.timezone';
 import { useCurrentBrand } from '@gitroom/frontend/components/brand/profile/use.current.brand';
 import { dayText } from '@gitroom/frontend/components/billing/billing.format';
+import { useAppView } from '@gitroom/helpers/utils/use.app.view';
 
 export interface PostRefusal {
   code: string;
@@ -33,6 +34,7 @@ export const PostRefusalNotice: FC<{
   const t = useT();
   const { data: brand } = useCurrentBrand();
   const { nextFreeDay } = refusal;
+  const appView = useAppView();
 
   return (
     <div
@@ -43,15 +45,17 @@ export const PostRefusalNotice: FC<{
       <div className="flex-1 min-w-[200px]" data-testid="post-refusal-message">
         {refusal.message}
       </div>
-      <a
-        className="underline"
-        href={workspacePath('/billing')}
-        target="_blank"
-        rel="noreferrer"
-        data-testid="post-refusal-plans"
-      >
-        {t('see_plans', 'See plans')}
-      </a>
+      {!appView && (
+        <a
+          className="underline"
+          href={workspacePath('/billing')}
+          target="_blank"
+          rel="noreferrer"
+          data-testid="post-refusal-plans"
+        >
+          {t('see_plans', 'See plans')}
+        </a>
+      )}
       {!!nextFreeDay && !!brand && (
         <Button
           type="button"

@@ -9,6 +9,7 @@ import {
   splitWorkspacePath,
   workspacePath,
 } from '@gitroom/helpers/utils/workspace.path';
+import { isAppView, markAppView } from '@gitroom/helpers/utils/app.view';
 
 // The workspace this tab renders. The server resolves it from the URL (or,
 // on an unscoped URL, picks the default) and returns it as user.orgId.
@@ -67,7 +68,12 @@ export const wipeSessionData = async () => {
     Object.keys(localStorage)
       .filter((key) => !DEVICE_KEYS.includes(key))
       .forEach((key) => localStorage.removeItem(key));
+    // the app view belongs to the tab, not to the person
+    const appView = isAppView();
     sessionStorage.clear();
+    if (appView) {
+      markAppView();
+    }
   } catch (e) {}
   try {
     if ('caches' in window) {

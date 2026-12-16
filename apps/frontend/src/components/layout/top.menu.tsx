@@ -26,6 +26,7 @@ import {
   PRODUCT_LOGO_PATH,
   PRODUCT_NAME,
 } from '@gitroom/helpers/brand/brand.identity';
+import { useAppView } from '@gitroom/helpers/utils/use.app.view';
 
 dayjs.extend(utc);
 
@@ -45,6 +46,7 @@ export const useMenuItem = () => {
   const user = useUser();
   const t = useT();
   const { openModal } = useModals();
+  const appView = useAppView();
 
   const handleAgentMediaClick = useCallback(() => {
     openModal({
@@ -302,6 +304,7 @@ export const useMenuItem = () => {
       path: '/billing',
       role: ['ADMIN', 'SUPERADMIN'],
       requireBilling: true,
+      hide: appView,
     },
     {
       name: t('settings', 'Settings'),

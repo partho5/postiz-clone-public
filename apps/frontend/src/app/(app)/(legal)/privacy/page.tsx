@@ -179,8 +179,9 @@ export default function PrivacyPage() {
             server reads your verified email address and name from it.
           </li>
           <li>
-            Payments: videos and plans bought from the app are paid with PayPal,
-            which receives the payment details.
+            Payments: nothing is sold in the app. Plans and videos are bought on
+            the website, where PayPal processes the payments and receives the
+            payment details.
           </li>
           <li>
             Publishing: the video, its cover picture and the post text are

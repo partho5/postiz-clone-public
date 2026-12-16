@@ -10,6 +10,7 @@ import {
   wipeSessionData,
 } from '@gitroom/frontend/components/layout/workspace.navigation';
 import { workspacePath } from '@gitroom/helpers/utils/workspace.path';
+import { isAppView } from '@gitroom/helpers/utils/app.view';
 import { mutateVideoBalance } from '@gitroom/frontend/components/billing/videos/use.video.balance';
 import { mutatePostsToday } from '@gitroom/frontend/components/billing/use.posts.today';
 import i18next from 'i18next';
@@ -158,6 +159,17 @@ function LayoutContextInner(params: { children: ReactNode }) {
           .clone()
           .json()
           .catch(() => ({} as { message?: string }));
+        // the app view is told, and offered no way to the plans
+        if (isAppView()) {
+          await deleteDialog(
+            message,
+            i18next.t('close', 'Close'),
+            i18next.t('not_available', 'Not available'),
+            undefined,
+            true
+          );
+          return true;
+        }
         if (
           await deleteDialog(
             message,

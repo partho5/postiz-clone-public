@@ -1,6 +1,7 @@
 // Feature: Launches - Calendar & Channels Management Page
 'use client';
 
+import { useAppView } from '@gitroom/helpers/utils/use.app.view';
 import {
   AddProviderButton,
   CustomVariables,
@@ -222,6 +223,7 @@ export const MenuComponent: FC<
   } = props;
   const user = useUser();
   const t = useT();
+  const appView = useAppView();
   const [collected, drag, dragPreview] = useDrag(() => ({
     type: 'menu',
     item: {
@@ -306,10 +308,12 @@ export const MenuComponent: FC<
         totalNonDisabledChannels === user?.totalChannels
           ? {
               'data-tooltip-id': 'tooltip',
-              'data-tooltip-content': t(
-                'channel_disabled_upgrade_plan',
-                'This channel is disabled, please upgrade your plan to enable it.'
-              ),
+              'data-tooltip-content': appView
+                ? t('channel_is_disabled', 'This channel is disabled.')
+                : t(
+                    'channel_disabled_upgrade_plan',
+                    'This channel is disabled, please upgrade your plan to enable it.'
+                  ),
             }
           : {})}
         role="Handle"
