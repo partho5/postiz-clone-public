@@ -89,13 +89,15 @@ export const PlanStepBar: FC<{
 
 // The bar and the sliding steps. The last step is the "front": when it moves (a new round, the result is written) the
 // page slides to it by itself; otherwise the owner moves with the bar or the `nav` each step is given. `upcoming` is
-// the label of a step not reached yet, shown dimmed; `renderStep` draws the body of one step.
+// the label of a step not reached yet, shown dimmed; `renderStep` draws the body of one step. `onFirstBack` is where
+// "back" leads from the first step, when there is something before the flow.
 export const PlanSteps: FC<{
   steps: PlanStep[];
   upcoming: string | null;
   disabled: boolean;
   renderStep: (step: PlanStep, nav: PlanStepNav) => React.ReactNode;
-}> = ({ steps, upcoming, disabled, renderStep }) => {
+  onFirstBack?: () => void;
+}> = ({ steps, upcoming, disabled, renderStep, onFirstBack }) => {
   const front = steps[steps.length - 1].key;
   const [current, setCurrent] = useState(front);
   const [leaving, setLeaving] = useState<string | null>(null);
@@ -159,7 +161,7 @@ export const PlanSteps: FC<{
           const isCurrent = step.key === current;
           const isLeaving = step.key === leaving;
           const nav = {
-            back: index > 0 ? () => go(steps[index - 1].key) : undefined,
+            back: index > 0 ? () => go(steps[index - 1].key) : onFirstBack,
             next:
               index < steps.length - 1 ? () => go(steps[index + 1].key) : undefined,
           };

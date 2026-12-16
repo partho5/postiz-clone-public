@@ -54,7 +54,8 @@ export class AuthTokenController {
   ) {}
 
   // Signs in with an email one-time code, a Google ID token or the code of a web handoff link, or
-  // refreshes a session, and answers with the token pair (a handoff also names the page to open).
+  // refreshes a session, and answers with the token pair (a handoff also names the page to open). A code or
+  // a Google ID token for an address with no user creates one and answers with the `onboarding` header.
   @Post('/')
   @HttpCode(200)
   async token(
@@ -84,23 +85,42 @@ export class AuthTokenController {
       }
       return otpPair;
     }
+    if (body.grant_type === 'google_id_token') {
+      // only the token check runs inside `attempt`: the one-time-code service takes the same sign-in lock of
+      // the address, so a call to it from inside would wait on itself for ever
+      const identity = await this.attempt(ip, 'sign_in', () =>
+        this._grantsService.googleIdToken(body.id_token!)
+      );
+      // the Google account's own user, else the user of the address Google verified, as on the website
+      const { userId, created } = identity.user
+        ? { userId: identity.user.id, created: false }
+        : await this._emailOtpService.signInVerified(
+            identity.verified!.email,
+            ip,
+            {
+              name: identity.verified!.name,
+              lastName: identity.verified!.lastName,
+            }
+          );
+      const googlePair = await this._tokenService.issue(userId, device);
+      await this.linkDevice(deviceId, userId);
+      setSessionCookies(response, googlePair);
+      if (created) {
+        response.header('onboarding', 'true');
+      }
+      return googlePair;
+    }
     const pair = await this.attempt(
       ip,
-      body.grant_type === 'refresh_token' ? 'refresh' : 'sign_in',
+      'refresh',
       async () => {
-        if (body.grant_type === 'refresh_token') {
-          const refreshToken = body.refresh_token || req.cookies?.refresh;
-          if (!refreshToken) {
-            throw new InvalidGrantException();
-          }
-          return this._tokenService.refresh(refreshToken, device);
+        const refreshToken = body.refresh_token || req.cookies?.refresh;
+        if (!refreshToken) {
+          throw new InvalidGrantException();
         }
-        const user = await this._grantsService.googleIdToken(body.id_token!);
-        const googlePair = await this._tokenService.issue(user.id, device);
-        await this.linkDevice(deviceId, user.id);
-        return googlePair;
+        return this._tokenService.refresh(refreshToken, device);
       },
-      body.grant_type === 'refresh_token' ? response : undefined
+      response
     );
     setSessionCookies(response, pair);
     return pair;

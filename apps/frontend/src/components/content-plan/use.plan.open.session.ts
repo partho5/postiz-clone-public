@@ -12,7 +12,8 @@ export const openPlanSessionKey = (kind: string) =>
   `/content-plan/sessions/open?kind=${encodeURIComponent(kind)}`;
 
 // The latest open session of this kind, or null when there is none (the server then answers 200 with an empty body).
-export const useOpenPlanSession = (kind: string) => {
+// Nothing is loaded while `kind` is null.
+export const useOpenPlanSession = (kind: string | null) => {
   const fetch = useFetch();
   // Reads the open session; a refused or failed answer becomes an error so SWR never holds it as data.
   const load = useCallback(
@@ -27,5 +28,8 @@ export const useOpenPlanSession = (kind: string) => {
     [fetch]
   );
 
-  return useSWR<PlanSessionView | null>(openPlanSessionKey(kind), load);
+  return useSWR<PlanSessionView | null>(
+    kind ? openPlanSessionKey(kind) : null,
+    load
+  );
 };

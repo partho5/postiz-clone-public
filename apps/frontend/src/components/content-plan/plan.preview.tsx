@@ -79,13 +79,6 @@ const PlanFactsText: FC<{ facts: PlanFacts }> = ({ facts }) => {
         value={facts.objections}
       />
       <Fact label={t('plan_fact_tone', 'Tone')} value={facts.tone} />
-      <Fact
-        label={t('plan_fact_length', 'Video length')}
-        value={t('plan_seconds', {
-          defaultValue: '{{seconds}} seconds',
-          seconds: facts.videoSeconds,
-        })}
-      />
     </div>
   );
 };
@@ -189,10 +182,15 @@ export const PlanPreview: FC<{
               defaultValue: '{{videos}} videos a week',
               videos: videosPerWeek,
             })}
+            {' · '}
+            {t('plan_seconds', {
+              defaultValue: '{{seconds}} seconds',
+              seconds: proposal.facts.videoSeconds,
+            })}
           </div>
         </PlanSection>
 
-        <PlanSection title={t('plan_about_business', 'About your business')}>
+        <PlanSection title={t('plan_about_title', 'About your business')}>
           <PlanFactsText facts={proposal.facts} />
         </PlanSection>
 

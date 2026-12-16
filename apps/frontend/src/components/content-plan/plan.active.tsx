@@ -1,14 +1,13 @@
 'use client';
 
 // Content plan: the running plan. This week with its videos, what to do when something happens, the coming weeks, and the
-// settings of the plan (direction, videos per week, facts) with the way to start over.
+// settings of the plan (direction, videos per week, video length) with the way to start over.
 import React, { FC, useCallback } from 'react';
 import { Button } from '@gitroom/react/form/button';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { PLAN_OUTLINE_BUTTON } from '@gitroom/frontend/components/content-plan/plan.parts';
 import { PlanDirection } from '@gitroom/frontend/components/content-plan/plan.direction';
-import { PlanFactsEditor } from '@gitroom/frontend/components/content-plan/plan.facts';
 import { PlanThisWeek } from '@gitroom/frontend/components/content-plan/plan.this.week';
 import { PlanUpcoming } from '@gitroom/frontend/components/content-plan/plan.upcoming';
 import { PlanUrgent } from '@gitroom/frontend/components/content-plan/plan.urgent';
@@ -19,7 +18,10 @@ import { PlanView } from '@gitroom/nestjs-libraries/dtos/content-plan/content.pl
 
 // "Start over": after the owner confirms, the plan goes back to the setup. The current week stays until a new plan is
 // confirmed.
-const PlanStartOver: FC<{ plan: PlanView }> = ({ plan }) => {
+const PlanStartOver: FC<{ plan: PlanView; onStartOver: () => void }> = ({
+  plan,
+  onStartOver,
+}) => {
   const t = useT();
   const { send, pending } = usePlanRequest();
 
@@ -36,8 +38,10 @@ const PlanStartOver: FC<{ plan: PlanView }> = ({ plan }) => {
     ) {
       return;
     }
-    await send('POST', '/content-plan/reset');
-  }, [send, t]);
+    if (await send('POST', '/content-plan/reset')) {
+      onStartOver();
+    }
+  }, [onStartOver, send, t]);
 
   return (
     <div className="flex">
@@ -54,7 +58,10 @@ const PlanStartOver: FC<{ plan: PlanView }> = ({ plan }) => {
 };
 
 // The page of a confirmed plan. A member who cannot change the plan sees the same, without the buttons that change it.
-export const PlanActive: FC<{ plan: PlanView }> = ({ plan }) => {
+export const PlanActive: FC<{ plan: PlanView; onStartOver: () => void }> = ({
+  plan,
+  onStartOver,
+}) => {
   const { data: week, error } = usePlanCurrentWeek();
   const t = useT();
 
@@ -71,8 +78,9 @@ export const PlanActive: FC<{ plan: PlanView }> = ({ plan }) => {
       <PlanUpcoming plan={plan} />
       <PlanDirection plan={plan} />
       <PlanVideos plan={plan} />
-      <PlanFactsEditor plan={plan} />
-      {plan.canEdit && <PlanStartOver plan={plan} />}
+      {plan.canEdit && (
+        <PlanStartOver plan={plan} onStartOver={onStartOver} />
+      )}
     </div>
   );
 };

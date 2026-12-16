@@ -1,8 +1,9 @@
 'use client';
 
 // Content plan: the small pieces the setup, the preview and the running plan share.
-import React, { FC } from 'react';
+import React, { ComponentProps, FC, useLayoutEffect, useRef } from 'react';
 import { Button } from '@gitroom/react/form/button';
+import { Textarea } from '@gitroom/react/form/textarea';
 import Spinner from '@gitroom/frontend/components/layout/loading';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 
@@ -35,6 +36,43 @@ export const PlanSection: FC<{ title: string; children: React.ReactNode }> = ({
     {children}
   </div>
 );
+
+// A text box that grows with what is in it, so a long answer is read whole. A box in a hidden tab has no size yet, so it
+// is measured again when its width changes (shown, or the window resized).
+export const PlanGrowingText: FC<ComponentProps<typeof Textarea>> = (props) => {
+  const wrap = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const box = wrap.current?.querySelector('textarea');
+    if (!box) {
+      return;
+    }
+    const fit = () => {
+      box.style.height = 'auto';
+      if (box.scrollHeight) {
+        box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+      }
+    };
+    fit();
+    let width = box.offsetWidth;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (box.offsetWidth !== width) {
+        width = box.offsetWidth;
+        frame = requestAnimationFrame(fit);
+      }
+    });
+    observer.observe(box);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [props.value]);
+  return (
+    <div ref={wrap}>
+      <Textarea {...props} />
+    </div>
+  );
+};
 
 // The primary and the lower-priority button of the page: one purple family (a soft gradient, and an outline).
 export const PLAN_PRIMARY_BUTTON =

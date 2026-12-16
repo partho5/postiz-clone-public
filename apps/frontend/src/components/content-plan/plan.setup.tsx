@@ -6,12 +6,12 @@
 import React, { FC, useCallback, useState } from 'react';
 import { useSWRConfig } from 'swr';
 import { Button } from '@gitroom/react/form/button';
-import { Textarea } from '@gitroom/react/form/textarea';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import {
   PLAN_PRIMARY_BUTTON,
   PlanChangeNote,
   PlanFailed,
+  PlanGrowingText,
   PlanThinking,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import { PlanRoundForm } from '@gitroom/frontend/components/content-plan/plan.round.form';
@@ -37,7 +37,7 @@ const ABOUT_MAX = 2000;
 
 // The guided questions of the first step, in the order a new owner answers them. `business` is the session's first text;
 // the others go with it as the setup's `about` option. Only `business` and `audience` must be filled to start.
-const ABOUT_QUESTIONS: {
+export const ABOUT_QUESTIONS: {
   key: 'business' | (typeof PLAN_ABOUT_KEYS)[number];
   label: string;
   example: string;
@@ -144,7 +144,7 @@ export const PlanStartStep: FC<{
         )}
       </div>
       {ABOUT_QUESTIONS.map((question) => (
-        <Textarea
+        <PlanGrowingText
           key={question.key}
           label={`${t(`plan_about_${question.key}`, question.label)}${question.required ? ' *' : ''}`}
           name={`planAbout_${question.key}`}
