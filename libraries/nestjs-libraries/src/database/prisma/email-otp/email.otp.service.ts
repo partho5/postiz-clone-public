@@ -27,6 +27,14 @@ const CODE_FORMAT = /^\d{6}$/;
 // The address as every comparison and lookup uses it: trimmed and lower-cased.
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
+// The one address an app store reviewer, who cannot receive mail, signs in with, and its fixed code; null (the
+// feature is off) unless both are set and the code is six digits. Read on every call.
+const reviewSignIn = () => {
+  const email = normalizeEmail(process.env.REVIEW_SIGNIN_EMAIL || '');
+  const code = process.env.REVIEW_SIGNIN_CODE || '';
+  return email && CODE_FORMAT.test(code) ? { email, code } : null;
+};
+
 // The name a sign-in provider shared for an address, given to the user that address signs in as.
 export interface EmailOtpProfile {
   name?: string;
@@ -79,6 +87,11 @@ export class EmailOtpService {
       throw new AuthRateLimitedException(claim.retryAfterSeconds);
     }
 
+    // The reviewer's code is fixed: none is made or mailed
+    if (reviewSignIn()?.email === address) {
+      return;
+    }
+
     if (!(await this.mayReceiveCode(address))) {
       return;
     }
@@ -119,7 +132,12 @@ export class EmailOtpService {
     return underAttemptLock(clientIp, 'sign_in', async () => {
       await this._attemptLimiter.assertAllowed(clientIp, 'sign_in');
       const address = normalizeEmail(email);
-      if (!(await this.consumeCode(address, code))) {
+      const review = reviewSignIn();
+      const right =
+        review?.email === address
+          ? this.sameText(review.code, code)
+          : await this.consumeCode(address, code);
+      if (!right) {
         await this._attemptLimiter.recordFailure(clientIp, 'sign_in');
         throw new InvalidGrantException();
       }
@@ -235,8 +253,13 @@ export class EmailOtpService {
 
   // Whether the code hashes to the stored value, compared in constant time.
   private matches(stored: string, address: string, code: string): boolean {
-    const given = Buffer.from(this.hashCode(address, code));
-    const expected = Buffer.from(stored);
-    return given.length === expected.length && timingSafeEqual(given, expected);
+    return this.sameText(stored, this.hashCode(address, code));
+  }
+
+  // Whether two strings are equal, compared in constant time.
+  private sameText(expected: string, given: string): boolean {
+    const a = Buffer.from(given);
+    const b = Buffer.from(expected);
+    return a.length === b.length && timingSafeEqual(a, b);
   }
 }

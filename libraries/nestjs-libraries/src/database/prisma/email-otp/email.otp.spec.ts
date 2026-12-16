@@ -99,6 +99,8 @@ describeDb('api.email-otp (Postgres, Redis, stand-in Mailgun)', () => {
     'OTP_RESEND_COOLDOWN_SECONDS',
     'AUTH_FAIL_LIMIT',
     'AUTH_FAIL_WINDOW_SECONDS',
+    'REVIEW_SIGNIN_EMAIL',
+    'REVIEW_SIGNIN_CODE',
   ];
 
   // Builds the code service and everything it uses on the given database connection, with the real
@@ -238,6 +240,8 @@ describeDb('api.email-otp (Postgres, Redis, stand-in Mailgun)', () => {
       'OTP_RESEND_COOLDOWN_SECONDS',
       'AUTH_FAIL_LIMIT',
       'AUTH_FAIL_WINDOW_SECONDS',
+      'REVIEW_SIGNIN_EMAIL',
+      'REVIEW_SIGNIN_CODE',
     ]) {
       delete process.env[name];
     }
@@ -1578,6 +1582,83 @@ describeDb('api.email-otp (Postgres, Redis, stand-in Mailgun)', () => {
         await signIn(email(), ip);
 
         expect(await failures(ip)).toBe(0);
+      });
+    });
+
+    describe('reviewer sign-in with a fixed code', () => {
+      const FIXED = '482913';
+
+      // Turns the feature on for a new address and answers it.
+      const review = (code = FIXED) => {
+        const to = email();
+        process.env.REVIEW_SIGNIN_EMAIL = to;
+        process.env.REVIEW_SIGNIN_CODE = code;
+        return to;
+      };
+
+      it('a request for the address answers 204, mails nothing and stores no usable code', async () => {
+        const to = review();
+        const res = await requestCode(to);
+
+        expect(res.status).toBe(204);
+        expect(mails).toHaveLength(0);
+        const rows = await rowsOf(to);
+        expect(rows).toHaveLength(1);
+        expect(rows[0].codeHash).toBe('');
+      });
+
+      it('requests for the address are still limited', async () => {
+        process.env.OTP_REQUEST_LIMIT = '1';
+        const to = review();
+        await requestCode(to);
+
+        expect((await requestCode(to)).status).toBe(429);
+      });
+
+      it('the fixed code signs the address in, again and again, also with other capitals', async () => {
+        const to = review();
+
+        const first = await grant(to, FIXED);
+        const second = await grant(` ${to.toUpperCase()} `, FIXED);
+
+        expect(first.status).toBe(200);
+        expect(second.status).toBe(200);
+        expect(await worker.user.count({ where: { email: to } })).toBe(1);
+      });
+
+      it('a wrong code is INVALID_GRANT and a sign_in failure of the client address', async () => {
+        const to = review();
+        const ip = address();
+        const res = await grant(to, wrongCode(FIXED), ip);
+
+        expect(res.status).toBe(401);
+        expect(res.body).toEqual(INVALID);
+        expect(await failures(ip)).toBe(1);
+      });
+
+      it('the fixed code does not sign in any other address', async () => {
+        review();
+
+        expect((await grant(email(), FIXED)).status).toBe(401);
+      });
+
+      it.each([
+        ['no code', ''],
+        ['five digits', '48291'],
+        ['seven digits', '4829130'],
+        ['letters', '48291a'],
+      ])('is off with %s: the address is mailed a code like any other', async (_name, code) => {
+        const to = review(code);
+        await requestCode(to);
+
+        expect(mails).toHaveLength(1);
+        expect((await grant(to, codeFor(to))).status).toBe(200);
+      });
+
+      it('is off with no address set: the fixed code alone signs nothing in', async () => {
+        process.env.REVIEW_SIGNIN_CODE = FIXED;
+
+        expect((await grant(email(), FIXED)).status).toBe(401);
       });
     });
 

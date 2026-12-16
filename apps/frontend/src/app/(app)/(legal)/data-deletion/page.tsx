@@ -1,6 +1,8 @@
 // Legal pages: the public data-deletion instructions page.
 import type { Metadata } from 'next';
 import {
+  ANDROID_APP_LISTING_NAME,
+  ANDROID_APP_NAME,
   PRODUCT_CONTACT_EMAIL,
   PRODUCT_NAME,
   PRODUCT_OPERATOR,
@@ -18,10 +20,25 @@ export default function DataDeletionPage() {
       <h1 className="text-[28px] font-semibold">Data deletion</h1>
       <p>
         {PRODUCT_NAME} is run by {PRODUCT_OPERATOR}. This page explains how to
-        have your account and data deleted.
+        have your account and data deleted. It covers the website and the
+        Android app listed on Google Play as {ANDROID_APP_LISTING_NAME} and
+        shown on the phone as {ANDROID_APP_NAME}, which use the same{' '}
+        {PRODUCT_NAME} account.
       </p>
       <section className="flex flex-col gap-[8px]">
-        <h2 className="text-[20px] font-semibold">Delete your account in the app</h2>
+        <h2 className="text-[20px] font-semibold">
+          Delete your account in the Android app
+        </h2>
+        <ol className="list-decimal ps-[24px] flex flex-col gap-[4px]">
+          <li>Open {ANDROID_APP_NAME} and sign in.</li>
+          <li>Open the menu and choose Account.</li>
+          <li>Choose Delete account, then Delete permanently.</li>
+        </ol>
+      </section>
+      <section className="flex flex-col gap-[8px]">
+        <h2 className="text-[20px] font-semibold">
+          Delete your account on the website
+        </h2>
         <ol className="list-decimal ps-[24px] flex flex-col gap-[4px]">
           <li>Sign in to {PRODUCT_NAME}.</li>
           <li>Open Settings and then the Global Settings tab.</li>
@@ -37,8 +54,8 @@ export default function DataDeletionPage() {
           </a>{' '}
           from the email address of the account and ask for it to be deleted. The
           operator will confirm by reply once it is done. You can also ask in the
-          same email for the uploaded media and balance records, which the
-          in-app action does not remove.
+          same email for the uploaded media, balance records, transcripts and AI
+          records, which deleting the account yourself does not remove.
         </p>
       </section>
       <section className="flex flex-col gap-[8px]">
@@ -46,8 +63,7 @@ export default function DataDeletionPage() {
         <ul className="list-disc ps-[24px] flex flex-col gap-[4px]">
           <li>
             PayPal subscriptions of the workspaces you own are cancelled before
-            anything else. A subscription bought in a mobile app is not
-            cancelled by this; cancel it in the app store.
+            anything else, including a plan bought from the Android app.
           </li>
           <li>
             Your sign-in is ended. Your email address, name, provider id and
@@ -70,6 +86,16 @@ export default function DataDeletionPage() {
             The workspaces you own are marked deleted and their posts are marked
             deleted and no longer shown or published; the post content, uploaded
             media and balance records are kept and are not removed by this action.
+          </li>
+          <li>
+            Also kept and not removed by this action: the transcripts of your
+            recordings, the records of how AI edits were made, what you entered
+            for content plans and instant video plans, and the counts of free
+            video plans, free tool recordings and free AI edits with the device
+            id, so that free uses are not given twice.
+          </li>
+          <li>
+            Recordings and topics on your phone stay on the phone.
           </li>
           <li>
             The names, identifiers and access tokens of your connected channels
