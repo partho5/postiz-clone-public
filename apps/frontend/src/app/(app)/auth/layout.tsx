@@ -48,16 +48,16 @@ export default async function AuthLayout({
   return (
     <MantineWrapper>
       <Toaster />
-      <div className="bg-[#0E0E0E] flex flex-1 p-[12px] gap-[12px] min-h-screen w-screen text-white">
+      <div className="bg-newBgColor flex flex-1 p-[12px] gap-[12px] min-h-screen w-screen text-newTextColor">
         {/*<style>{`html, body {overflow-x: hidden;}`}</style>*/}
         <ReturnUrlComponent />
-        <div data-auth-form className="flex flex-col py-[40px] px-[20px] flex-1 lg:w-[600px] lg:flex-none rounded-[12px] text-white p-[12px] bg-[#1A1919]">
-          <div className="w-full max-w-[440px] mx-auto justify-center gap-[20px] h-full flex flex-col text-white">
+        <div data-auth-form className="flex flex-col py-[40px] px-[20px] flex-1 lg:w-[600px] lg:flex-none rounded-[12px] text-newTextColor p-[12px] bg-newBgColorInner">
+          <div className="w-full max-w-[440px] mx-auto justify-center gap-[20px] h-full flex flex-col text-newTextColor">
             <LogoTextComponent />
             <div className="flex">{children}</div>
           </div>
         </div>
-        <div className="relative overflow-hidden rounded-[12px] bg-[#121212] flex-1 pt-[88px] px-[20px] pb-[40px] hidden lg:flex flex-col items-center">
+        <div className="relative overflow-hidden rounded-[12px] bg-newBgColorInner flex-1 pt-[88px] px-[20px] pb-[40px] hidden lg:flex flex-col items-center">
           <style>{SIDE_CSS}</style>
           <div className="nany-art" aria-hidden="true">
             <div className="nany-ripple nany-r1" />
@@ -70,18 +70,18 @@ export default async function AuthLayout({
             {PRODUCT_NAME}
           </div>
           <div className="relative z-[1] w-full max-w-[480px] mt-[64px] flex flex-col gap-[28px]">
-            <p className="text-[24px] text-white/55 leading-[1.4]">
+            <p className="text-[24px] text-newTextColor/55 leading-[1.4]">
               {t(
                 'auth_side_problem',
                 'Other scheduling tools let you schedule posts. But building your brand with them is your job.'
               )}
             </p>
-            <div className="h-[1px] w-[64px] bg-white/25" />
+            <div className="h-[1px] w-[64px] bg-newTextColor/25" />
             <div className="flex flex-col gap-[12px]">
-              <p className="text-[32px] font-semibold leading-[1.2] text-[#37b6fe]">
+              <p className="text-[32px] font-semibold leading-[1.2] text-[#0369a1] dark:text-[#37b6fe]">
                 {t('auth_side_promise', 'Nany Social takes that job.')}
               </p>
-              <p className="text-[20px] text-white/80 leading-[1.5]">
+              <p className="text-[20px] text-newTextColor/80 leading-[1.5]">
                 {t(
                   'auth_side_how',
                   'It gives you what actually builds a brand on social media. Especially through its Face Branding mobile app.'
@@ -90,12 +90,12 @@ export default async function AuthLayout({
             </div>
             {/* "Every platform is crowded." section: HIDDEN for now, not removed (owner, 2026-12-09). Remove the
                 `hidden` classes on the line and the box to show it again. */}
-            <hr className="hidden w-full border-0 border-t border-white/15 m-0" />
+            <hr className="hidden w-full border-0 border-t border-newTextColor/15 m-0" />
             <div className="hidden flex flex-col gap-[8px] rounded-[12px] border-l-[4px] border-[#f5b13d] bg-[#f5b13d]/10 px-[20px] py-[18px]">
               <p className="text-[24px] font-semibold leading-[1.3]">
                 {t('auth_side_crowded', 'Every platform is crowded.')}
               </p>
-              <p className="text-[18px] text-white/85 leading-[1.5]">
+              <p className="text-[18px] text-newTextColor/85 leading-[1.5]">
                 {t(
                   'auth_side_adds_up',
                   'But a little audience from each platform adds up - and that total keeps you ahead of your competitors.'
