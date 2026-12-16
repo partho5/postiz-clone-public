@@ -2,6 +2,7 @@
 import { withSentryConfig } from '@sentry/nextjs';
 
 // The app view (`?app=1`) is not sent to the public website's prices
+/** @type {import('next/dist/lib/load-custom-routes').RouteHas} */
 const APP_VIEW_QUERY = { type: 'query', key: 'app', value: '1' };
 
 /** @type {import('next').NextConfig} */

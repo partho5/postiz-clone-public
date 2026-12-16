@@ -60,9 +60,9 @@ export default function TermsPage() {
       <section className="flex flex-col gap-[8px]">
         <h2 className="text-[20px] font-semibold">Payments and refunds</h2>
         <p>
-          Payments are taken by PayPal; subscriptions bought in a mobile app are
-          handled by the app store. There are no cash refunds. A video that was
-          already used for a finished edit is not returned.
+          Payments are taken by PayPal. Nothing is sold in the mobile app: plans
+          and videos are bought on the website. There are no cash refunds. A
+          video that was already used for a finished edit is not returned.
         </p>
       </section>
       <section className="flex flex-col gap-[8px]">
