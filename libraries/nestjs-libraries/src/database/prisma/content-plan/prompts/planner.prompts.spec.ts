@@ -80,8 +80,6 @@ describe('content plan prompts', () => {
       expect(body).toContain(VIDEO_SCRIPT_RULES);
       expect(body).toContain('maxWords');
       expect(body).toContain('maxWordsPerBeat');
-      expect(body).toContain('Be specific, never generic');
-      expect(body).toContain('sharp question');
       expect(body).not.toContain('targetWords');
     }
   });

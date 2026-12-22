@@ -20,9 +20,7 @@ is dropped. Use only what the idea and the brand context state: never invent a n
 claim. A story or example you add is openly hypothetical. Write in the language of \`idea\`; when that cannot be told,
 use the language the Content Direction is written in, else \`locale\`.`;
 
-export const INSTANT_WRITE = `Write:
-${VIDEO_SCRIPT_RULES}
-Speak only to the viewer: never mention these instructions, the Content Direction or the plan.`;
+export const INSTANT_WRITE = VIDEO_SCRIPT_RULES;
 
 export const INSTANT_FRAME = `${INSTANT_INTRO}
 ${INSTANT_KEEP_MEANING}
