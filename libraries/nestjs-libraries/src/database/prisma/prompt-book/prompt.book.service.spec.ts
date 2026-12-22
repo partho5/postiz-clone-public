@@ -13,7 +13,7 @@ import { PromptBookRepository } from '@gitroom/nestjs-libraries/database/prisma/
 import { PromptBookService } from '@gitroom/nestjs-libraries/database/prisma/prompt-book/prompt.book.service';
 import {
   PROMPT_BOOK_DEFAULTS,
-  LEGACY_PROMPT_BOOK_MODEL,
+  LEGACY_PROMPT_BOOK_MODELS,
   PROMPT_BOOK_MODEL,
 } from '@gitroom/nestjs-libraries/database/prisma/prompt-book/prompt.book.defaults';
 import { AUTO_DEFAULTS } from '@gitroom/nestjs-libraries/integrations/auto.publish.defaults';
@@ -210,12 +210,17 @@ describeDb('ai.video-captions: PromptBookService (Postgres)', () => {
         await service().seed();
       });
 
-      it('moves a prompt still on the model of before Muse to the starting model, and leaves any other model alone', async () => {
+      it('moves prompts still on an earlier starting model to the current starting model, and leaves any other model alone', async () => {
         const { userId } = await newWorkspace();
         await service().saveDefault(userId, {
           key: 'captions.text.nostr',
           body: 'Old model text',
-          model: LEGACY_PROMPT_BOOK_MODEL,
+          model: LEGACY_PROMPT_BOOK_MODELS[0],
+        });
+        await service().saveDefault(userId, {
+          key: 'captions.text.gmb',
+          body: 'Stopped Muse text',
+          model: LEGACY_PROMPT_BOOK_MODELS[1],
         });
         await service().saveDefault(userId, {
           key: 'captions.text.mastodon',
@@ -226,9 +231,15 @@ describeDb('ai.video-captions: PromptBookService (Postgres)', () => {
         const moved = await service().moveLegacyModel();
 
         expect(moved).toContain('captions.text.nostr');
+        expect(moved).toContain('captions.text.gmb');
         expect(moved).not.toContain('captions.text.mastodon');
         expect(await storedDefault('captions.text.nostr')).toMatchObject({
           body: 'Old model text',
+          model: PROMPT_BOOK_MODEL,
+          createdById: null,
+        });
+        expect(await storedDefault('captions.text.gmb')).toMatchObject({
+          body: 'Stopped Muse text',
           model: PROMPT_BOOK_MODEL,
           createdById: null,
         });
@@ -239,7 +250,11 @@ describeDb('ai.video-captions: PromptBookService (Postgres)', () => {
         expect(await service().moveLegacyModel()).toEqual([]);
 
         await worker.promptDefault.deleteMany({
-          where: { key: { in: ['captions.text.nostr', 'captions.text.mastodon'] } },
+          where: {
+            key: {
+              in: ['captions.text.nostr', 'captions.text.gmb', 'captions.text.mastodon'],
+            },
+          },
         });
         await service().seed();
       });

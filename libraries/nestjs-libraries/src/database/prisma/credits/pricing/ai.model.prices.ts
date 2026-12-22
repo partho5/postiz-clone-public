@@ -15,13 +15,15 @@ export interface AiModelPrice {
 }
 
 // The day the prices below were checked on the providers' own pages.
-export const AI_MODEL_PRICES_CHECKED = '2026-12-13';
+export const AI_MODEL_PRICES_CHECKED = '2026-12-22';
 
-// Checked: Anthropic (the claude-api price table) and OpenAI (developers.openai.com model pages). Cloudflare Workers AI
-// (Clef) and ElevenLabs (Scribe v2): the prices the owner gave on 2026-12-13. Clef is billed on input tokens only.
-// Not listed (no confirmed price): muse-spark-1.3-contributor and muse-voice-transcribe-1.0 (Meta), clef-windows
+// Checked: Anthropic (the claude-api price table), OpenAI (developers.openai.com model pages), and Meta (dev.meta.ai,
+// muse-ember-1.1 checked 2026-12-22). Cloudflare Workers AI (Clef) and ElevenLabs (Scribe v2): the prices the owner
+// gave on 2026-12-13. Clef is billed on input tokens only.
+// Not listed (no confirmed price): muse-voice-transcribe-1.0 (Meta), clef-windows
 // (Cloudflare), chatgpt-image-latest, gpt-5.2 and gpt-4o-2024-08-06 (OpenAI tools).
 export const AI_MODEL_PRICES: Record<string, AiModelPrice> = {
+  'muse-ember-1.1': { provider: 'meta', inputPerM: 0.07, outputPerM: 0.35, cachedInputPerM: 0.002 },
   // Claude Haiku 5.5: prompts up to 100K tokens (the edit's prompts are far below it). No cache-read price was listed.
   'claude-haiku-5-5': { provider: 'anthropic', inputPerM: 0.1, outputPerM: 0.5 },
   'claude-sonnet-5-5': { provider: 'anthropic', inputPerM: 2, outputPerM: 10, cachedInputPerM: 0.1 },

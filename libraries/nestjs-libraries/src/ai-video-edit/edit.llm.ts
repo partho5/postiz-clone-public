@@ -28,7 +28,7 @@ export const splitSystem = (
 
 export type EditLlmProvider = 'openai' | 'anthropic' | 'meta';
 
-// The reasoning effort of a call: `low` for the cheap model, `high` for Muse Spark and Claude Haiku 5.5.
+// The reasoning effort of a call: `low` for the cheap model, `high` for Muse Ember and Claude Haiku 5.5.
 export type EditLlmEffort = 'low' | 'medium' | 'high';
 
 export interface EditLlmOption {
@@ -40,7 +40,7 @@ export interface EditLlmOption {
 // The models a decision can run on. AI_EDIT_DECISION_MODEL (and the writer and icon picker variables) take any of them
 // by name; a name that is not listed still runs, see `resolveEditLlm`.
 export const EDIT_LLM_OPTIONS: EditLlmOption[] = [
-  { model: 'muse-spark-1.3-contributor', provider: 'meta', effort: 'high' },
+  { model: 'muse-ember-1.1', provider: 'meta', effort: 'high' },
   { model: 'claude-haiku-5-5', provider: 'anthropic', effort: 'high' },
   { model: 'claude-sonnet-5-5', provider: 'anthropic', effort: 'medium' },
   { model: 'gpt-5-nano', provider: 'openai', effort: 'low' },
@@ -48,7 +48,7 @@ export const EDIT_LLM_OPTIONS: EditLlmOption[] = [
 
 // THE SWITCH: the model of every AI edit decision (writer, icon picker, director). One of the models above, e.g.
 // 'claude-haiku-5-5' or 'claude-sonnet-5-5'. AI_EDIT_DECISION_MODEL overrides it without a code change.
-export const EDIT_DECISION_MODEL = 'muse-spark-1.3-contributor';
+export const EDIT_DECISION_MODEL = 'muse-ember-1.1';
 // Used only when the switch came from EDIT_DECISION_MODEL (no env var) and its provider has no key.
 export const EDIT_FALLBACK_MODEL = 'claude-haiku-5-5';
 

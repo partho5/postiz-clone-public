@@ -153,13 +153,13 @@ export default function PrivacyPage() {
           <li>
             AI post text: the transcript, your brand voice notes and any text you
             typed for the post go to the AI model the operator has chosen to
-            write it: by default Meta (Muse Spark), with Anthropic (Claude) when
+            write it: by default Meta (Muse Ember), with Anthropic (Claude) when
             that model cannot write it.
           </li>
           <li>
             Instant video plan and weekly plan: what you type about your idea and
             your business, and your answers to the questions, go to Meta (Muse
-            Spark) to write the plan. Changes you make in the app to the topics
+            Ember) to write the plan. Changes you make in the app to the topics
             of an instant video in your weekly plan are sent back to your
             account.
           </li>
@@ -233,19 +233,14 @@ export default function PrivacyPage() {
             AI captions, AI post text and AI editing: ElevenLabs receives the
             sound of your recording to turn it into text, and the stored sound is
             deleted once it is transcribed. The transcript is kept to analyse and
-            improve the AI. By default Meta (Muse Spark), or Anthropic (Claude)
+            improve the AI. By default Meta (Muse Ember), or Anthropic (Claude)
             when that model cannot, receives the transcript to write captions and
             post text. For AI editing, Anthropic, Cloudflare Workers AI, Pexels
             and IconScout receive what is listed under The Android app.
           </li>
           <li>
-            Content plan and instant video plan: Meta (Muse Spark) receives the
+            Content plan and instant video plan: Meta (Muse Ember) receives the
             business details and ideas you enter there.
-          </li>
-          <li>
-            The Meta model used for plans, and by default for captions and post
-            text, is a &quot;contributor&quot; model: Meta may use what is sent
-            to it to improve its models.
           </li>
           <li>
             Google Play Integrity: Google checks requests for free video plans,

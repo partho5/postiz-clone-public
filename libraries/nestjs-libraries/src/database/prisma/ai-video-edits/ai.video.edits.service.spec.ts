@@ -1003,7 +1003,7 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(edit.texts.icon_queries.h1).toBe('clock');
       expect(texts(edit.plan)).toContain('Stop wasting hours');
       const [option, messages] = h.editLlm.writeEditTexts.mock.calls[0];
-      // the option the environment chain gives (the default is Muse Spark at high effort, see edit.llm.spec)
+      // the option the environment chain gives (the default is Muse Ember at high effort, see edit.llm.spec)
       expect(option).toEqual(writerEditLlm());
       expect(messages[1].content).toContain('Bold and warm');
       expect(messages[1].content).toContain('cheap');
@@ -1335,7 +1335,7 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       await standard(h);
       h.editLlm.directEdit.mockImplementation(async (_option: unknown, _messages: unknown[], usage?: any[]) => {
         usage?.push({
-          model: 'muse-spark-1.3-contributor',
+          model: 'muse-ember-1.1',
           input_tokens: 900,
           output_tokens: 80,
           estimated: false,
@@ -1352,7 +1352,7 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(row.payload).toMatchObject({
         step: 'direct',
         work: `director labels for ${sentences} sentences`,
-        model: 'muse-spark-1.3-contributor',
+        model: 'muse-ember-1.1',
         input_tokens: 900,
         output_tokens: 80,
         total_tokens: 980,
@@ -1368,7 +1368,7 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       const h = build();
       await standard(h);
       h.editLlm.directEdit.mockImplementation(async (_option: unknown, _messages: unknown[], usage?: any[]) => {
-        usage?.push({ model: 'muse-spark-1.3-contributor', input_tokens: 0, output_tokens: 0, estimated: true, latency_ms: 90, ok: false });
+        usage?.push({ model: 'muse-ember-1.1', input_tokens: 0, output_tokens: 0, estimated: true, latency_ms: 90, ok: false });
         throw new Error('refused');
       });
 

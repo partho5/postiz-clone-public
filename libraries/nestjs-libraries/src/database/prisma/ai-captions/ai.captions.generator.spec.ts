@@ -433,13 +433,13 @@ describe('ai.video-captions: the generator', () => {
         body: defaultBody(key.startsWith('captions.frame.') ? key : 'captions.video.default'),
         version: 1,
         source: 'default' as const,
-        model: 'muse-spark-1.3-contributor',
+        model: 'muse-ember-1.1',
         settings: { reasoningEffort: 'minimal' as const },
       }));
       const [out] = await generator.generate('org-1', input([X]));
       expect(writeCaption.mock.calls[0][0]).toMatchObject({ provider: 'meta' });
       expect(writeCaption.mock.calls[0][1]).toBe('minimal');
-      expect(out.model).toBe('muse-spark-1.3-contributor');
+      expect(out.model).toBe('muse-ember-1.1');
     });
 
     it('falls back to Claude Haiku 5.5 at high effort when the first writer fails, and records it', async () => {

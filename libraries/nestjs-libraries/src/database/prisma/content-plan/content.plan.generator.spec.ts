@@ -488,14 +488,14 @@ describe('ContentPlanGenerator', () => {
       ).rejects.toBeInstanceOf(PlanAiFailed);
     });
 
-    it('carries beatsCount and targetWords from the video length, and the slot extras', async () => {
-      const cases: [PlanFacts['videoSeconds'], number, number][] = [
-        [30, 3, 69],
-        [60, 4, 138],
-        [90, 5, 207],
-        [120, 6, 276],
+    it('carries beatsCount, maxWords and maxWordsPerBeat from the video length, and the slot extras', async () => {
+      const cases: [PlanFacts['videoSeconds'], number, number, number][] = [
+        [30, 3, 42, 14],
+        [60, 4, 84, 21],
+        [90, 5, 126, 25],
+        [120, 6, 168, 28],
       ];
-      for (const [seconds, beatsCount, targetWords] of cases) {
+      for (const [seconds, beatsCount, maxWords, maxWordsPerBeat] of cases) {
         const { generator, writePlanPart } = build({
           brief: 'b',
           videos: [video()],
@@ -526,7 +526,8 @@ describe('ContentPlanGenerator', () => {
           videosPerWeek: 1,
           videoSeconds: seconds,
           beatsCount,
-          targetWords,
+          maxWords,
+          maxWordsPerBeat,
           titleMaxChars: LIMITS.title,
         });
       }

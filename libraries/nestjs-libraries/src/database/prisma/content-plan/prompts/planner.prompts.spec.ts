@@ -68,8 +68,19 @@ describe('content plan prompts', () => {
     }
   });
 
-  it('uses the contributor model and has the trust rules', () => {
-    expect(PLANNER_MODEL).toBe('muse-spark-1.3-contributor');
+  it('uses the Muse Ember model and has the trust rules', () => {
+    expect(PLANNER_MODEL).toBe('muse-ember-1.1');
     expect(PLANNER_RULES).toContain('Trust rules:');
+  });
+
+  it('requires concise, specific, direct, universal verbatim scripts in instant, video_set and week frames', () => {
+    for (const key of ['planner.frame.instant', 'planner.frame.video_set', 'planner.frame.week'] as const) {
+      const body = PLANNER_PROMPTS[key].body;
+      expect(body).toContain('maxWords');
+      expect(body).toContain('maxWordsPerBeat');
+      expect(body).toContain('Be specific, never generic');
+      expect(body).toContain('sharp question');
+      expect(body).not.toContain('targetWords');
+    }
   });
 });

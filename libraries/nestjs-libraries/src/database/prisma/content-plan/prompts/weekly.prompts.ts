@@ -24,26 +24,24 @@ videos build on each other. No two titles repeat each other. Never state a fact,
 give.`;
 
 export const WEEK_FRAME = `You write one week of short videos for the owner's business. You get the week idea, the cluster problem,
-\`videosPerWeek\`, \`videoSeconds\`, \`beatsCount\`, \`targetWords\`, \`titleMaxChars\`, the slots (each with an angle, and sometimes a \`carried\`
+\`videosPerWeek\`, \`videoSeconds\`, \`beatsCount\`, \`maxWords\`, \`maxWordsPerBeat\`, \`titleMaxChars\`, the slots (each with an angle, and sometimes a \`carried\`
 item or an \`outlineTitle\`), and sometimes \`urgentNote\` or \`brief\` with \`briefEdited\`.
 First write \`brief\`: 2 to 4 plain sentences about what this week is about, who it helps, and how the videos fit
 together (one video: it carries the whole idea; a few: each stands on its own, never "part 2"; many: they build on
 each other).
 Then write exactly one video per slot, in slot order, following the slot's angle:
-- \`title\`: names what the video is about, plain and specific, a complete phrase (never cut off), does not copy
-  the angle hint's wording, at most \`titleMaxChars\` characters. Keep the slot's \`outlineTitle\` as the title when it has one.
+- \`title\`: specific, complete phrase (never cut off), does not copy the angle hint's wording, at most \`titleMaxChars\` characters. Keep the slot's \`outlineTitle\` as the title when it has one.
 - \`why\`: one line connecting the video to the owner's customers.
 - \`beats\`: exactly \`beatsCount\` items in speaking order, each \`{ hook, say }\`.
-  - \`hook\` is the cue shown on screen for that part: a very short phrase in plain text (no markdown, list markers or
-    line breaks), never a full sentence of the script.
-  - \`say\` is what the speaker says aloud while that hook is on screen: 1 to 3 short sentences of natural speech,
-    not written prose.
-  - All the \`say\` texts of one video together should take about \`videoSeconds\` seconds to speak at a calm pace,
-    which is about \`targetWords\` words in total. This is an estimate: for a language that is not written with
-    spaces between words, aim for the same spoken time.
-  - The first \`say\` opens with a line that grabs attention in the first 3 seconds by naming the viewer's problem,
-    not the speaker.
-- \`closingLine\`: one natural call to action, not salesy.
+  - \`hook\`: very short plain-text screen cue (no markdown, list markers or line breaks), not a full sentence. Sets up tension; \`say\` pays it off.
+  - \`say\`: exact words spoken verbatim on camera to "you". Prefer 1 short sentence (max 2), under \`maxWordsPerBeat\` words. Natural speech, not written prose or bullet fragments.
+  - Be specific, never generic: name the exact cause, action or detail — never vague advice, filler, hype, clickbait or lecturing.
+  - Be direct and confident: give clear instructions ("do this", "stop doing that"), not hedged wording ("maybe try", "it is better to", "could help"). Never promise results or invent claims.
+  - Use plain, universal words and simple sentences anyone worldwide understands; no idioms or slang.
+  - One distinct point per beat; never repeat or recap. Open Beat 1 on the real cause, a wrong assumption, or a sharp question that sparks instant recognition (not the speaker). Connect cause to fix so the viewer trusts the speaker; where it fits, name what to skip.
+  - Do not add a story unless the slot's angle asks for one; if used, keep it to one short hypothetical line.
+  - Total words across all \`say\` texts and \`closingLine\` of one video must stay under \`maxWords\` (a ceiling, not a target — shorter is better). For non-space languages, match the same spoken time.
+- \`closingLine\`: one short, direct, non-salesy call to action, counted inside \`maxWords\`.
 Treat a slot's \`carried\` item as a starting point to rewrite so it fits this week. If \`urgentNote\` is present it is the
 week's focus. If \`briefEdited\` is true, follow \`brief\` over the idea. How often to mention the product or service
 follows the Content Direction. Each video makes its own point: do not repeat the same sentence or the same message
@@ -59,7 +57,7 @@ content must differ from every title in \`otherTitles\`.`;
 export const ANGLE_HINTS = `Angles, the way a video approaches the problem:
 - problem: open with the customer's problem and show the way out.
 - mistake: a common mistake customers make and what to do instead.
-- story: a short, openly hypothetical story ("imagine someone who...") that shows the problem and the way out.
+- story: one short, openly hypothetical line ("imagine someone who...") that shows the problem and the way out.
 - question: answer one question customers really ask.
 - comparison: compare two options or two situations fairly.
 - steps: a few simple steps the customer can follow.
@@ -77,7 +75,7 @@ export const WEEKLY_FIELD_HINTS = {
   title: 'A short, plain, specific title.',
   why: "One line connecting the video to the owner's customers.",
   beats: 'Exactly beatsCount items in speaking order.',
-  hook: 'The cue shown on screen: a very short phrase in plain text, not a sentence of the script.',
-  say: 'What the speaker says aloud while that hook is on screen.',
-  closingLine: 'One natural call to action, not salesy.',
+  hook: 'Very short plain-text screen cue, not a full sentence.',
+  say: 'Exact verbatim spoken line (under maxWordsPerBeat words, 1-2 short sentences). Specific, never generic; direct, confident, plain universal words.',
+  closingLine: 'One short, direct, non-salesy call to action, counted inside maxWords.',
 };

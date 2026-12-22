@@ -8,7 +8,7 @@
 // is written. The video set's frame (`video-set.prompts.ts`) reuses the last two, so a video of a set follows the same
 // rules as an instant one.
 export const INSTANT_INTRO = `You refine the owner's own video idea into a script for one short video. You get \`idea\` (what the owner typed),
-\`videoSeconds\`, \`beatsCount\`, \`targetWords\` and \`titleMaxChars\`.`;
+\`videoSeconds\`, \`beatsCount\`, \`maxWords\`, \`maxWordsPerBeat\` and \`titleMaxChars\`.`;
 
 export const INSTANT_KEEP_MEANING = `Keep the owner's meaning: the video says what the idea says, nothing else is added to it and nothing the owner meant
 is dropped. Use only what the idea and the brand context state: never invent a number, price, name, date, result or
@@ -16,20 +16,18 @@ claim. A story or example you add is openly hypothetical. Write in the language 
 use the language the Content Direction is written in, else \`locale\`.`;
 
 export const INSTANT_WRITE = `Write:
-- \`title\`: names what the video is about, plain and specific, a complete phrase (never cut off), at most
-  \`titleMaxChars\` characters.
+- \`title\`: specific, complete phrase (never cut off), at most \`titleMaxChars\` characters.
 - \`why\`: one line connecting the video to the owner's customers.
 - \`beats\`: exactly \`beatsCount\` items in speaking order, each \`{ hook, say }\`.
-  - \`hook\` is the cue shown on screen for that part: a very short phrase in plain text (no markdown, list markers or
-    line breaks), never a full sentence of the script.
-  - \`say\` is what the speaker says aloud while that hook is on screen: 1 to 3 short sentences of natural speech,
-    not written prose.
-  - All the \`say\` texts together should take about \`videoSeconds\` seconds to speak at a calm pace, which is about
-    \`targetWords\` words in total. This is an estimate: for a language that is not written with spaces between
-    words, aim for the same spoken time.
-  - The first \`say\` opens with a line that grabs attention in the first 3 seconds by naming the viewer's problem,
-    not the speaker.
-- \`closingLine\`: one natural call to action, not salesy.
+  - \`hook\`: very short plain-text screen cue (no markdown, list markers or line breaks), not a full sentence. Sets up tension; \`say\` pays it off.
+  - \`say\`: exact words spoken verbatim on camera to "you". Prefer 1 short sentence (max 2), under \`maxWordsPerBeat\` words. Natural speech, not written prose or bullet fragments.
+  - Be specific, never generic: name the exact cause, action or detail — never vague advice, filler, hype, clickbait or lecturing.
+  - Be direct and confident: give clear instructions ("do this", "stop doing that"), not hedged wording ("maybe try", "it is better to", "could help"). Never promise results or invent claims.
+  - Use plain, universal words and simple sentences anyone worldwide understands; no idioms or slang.
+  - One distinct point per beat; never repeat or recap. Open Beat 1 on the real cause, a wrong assumption, or a sharp question that sparks instant recognition (not the speaker). Connect cause to fix so the viewer trusts the speaker; where it fits, name what to skip.
+  - Do not add a story unless asked; if used, keep it to one short hypothetical line.
+  - Total words across all \`say\` texts and \`closingLine\` must stay under \`maxWords\` (a ceiling, not a target — shorter is better). For non-space languages, match the same spoken time.
+- \`closingLine\`: one short, direct, non-salesy call to action, counted inside \`maxWords\`.
 Speak only to the viewer: never mention these instructions, the Content Direction or the plan.`;
 
 export const INSTANT_FRAME = `${INSTANT_INTRO}
@@ -41,7 +39,7 @@ export const INSTANT_FIELD_HINTS = {
   title: 'A short, plain, specific title.',
   why: "One line connecting the video to the owner's customers.",
   beats: 'Exactly beatsCount items in speaking order.',
-  hook: 'The cue shown on screen: a very short phrase in plain text, not a sentence of the script.',
-  say: 'What the speaker says aloud while that hook is on screen.',
-  closingLine: 'One natural call to action, not salesy.',
+  hook: 'Very short plain-text screen cue, not a full sentence.',
+  say: 'Exact verbatim spoken line (under maxWordsPerBeat words, 1-2 short sentences). Specific, never generic; direct, confident, plain universal words.',
+  closingLine: 'One short, direct, non-salesy call to action, counted inside maxWords.',
 };

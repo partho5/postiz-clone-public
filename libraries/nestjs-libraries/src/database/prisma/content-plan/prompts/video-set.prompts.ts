@@ -76,7 +76,7 @@ export const VIDEO_SET_FREE_ROUND_FIELD_HINTS = {
 
 export const VIDEO_SET_INTRO = `You turn a business owner's video idea into a set of short videos. You get \`idea\` (what was understood about the
 idea, in the owner's words), \`answers\` (what the owner chose in your questions; may be missing), \`videoCount\`,
-\`videoCountFixed\`, \`videoSeconds\`, \`beatsCount\`, \`targetWords\` and \`titleMaxChars\`. Each video is written by the rules
+\`videoCountFixed\`, \`videoSeconds\`, \`beatsCount\`, \`maxWords\`, \`maxWordsPerBeat\` and \`titleMaxChars\`. Each video is written by the rules
 below.`;
 
 export const VIDEO_SET_RULES = `The set:

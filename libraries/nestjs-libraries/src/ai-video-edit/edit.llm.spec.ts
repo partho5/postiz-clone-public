@@ -28,7 +28,7 @@ const KEYS = [
 const saved: Record<string, string | undefined> = {};
 
 const MUSE = {
-  model: 'muse-spark-1.3-contributor',
+  model: 'muse-ember-1.1',
   provider: 'meta',
   effort: 'high',
 };
@@ -52,8 +52,8 @@ describe('ai.video-editing: the decision models', () => {
     }
   });
 
-  it('defaults the decisions to Muse Spark at high effort, with Claude Haiku 5.5 as the fallback', () => {
-    expect(EDIT_DECISION_MODEL).toBe('muse-spark-1.3-contributor');
+  it('defaults the decisions to Muse Ember at high effort, with Claude Haiku 5.5 as the fallback', () => {
+    expect(EDIT_DECISION_MODEL).toBe('muse-ember-1.1');
     expect(EDIT_FALLBACK_MODEL).toBe('claude-haiku-5-5');
     process.env.META_MUSE_API_KEY = 'set';
     expect(decisionEditLlm()).toEqual(MUSE);
@@ -92,7 +92,7 @@ describe('ai.video-editing: the decision models', () => {
 
   it('does not fall back from an explicit AI_EDIT_DECISION_MODEL whose key is unset', () => {
     process.env.ANTHROPIC_API_KEY = 'set';
-    process.env.AI_EDIT_DECISION_MODEL = 'muse-spark-1.3-contributor';
+    process.env.AI_EDIT_DECISION_MODEL = 'muse-ember-1.1';
     const option = decisionEditLlm();
     expect(option).toEqual(MUSE);
     expect(editLlmConfigured(option)).toBe(false);
@@ -169,7 +169,7 @@ describe('ai.video-editing: the decision models', () => {
     process.env.ANTHROPIC_API_KEY = 'set';
     expect(directorEditLlm()).toEqual(HAIKU);
 
-    process.env.AI_EDIT_DIRECTOR_MODEL = 'muse-spark-1.3-contributor';
+    process.env.AI_EDIT_DIRECTOR_MODEL = 'muse-ember-1.1';
     const option = directorEditLlm();
     expect(option).toEqual(MUSE);
     expect(editLlmConfigured(option)).toBe(false);
@@ -178,7 +178,7 @@ describe('ai.video-editing: the decision models', () => {
   it('needs the key of the option provider', () => {
     const haiku = resolveEditLlm('claude-haiku-5-5');
     const nano = resolveEditLlm('gpt-5-nano');
-    const muse = resolveEditLlm('muse-spark-1.3-contributor');
+    const muse = resolveEditLlm('muse-ember-1.1');
     expect(editLlmConfigured(haiku)).toBe(false);
     expect(editLlmConfigured(nano)).toBe(false);
     expect(editLlmConfigured(muse)).toBe(false);
@@ -238,23 +238,23 @@ describe('ai.video-captions: the caption writers', () => {
     }
   });
 
-  it('tries the prompt\'s model, then Claude Haiku 5.5 at high effort', () => {
+  it("tries the prompt's model, then Claude Haiku 5.5 at high effort", () => {
     process.env.META_MUSE_API_KEY = 'set';
     process.env.ANTHROPIC_API_KEY = 'set';
     expect(CAPTION_FALLBACK_MODEL).toBe('claude-haiku-5-5');
-    expect(captionEditLlms('muse-spark-1.3-contributor')).toEqual([MUSE, HAIKU]);
+    expect(captionEditLlms('muse-ember-1.1')).toEqual([MUSE, HAIKU]);
   });
 
   it('leaves out an option whose key is unset: Claude alone when Muse has none', () => {
     process.env.ANTHROPIC_API_KEY = 'set';
-    expect(captionEditLlms('muse-spark-1.3-contributor')).toEqual([HAIKU]);
+    expect(captionEditLlms('muse-ember-1.1')).toEqual([HAIKU]);
   });
 
   it('has no fallback to try when the prompt already names it, and none at all without a key', () => {
     process.env.ANTHROPIC_API_KEY = 'set';
     expect(captionEditLlms('claude-haiku-5-5')).toEqual([HAIKU]);
     delete process.env.ANTHROPIC_API_KEY;
-    expect(captionEditLlms('muse-spark-1.3-contributor')).toEqual([]);
+    expect(captionEditLlms('muse-ember-1.1')).toEqual([]);
   });
 
   it('runs an OpenAI model name on OpenAI first, never as the fallback', () => {

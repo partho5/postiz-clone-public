@@ -14,7 +14,7 @@ import {
   UrgentSchema,
   VideosPerWeekSchema,
   beatsFor,
-  targetWordsFor,
+  maxWordsFor,
 } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
 
 describe('content plan constants', () => {
@@ -31,7 +31,8 @@ describe('content plan constants', () => {
     expect([30, 45, 60, 75, 90, 105, 120].map(beatsFor)).toEqual([
       3, 3, 4, 4, 5, 5, 6,
     ]);
-    expect(targetWordsFor(60)).toBe(138);
+    expect(maxWordsFor(60)).toBe(84);
+    expect([30, 60, 90, 120].map(maxWordsFor)).toEqual([42, 84, 126, 168]);
   });
 });
 

@@ -30,14 +30,14 @@ We want calm, friendly, honest videos. Videos should be about a minute long.`;
 const SOURCE_TEXT = opt('input', null) ? readFileSync(opt('input'), 'utf8').trim() : DEFAULT_SOURCE;
 
 // ---------- constants copied from tasks.md "Shared types"
-const MODEL = 'muse-spark-1.3-contributor';
+const MODEL = 'muse-ember-1.1';
 const ANGLES = ['problem', 'mistake', 'story', 'question', 'comparison', 'steps', 'fear_loss', 'behind_the_scenes', 'customer_voice', 'trend'];
 const ROADMAP_WEEKS = 12, PREVIEW_WEEKS = 4, SLIDE_TEXT_MAX = 200;
 const LIMITS = { title: 60, why: 240, hook: 100, idea: 300, brief: 2000, say: 2000, closingLine: 600 };
 const SLOT_DAYS = { 1: [0], 2: [0, 3], 3: [0, 2, 4], 4: [0, 1, 3, 5], 5: [0, 1, 2, 4, 5], 6: [0, 1, 2, 3, 4, 5], 7: [0, 1, 2, 3, 4, 5, 6] };
 const beatsFor = (s) => (s <= 45 ? 3 : s <= 75 ? 4 : s <= 105 ? 5 : 6);
-const WORDS_PER_SECOND = 2.3;
-const targetWordsFor = (s) => Math.round(s * WORDS_PER_SECOND);
+const WORDS_PER_SECOND = 1.4;
+const maxWordsFor = (s) => Math.round(s * WORDS_PER_SECOND);
 const DEFAULT_VIDEO_SECONDS = 60;
 
 // ---------- prompts: read from tasks.md, never retyped here
@@ -222,10 +222,10 @@ for (const w of weeks.slice(0, PREVIEW_WEEKS)) {
 // 3. Confirm (no model call), then week 1 is generated: slots from the database value N, then one model call.
 const w1 = weeks[0];
 const slots = SLOT_DAYS[N].map((offset, i) => ({ dayIndex: offset, date: addDays(w1.weekStart, offset), angle: w1.outline[i].angle, outlineTitle: w1.outline[i].title }));
-const beatsCount = beatsFor(videoSeconds), targetWords = targetWordsFor(videoSeconds);
+const beatsCount = beatsFor(videoSeconds), maxWords = maxWordsFor(videoSeconds), maxWordsPerBeat = Math.floor(maxWords / beatsCount);
 const week = (await ask('week-1', 'week', proposalCtx, [{ role: 'user', content: stableJson({
   idea: w1.idea, clusterTitle: w1.cluster.title, problem: w1.cluster.problem, brief: null, briefEdited: false, urgentNote: null, otherTitles: [],
-  slots, videosPerWeek: N, videoSeconds, beatsCount, targetWords, titleMaxChars: LIMITS.title }) }], 'week')).data;
+  slots, videosPerWeek: N, videoSeconds, beatsCount, maxWords, maxWordsPerBeat, titleMaxChars: LIMITS.title }) }], 'week')).data;
 if (week.videos.length !== N) throw new Error(`week 1: asked for ${N} videos, got ${week.videos.length}`);
 
 // 4. Clamp, map to slots by position, build the phone JSON.
@@ -255,9 +255,9 @@ check(`every hook is at most ${LIMITS.hook} characters`, days.every((d) => d.bea
 check('outline titles were kept as the video titles', days.every((d, i) => d.title === slots[i].outlineTitle), days.map((d, i) => d.title === slots[i].outlineTitle).join(','));
 check('no title was cut by the character limit (the model respected titleMaxChars)', weeks.slice(0, PREVIEW_WEEKS).every((w) => w.outline.every((o, i) => o.title === w.outlineRaw[i])) && days.every((d, i) => d.title === week.videos[i].title.trim()));
 check('no number appears that is not in the owner text (possible invention)', numbers.length === 0, numbers.join(', '));
-const sayWords = days.map((d) => d.beats.map((b) => b.say.trim().split(/\s+/).length).reduce((a, b) => a + b, 0));
-check(`spoken text is near the ${targetWords}-word estimate (whitespace count, only meaningful for languages written with spaces)`,
-  sayWords.every((w) => w >= targetWords * 0.7 && w <= targetWords * 1.3), sayWords.join(', ') + ' words');
+const sayWords = days.map((d) => [...d.beats.map((b) => b.say), d.closingLine].map((t) => t.trim().split(/\s+/).filter(Boolean).length).reduce((a, b) => a + b, 0));
+check(`spoken text (beats + closingLine) stays under the ${maxWords}-word ceiling (whitespace count, only meaningful for languages written with spaces)`,
+  sayWords.every((w) => w <= maxWords), sayWords.join(', ') + ' words');
 const outlineCalls = steps.filter((s) => s.label.startsWith('outline-week-'));
 check('later outline calls reuse the cached shared start (cached > 0)', outlineCalls.slice(1).every((s) => s.usage.cached > 0), outlineCalls.map((s) => s.usage.cached).join(', '));
 check('same language as the owner text', true, 'NOT CHECKED BY CODE: read the output');

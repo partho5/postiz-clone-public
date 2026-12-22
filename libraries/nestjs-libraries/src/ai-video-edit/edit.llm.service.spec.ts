@@ -50,23 +50,23 @@ describe('ai.video-editing: EditLlmService routing', () => {
   it('sends a Muse option to the Muse client with its model and effort', async () => {
     const usage: any[] = [];
     await service.writeEditTexts(
-      resolveEditLlm('muse-spark-1.3-contributor'),
+      resolveEditLlm('muse-ember-1.1'),
       MESSAGES,
       usage
     );
     await service.pickEditIcons(
-      resolveEditLlm('muse-spark-1.3-contributor'),
+      resolveEditLlm('muse-ember-1.1'),
       MESSAGES
     );
 
     expect(muse.writeEditTexts).toHaveBeenCalledWith(
-      'muse-spark-1.3-contributor',
+      'muse-ember-1.1',
       'high',
       MESSAGES,
       usage
     );
     expect(muse.pickEditIcons).toHaveBeenCalledWith(
-      'muse-spark-1.3-contributor',
+      'muse-ember-1.1',
       'high',
       MESSAGES,
       undefined
@@ -79,11 +79,11 @@ describe('ai.video-editing: EditLlmService routing', () => {
     const usage: any[] = [];
     await service.directEdit(resolveEditLlm('claude-sonnet-5-5'), MESSAGES, usage);
     await service.directEdit(resolveEditLlm('gpt-5-nano'), MESSAGES);
-    await service.directEdit(resolveEditLlm('muse-spark-1.3-contributor'), MESSAGES);
+    await service.directEdit(resolveEditLlm('muse-ember-1.1'), MESSAGES);
 
     expect(anthropic.directEdit).toHaveBeenCalledWith('claude-sonnet-5-5', 'medium', MESSAGES, usage);
     expect(openai.directEdit).toHaveBeenCalledWith('gpt-5-nano', 'low', MESSAGES, undefined);
-    expect(muse.directEdit).toHaveBeenCalledWith('muse-spark-1.3-contributor', 'high', MESSAGES, undefined);
+    expect(muse.directEdit).toHaveBeenCalledWith('muse-ember-1.1', 'high', MESSAGES, undefined);
     expect(anthropic.directEdit).toHaveBeenCalledTimes(1);
     expect(openai.directEdit).toHaveBeenCalledTimes(1);
     expect(muse.directEdit).toHaveBeenCalledTimes(1);

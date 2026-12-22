@@ -33,8 +33,22 @@ describe('ai cost ledger: costOfCall', () => {
     expect(costOfCall(call({ model: 'gpt-5-nano', input_tokens: 10000, output_tokens: 1000 }))).toEqual({ costMicroUsd: 900, priced: true });
   });
 
+  it('prices a Meta Muse Ember model including cached input', () => {
+    // 6000 plain x $0.07/M + 4000 cached x $0.002/M + 1000 x $0.35/M = 420 + 8 + 350
+    expect(
+      costOfCall(
+        call({
+          model: 'muse-ember-1.1',
+          input_tokens: 10000,
+          cached_tokens: 4000,
+          output_tokens: 1000,
+        })
+      )
+    ).toEqual({ costMicroUsd: 778, priced: true });
+  });
+
   it('says not priced for a model that is not in the price list', () => {
-    expect(costOfCall(call({ model: 'muse-spark-1.3-contributor' }))).toEqual({ costMicroUsd: 0, priced: false });
+    expect(costOfCall(call({ model: 'muse-voice-transcribe-1.0' }))).toEqual({ costMicroUsd: 0, priced: false });
   });
 
   it('says not priced for an audio call of a model with no audio price', () => {

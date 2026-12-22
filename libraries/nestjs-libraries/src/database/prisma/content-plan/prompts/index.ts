@@ -23,7 +23,7 @@ export * from './weekly.prompts';
 export * from './instant.prompts';
 export * from './video-set.prompts';
 
-export const PLANNER_MODEL = 'muse-spark-1.3-contributor';
+export const PLANNER_MODEL = 'muse-ember-1.1';
 
 // Code names of the kinds of call; they are also the `prompt_cache_key` suffix and the key of the usage log line.
 export type PlannerPromptKey =

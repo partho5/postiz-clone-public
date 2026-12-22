@@ -1,4 +1,4 @@
-// Meta Model API chat (content plan, AI video edit decisions): sends one chat-completions request to Meta's Muse Spark and reads the answer
+// Meta Model API chat (content plan, AI video edit decisions): sends one chat-completions request to Meta's Muse Ember and reads the answer
 // back as a validated object, with the token numbers of the call. The endpoint is OpenAI-compatible, so the `openai`
 // client runs against Meta's base URL with the deployment key META_MUSE_API_KEY (an app-level key, not a workspace
 // credential). Endpoint, structured output, reasoning effort, error codes and prompt caching are from Meta's official

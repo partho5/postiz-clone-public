@@ -32,9 +32,12 @@ export interface PromptDefaultEntry {
 
 // The model every prompt starts on; the owner changes it per prompt. A model whose name starts `muse-` runs on Meta, one
 // that starts `claude-` on Anthropic, any other on OpenAI (`resolveEditLlm`).
-export const PROMPT_BOOK_MODEL = 'muse-spark-1.3-contributor';
-// The model prompts started on before Muse; a prompt still on it at start-up is moved to PROMPT_BOOK_MODEL.
-export const LEGACY_PROMPT_BOOK_MODEL = 'gpt-5-nano';
+export const PROMPT_BOOK_MODEL = 'muse-ember-1.1';
+// Earlier starting models; a prompt still on one of them at start-up is moved to PROMPT_BOOK_MODEL.
+export const LEGACY_PROMPT_BOOK_MODELS = [
+  'gpt-5-nano',
+  'muse-spark-1.3-contributor',
+] as const;
 export const PROMPT_BOOK_SETTINGS: Required<PromptSettings> = {
   reasoningEffort: 'minimal',
 };

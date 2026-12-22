@@ -38,10 +38,10 @@ import {
   MAX_ANSWER_OPTIONS,
   MAX_INSTANT_BEATS,
   MAX_VIDEO_SET,
+  maxWordsFor,
   PlanBeat,
   PlanFacts,
   PlanQuestion,
-  targetWordsFor,
   VIDEO_SECONDS,
 } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
 
@@ -683,6 +683,8 @@ export class ContentPlanGenerator {
     input: PlanWriteContext & { idea: string }
   ): Promise<{ day: PlanInstantDraft; usage: PlanUsage }> {
     const videoSeconds = this.videoSecondsOf(input.facts);
+    const beatsCount = beatsFor(videoSeconds);
+    const maxWords = maxWordsFor(videoSeconds);
     const { data, usage } = await this.ask(
       input.orgId,
       'planner.frame.instant',
@@ -693,8 +695,9 @@ export class ContentPlanGenerator {
           content: stableJson({
             idea: input.idea,
             videoSeconds,
-            beatsCount: beatsFor(videoSeconds),
-            targetWords: targetWordsFor(videoSeconds),
+            beatsCount,
+            maxWords,
+            maxWordsPerBeat: Math.floor(maxWords / beatsCount),
             titleMaxChars: LIMITS.title,
           }),
         },
@@ -728,6 +731,8 @@ export class ContentPlanGenerator {
     usage: PlanUsage;
   }> {
     const videoSeconds = this.videoSecondsOf(input.facts);
+    const beatsCount = beatsFor(videoSeconds);
+    const maxWords = maxWordsFor(videoSeconds);
     const userTurn = stableJson(
       input.feedback
         ? { feedback: input.feedback }
@@ -737,8 +742,9 @@ export class ContentPlanGenerator {
             videoCount: input.count,
             videoCountFixed: input.countFixed,
             videoSeconds,
-            beatsCount: beatsFor(videoSeconds),
-            targetWords: targetWordsFor(videoSeconds),
+            beatsCount,
+            maxWords,
+            maxWordsPerBeat: Math.floor(maxWords / beatsCount),
             titleMaxChars: LIMITS.title,
           }
     );
@@ -790,6 +796,8 @@ export class ContentPlanGenerator {
     videosPerWeek: number
   ) {
     const videoSeconds = this.videoSecondsOf(input.facts);
+    const beatsCount = beatsFor(videoSeconds);
+    const maxWords = maxWordsFor(videoSeconds);
     const answer = await this.ask(
       input.orgId,
       key,
@@ -812,8 +820,9 @@ export class ContentPlanGenerator {
             })),
             videosPerWeek,
             videoSeconds,
-            beatsCount: beatsFor(videoSeconds),
-            targetWords: targetWordsFor(videoSeconds),
+            beatsCount,
+            maxWords,
+            maxWordsPerBeat: Math.floor(maxWords / beatsCount),
             titleMaxChars: LIMITS.title,
           }),
         },

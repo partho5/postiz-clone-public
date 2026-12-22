@@ -7,7 +7,7 @@ import { Prisma } from '@prisma/client';
 import { PromptBookRepository } from '@gitroom/nestjs-libraries/database/prisma/prompt-book/prompt.book.repository';
 import {
   PROMPT_BOOK_DEFAULTS,
-  LEGACY_PROMPT_BOOK_MODEL,
+  LEGACY_PROMPT_BOOK_MODELS,
   PROMPT_BOOK_MODEL,
   PROMPT_BOOK_SETTINGS,
   PromptDefaultEntry,
@@ -145,7 +145,7 @@ export class PromptBookService implements OnModuleInit {
     }
   }
 
-  // Saves a new version of every default whose newest version still runs on LEGACY_PROMPT_BOOK_MODEL, same text and
+  // Saves a new version of every default whose newest version still runs on one of LEGACY_PROMPT_BOOK_MODELS, same text and
   // settings, on PROMPT_BOOK_MODEL; a prompt the owner already moved to another model is never touched. Once moved,
   // the next start finds nothing to do. Returns the keys moved.
   async moveLegacyModel(): Promise<string[]> {
@@ -154,7 +154,10 @@ export class PromptBookService implements OnModuleInit {
     );
     const moved: string[] = [];
     for (const row of latest) {
-      if (row.model !== LEGACY_PROMPT_BOOK_MODEL) {
+      if (
+        !row.model ||
+        !(LEGACY_PROMPT_BOOK_MODELS as readonly string[]).includes(row.model)
+      ) {
         continue;
       }
       // null: another process moved it first
@@ -164,7 +167,7 @@ export class PromptBookService implements OnModuleInit {
         body: row.body,
         model: PROMPT_BOOK_MODEL,
         settings: settingsOf(row.settings),
-        note: `Model moved from ${LEGACY_PROMPT_BOOK_MODEL}`,
+        note: `Model moved from ${row.model}`,
         createdById: null,
       });
       if (created) {

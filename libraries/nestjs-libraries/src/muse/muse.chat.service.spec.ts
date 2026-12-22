@@ -72,7 +72,7 @@ describe('MuseChatService', () => {
       { role: 'user' as const, content: 'alpha beta' },
     ];
     const edit = (parsed: unknown, extra: Record<string, unknown> = {}) => ({
-      model: 'muse-spark-1.3-contributor-0001',
+      model: 'muse-ember-1.1-0001',
       choices: [{ message: { parsed, ...extra } }],
       usage: {
         prompt_tokens: 900,
@@ -85,14 +85,14 @@ describe('MuseChatService', () => {
       parse.mockResolvedValue(edit({ slots: [] }));
 
       await service.writeEditTexts(
-        'muse-spark-1.3-contributor',
+        'muse-ember-1.1',
         'high',
         EDIT_MESSAGES
       );
 
       const [body, options] = parse.mock.calls[0];
       expect(body).toMatchObject({
-        model: 'muse-spark-1.3-contributor',
+        model: 'muse-ember-1.1',
         reasoning_effort: 'high',
         max_completion_tokens: MUSE_CHAT_MAX_COMPLETION_TOKENS,
         messages: [
@@ -179,11 +179,11 @@ describe('MuseChatService', () => {
       parse.mockResolvedValue(edit({ picks: [] }));
       const usage: any[] = [];
 
-      await service.pickEditIcons('muse-spark-1.3-contributor', 'high', EDIT_MESSAGES, usage);
+      await service.pickEditIcons('muse-ember-1.1', 'high', EDIT_MESSAGES, usage);
 
       expect(usage).toHaveLength(1);
       expect(usage[0]).toMatchObject({
-        model: 'muse-spark-1.3-contributor-0001',
+        model: 'muse-ember-1.1-0001',
         input_tokens: 900,
         output_tokens: 40,
         cached_tokens: 512,
@@ -225,7 +225,7 @@ describe('MuseChatService', () => {
       const usage: any[] = [];
 
       expect(
-        await service.directEdit('muse-spark-1.3-contributor', 'high', EDIT_MESSAGES, usage)
+        await service.directEdit('muse-ember-1.1', 'high', EDIT_MESSAGES, usage)
       ).toEqual(direction);
 
       const [body] = parse.mock.calls[0];
@@ -252,7 +252,7 @@ describe('MuseChatService', () => {
   describe('writePlanPart', () => {
     it('sends the model, the effort, the token cap, a json_schema format and the cache hints', async () => {
       await service.writePlanPart(
-        'muse-spark-1.3-contributor',
+        'muse-ember-1.1',
         'low',
         MESSAGES,
         Answer,
@@ -262,7 +262,7 @@ describe('MuseChatService', () => {
 
       const [body, options] = parse.mock.calls[0];
       expect(body).toMatchObject({
-        model: 'muse-spark-1.3-contributor',
+        model: 'muse-ember-1.1',
         reasoning_effort: 'low',
         max_completion_tokens: MUSE_CHAT_MAX_COMPLETION_TOKENS,
         messages: MESSAGES,

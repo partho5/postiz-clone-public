@@ -58,10 +58,10 @@ export const SLOT_DAYS: Record<number, number[]> = {
 // Beats per video, decided by code from the video length: <=45 s -> 3, <=75 s -> 4, <=105 s -> 5, else 6.
 export const beatsFor = (seconds: number) =>
   seconds <= 45 ? 3 : seconds <= 75 ? 4 : seconds <= 105 ? 5 : 6;
-// Estimate of spoken words per second, used only to give the model a spoken-length target (`targetWords`); code never
-// counts words and never checks against it.
-export const WORDS_PER_SECOND = 2.3;
-export const targetWordsFor = (seconds: number) =>
+// Upper limit of spoken words per second, used only to give the model a concise spoken-length ceiling (`maxWords` and
+// `maxWordsPerBeat`); code never counts words and never checks against it.
+export const WORDS_PER_SECOND = 1.4;
+export const maxWordsFor = (seconds: number) =>
   Math.round(seconds * WORDS_PER_SECOND);
 
 export type PlanStatus = 'NONE' | 'SETUP' | 'PROPOSED' | 'ACTIVE';
