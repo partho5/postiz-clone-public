@@ -6,7 +6,6 @@
 // answers the server takes; the page around it sends them.
 import React, { FC, useState } from 'react';
 import { Button } from '@gitroom/react/form/button';
-import { Textarea } from '@gitroom/react/form/textarea';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import {
   PlanQuestionCard,
@@ -16,6 +15,7 @@ import {
 import {
   PLAN_OUTLINE_BUTTON,
   PLAN_PRIMARY_BUTTON,
+  PlanVoiceTextarea,
   PlanBackButton,
   PlanChangeNote,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
@@ -167,16 +167,15 @@ export const PlanRoundForm: FC<{
     <div className="flex flex-col gap-[24px]">
       {failure}
       <div className="flex flex-col gap-[4px]">
-        <Textarea
+        <PlanVoiceTextarea
           label={summaryLabel ?? t('plan_understood', "Here's what I understood")}
           name={summaryName}
-          disableForm={true}
           disabled={disabled}
           dir="auto"
           value={summary}
           maxLength={summaryMax}
           className="min-h-[220px] w-full"
-          onChange={(event) => setSummary(event.target.value)}
+          onValueChange={setSummary}
         />
         <div className="text-newTextColor/60 text-[15px]">
           {t('plan_understood_note', "Edit anything that's not right")}

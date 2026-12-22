@@ -149,17 +149,16 @@ export const PlanStartStep: FC<{
           label={`${t(`plan_about_${question.key}`, question.label)}${question.required ? ' *' : ''}`}
           name={`planAbout_${question.key}`}
           data-testid={`plan-about-${question.key}`}
-          disableForm={true}
           disabled={working}
           dir="auto"
           placeholder={t(`plan_about_${question.key}_example`, question.example)}
           value={question.key === 'business' ? sourceText : about[question.key] ?? ''}
           maxLength={question.key === 'business' ? LIMITS.sourceText : ABOUT_MAX}
           className="!min-h-[88px] w-full"
-          onChange={(event) =>
+          onValueChange={(nextValue) =>
             question.key === 'business'
-              ? setSourceText(event.target.value)
-              : setAbout((held) => ({ ...held, [question.key]: event.target.value }))
+              ? setSourceText(nextValue)
+              : setAbout((held) => ({ ...held, [question.key]: nextValue }))
           }
         />
       ))}

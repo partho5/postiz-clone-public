@@ -4,7 +4,6 @@
 // card per video.
 import React, { FC, useCallback, useState } from 'react';
 import { Button } from '@gitroom/react/form/button';
-import { Textarea } from '@gitroom/react/form/textarea';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { PlanDayCard } from '@gitroom/frontend/components/content-plan/plan.day.card';
 import { PlanInstantButton } from '@gitroom/frontend/components/content-plan/plan.instant.modal';
@@ -12,6 +11,7 @@ import {
   PLAN_OUTLINE_BUTTON,
   PlanFailed,
   PlanSection,
+  PlanVoiceTextarea,
   planWeekRange,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import { CURRENT_WEEK_KEY } from '@gitroom/frontend/components/content-plan/use.plan.current.week';
@@ -47,16 +47,15 @@ const PlanBrief: FC<{
 
   return (
     <div className="flex flex-col gap-[8px]">
-      <Textarea
+      <PlanVoiceTextarea
         label={t('plan_week_brief', 'The brief of this week')}
         name="planBrief"
-        disableForm={true}
         disabled={working || !canEdit}
         dir="auto"
         value={brief}
         maxLength={LIMITS.brief}
         className="min-h-[140px] w-full"
-        onChange={(event) => setBrief(event.target.value)}
+        onValueChange={setBrief}
       />
       {canEdit && (
         <div className="flex flex-col sm:flex-row sm:flex-wrap gap-[12px]">

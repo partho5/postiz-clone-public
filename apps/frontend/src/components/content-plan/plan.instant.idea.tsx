@@ -5,12 +5,12 @@
 import React, { FC, useState } from 'react';
 import clsx from 'clsx';
 import { Button } from '@gitroom/react/form/button';
-import { Textarea } from '@gitroom/react/form/textarea';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import {
   PLAN_PRIMARY_BUTTON,
   PLAN_SELECT,
   PlanThinking,
+  PlanVoiceTextarea,
   planDate,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import {
@@ -63,20 +63,19 @@ export const PlanInstantIdea: FC<{
 
   return (
     <div className="flex flex-col gap-[4px]">
-      <Textarea
+      <PlanVoiceTextarea
         label={t(
           'plan_instant_idea_label',
           "What's the video about? Any rough idea works."
         )}
         name="planInstantIdea"
-        disableForm={true}
         disabled={starting}
         dir="auto"
         autoFocus
         value={idea}
         maxLength={LIMITS.sourceText}
         className="min-h-[120px] w-full"
-        onChange={(event) => setIdea(event.target.value)}
+        onValueChange={setIdea}
       />
       <div className="flex flex-col gap-[12px]">
         <button

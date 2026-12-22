@@ -3,12 +3,12 @@
 // Content plan: the Content Direction of the running plan. Saving it writes the ideas of the coming weeks again.
 import React, { FC, useCallback, useState } from 'react';
 import { Button } from '@gitroom/react/form/button';
-import { Textarea } from '@gitroom/react/form/textarea';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import {
   PLAN_PRIMARY_BUTTON,
   PlanFailed,
   PlanSection,
+  PlanVoiceTextarea,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import { usePlanRequest } from '@gitroom/frontend/components/content-plan/use.plan.request';
 import {
@@ -33,16 +33,15 @@ const PlanDirectionForm: FC<{ plan: PlanView }> = ({ plan }) => {
 
   return (
     <PlanSection title={t('plan_direction_title', 'Content direction')}>
-      <Textarea
+      <PlanVoiceTextarea
         label={t('plan_direction_label', 'What every video follows')}
         name="planContentDirection"
-        disableForm={true}
         disabled={working || !plan.canEdit}
         dir="auto"
         value={direction}
         maxLength={LIMITS.direction}
         className="min-h-[180px] w-full"
-        onChange={(event) => setDirection(event.target.value)}
+        onValueChange={setDirection}
       />
       {plan.canEdit && (
         <div className="flex">

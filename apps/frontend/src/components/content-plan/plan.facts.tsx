@@ -122,15 +122,14 @@ const PlanFactsForm: FC<{ plan: PlanView; facts: PlanFacts }> = ({
             label={t(`plan_about_${field.key}`, field.label)}
             name={`planFact_${field.fact}`}
             data-testid={`plan-fact-${field.key}`}
-            disableForm={true}
             disabled={disabled}
             dir="auto"
             placeholder={t(`plan_about_${field.key}_example`, field.example)}
             value={draft[field.fact]}
             maxLength={field.max}
             className="!min-h-[88px] w-full"
-            onChange={(event) =>
-              setDraft((held) => ({ ...held, [field.fact]: event.target.value }))
+            onValueChange={(nextValue) =>
+              setDraft((held) => ({ ...held, [field.fact]: nextValue }))
             }
           />
           {field.list && (

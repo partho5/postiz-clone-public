@@ -5,7 +5,6 @@
 import React, { FC, useCallback, useState } from 'react';
 import { useSWRConfig } from 'swr';
 import { Button } from '@gitroom/react/form/button';
-import { Textarea } from '@gitroom/react/form/textarea';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { PlanAngleChip } from '@gitroom/frontend/components/content-plan/plan.angle.chip';
 import {
@@ -15,6 +14,7 @@ import {
   PlanFailed,
   PlanSection,
   PlanThinking,
+  PlanVoiceTextarea,
   planWeekRange,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import { CONTENT_PLAN_KEY } from '@gitroom/frontend/components/content-plan/use.content.plan';
@@ -261,16 +261,15 @@ export const PlanPreview: FC<{
           <div className="flex flex-col gap-[12px]">
             {asking && (
               <>
-                <Textarea
+                <PlanVoiceTextarea
                   label={t('plan_whats_wrong', "What's not right?")}
                   name="planFeedback"
-                  disableForm={true}
                   disabled={working}
                   dir="auto"
                   value={feedback}
                   maxLength={LIMITS.feedback}
                   className="min-h-[120px] w-full"
-                  onChange={(event) => setFeedback(event.target.value)}
+                  onValueChange={setFeedback}
                 />
                 <div className="flex">
                   <Button

@@ -4,12 +4,12 @@
 // a footer that stays in place: "Not right?" (a revision with the owner's words) and "Add to plan".
 import React, { FC, useState } from 'react';
 import { Button } from '@gitroom/react/form/button';
-import { Textarea } from '@gitroom/react/form/textarea';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import {
   PLAN_OUTLINE_BUTTON,
   PLAN_PRIMARY_BUTTON,
   PlanFailed,
+  PlanVoiceTextarea,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import { PlanInstantVideo } from '@gitroom/frontend/components/content-plan/plan.instant.video';
 import {
@@ -101,17 +101,16 @@ export const PlanInstantResult: FC<{
         <div className="flex flex-col gap-[12px] border-t border-newTextColor/15 pt-[16px]">
           {revising && (
             <div className="flex flex-col gap-[8px]">
-              <Textarea
+              <PlanVoiceTextarea
                 label={t('plan_instant_feedback', 'What should change?')}
                 name="planInstantFeedback"
-                disableForm={true}
                 disabled={busy}
                 dir="auto"
                 autoFocus
                 value={feedback}
                 maxLength={LIMITS.feedback}
                 className="min-h-[100px] w-full"
-                onChange={(event) => setFeedback(event.target.value)}
+                onValueChange={setFeedback}
               />
               <div className="flex">
                 <Button

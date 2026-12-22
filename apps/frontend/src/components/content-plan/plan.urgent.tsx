@@ -4,11 +4,11 @@
 // the videos it displaces move to next week.
 import React, { FC, useCallback, useState } from 'react';
 import { Button } from '@gitroom/react/form/button';
-import { Textarea } from '@gitroom/react/form/textarea';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import {
   PLAN_PRIMARY_BUTTON,
   PlanSection,
+  PlanVoiceTextarea,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import { CURRENT_WEEK_KEY } from '@gitroom/frontend/components/content-plan/use.plan.current.week';
 import { usePlanRequest } from '@gitroom/frontend/components/content-plan/use.plan.request';
@@ -39,16 +39,15 @@ export const PlanUrgent: FC<{ week: PlanWeekView }> = ({ week }) => {
 
   return (
     <PlanSection title={t('plan_urgent_title', 'Something happened in my industry?')}>
-      <Textarea
+      <PlanVoiceTextarea
         label={t('plan_urgent_label', 'What happened?')}
         name="planUrgent"
-        disableForm={true}
         disabled={working}
         dir="auto"
         value={note}
         maxLength={LIMITS.urgentNote}
         className="min-h-[100px] w-full"
-        onChange={(event) => setNote(event.target.value)}
+        onValueChange={setNote}
       />
       <div className="flex">
         <Button

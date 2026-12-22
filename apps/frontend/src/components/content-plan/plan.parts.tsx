@@ -1,11 +1,19 @@
 'use client';
 
 // Content plan: the small pieces the setup, the preview and the running plan share.
-import React, { ComponentProps, FC, useLayoutEffect, useRef } from 'react';
+import React, {
+  ComponentProps,
+  FC,
+  TextareaHTMLAttributes,
+  useLayoutEffect,
+  useRef,
+} from 'react';
+import clsx from 'clsx';
 import { Button } from '@gitroom/react/form/button';
-import { Textarea } from '@gitroom/react/form/textarea';
 import Spinner from '@gitroom/frontend/components/layout/loading';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
+import { useVoiceDictation } from '@gitroom/frontend/components/content-plan/use.voice.dictation';
+import { PlanVoiceControls } from '@gitroom/frontend/components/content-plan/plan.voice.controls';
 
 // The date `days` after a YYYY-MM-DD date, as YYYY-MM-DD.
 export const planAddDays = (date: string, days: number) => {
@@ -37,19 +45,53 @@ export const PlanSection: FC<{ title: string; children: React.ReactNode }> = ({
   </div>
 );
 
-// A text box that grows with what is in it, so a long answer is read whole. A box in a hidden tab has no size yet, so it
-// is measured again when its width changes (shown, or the window resized).
-export const PlanGrowingText: FC<ComponentProps<typeof Textarea>> = (props) => {
-  const wrap = useRef<HTMLDivElement | null>(null);
+// Shared controlled textarea with optional auto-grow and built-in voice dictation.
+export const PlanVoiceTextarea: FC<
+  Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange'> & {
+    label: string;
+    name: string;
+    value: string;
+    onValueChange: (value: string) => void;
+    autoGrow?: boolean;
+    error?: string;
+    'data-testid'?: string;
+  }
+> = ({
+  label,
+  name,
+  value,
+  onValueChange,
+  autoGrow = false,
+  disabled,
+  maxLength,
+  className,
+  error,
+  onKeyDown,
+  'data-testid': testId,
+  ...rest
+}) => {
+  const t = useT();
+  const boxRef = useRef<HTMLTextAreaElement | null>(null);
+  const voice = useVoiceDictation({
+    textareaRef: boxRef,
+    value,
+    onValueChange,
+    disabled,
+    maxLength,
+  });
+
   useLayoutEffect(() => {
-    const box = wrap.current?.querySelector('textarea');
+    if (!autoGrow) {
+      return;
+    }
+    const box = boxRef.current;
     if (!box) {
       return;
     }
     const fit = () => {
       box.style.height = 'auto';
       if (box.scrollHeight) {
-        box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+        box.style.height = `${box.scrollHeight}px`;
       }
     };
     fit();
@@ -66,13 +108,84 @@ export const PlanGrowingText: FC<ComponentProps<typeof Textarea>> = (props) => {
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [props.value]);
+  }, [autoGrow, value]);
+
+  const isActive = voice.state !== 'idle';
+  const fieldId = `plan-field-${name}`;
+
   return (
-    <div ref={wrap}>
-      <Textarea {...props} />
+    <div className={clsx('flex flex-col gap-[6px]', disabled && 'opacity-50')}>
+      {label && (
+        <label htmlFor={fieldId} className="text-[14px]">
+          {label}
+        </label>
+      )}
+      <div
+        data-voice-state={voice.state}
+        className={clsx(
+          'flex flex-col rounded-[10px] border bg-newFieldBg transition-colors',
+          isActive
+            ? 'border-btnPrimary ring-[3px] ring-btnPrimary/25'
+            : 'border-newTextColor/25 hover:border-newTextColor/40 focus-within:border-btnPrimary focus-within:ring-[3px] focus-within:ring-btnPrimary/25'
+        )}
+      >
+        <textarea
+          ref={boxRef}
+          id={fieldId}
+          name={name}
+          data-testid={testId}
+          value={value}
+          disabled={disabled}
+          maxLength={maxLength}
+          onChange={(event) => {
+            voice.handleInput();
+            onValueChange(event.target.value);
+          }}
+          onKeyDown={onKeyDown}
+          className={clsx(
+            'w-full bg-transparent px-[14px] pt-[12px] text-[15px] leading-[1.5] text-newTextColor placeholder:text-newTextColor/50 outline-none disabled:cursor-not-allowed',
+            voice.supported && !disabled ? 'pb-[4px]' : 'pb-[12px]',
+            autoGrow ? 'resize-none overflow-hidden' : 'resize-y',
+            className
+          )}
+          {...rest}
+        />
+        {voice.supported && !disabled && (
+          <div
+            onClick={(event) => {
+              if ((event.target as HTMLElement).closest('button, [role="group"]')) {
+                return;
+              }
+              boxRef.current?.focus();
+            }}
+            className="flex min-h-[38px] cursor-text items-center justify-end gap-[6px] px-[8px] pb-[6px]"
+          >
+            <PlanVoiceControls voice={voice} variant="default" testId={testId || name} />
+          </div>
+        )}
+      </div>
+      {voice.error && (
+        <div
+          role="alert"
+          data-testid={`${testId || name}-voice-error`}
+          className="text-[12px] text-red-400"
+        >
+          {voice.error}
+        </div>
+      )}
+      {error && <div className="text-[12px] text-red-400">{error}</div>}
+      <div className="sr-only" aria-live="polite">
+        {voice.state === 'listening' ? t('plan_voice_listening', 'Listening') : ''}
+      </div>
     </div>
   );
 };
+
+// A text box that grows with what is in it, so a long answer is read whole. A box in a hidden tab has no size yet, so it
+// is measured again when its width changes (shown, or the window resized).
+export const PlanGrowingText: FC<
+  Omit<ComponentProps<typeof PlanVoiceTextarea>, 'autoGrow'>
+> = (props) => <PlanVoiceTextarea autoGrow {...props} />;
 
 // The primary and the lower-priority button of the page: one purple family (a soft gradient, and an outline).
 export const PLAN_PRIMARY_BUTTON =

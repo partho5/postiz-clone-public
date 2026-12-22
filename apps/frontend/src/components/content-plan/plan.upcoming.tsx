@@ -3,13 +3,13 @@
 // Content plan: the coming weeks (the weeks after this one) with their ideas. An idea can be edited until its week starts.
 import React, { FC, useCallback, useEffect, useState } from 'react';
 import { Button } from '@gitroom/react/form/button';
-import { Textarea } from '@gitroom/react/form/textarea';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import {
   PLAN_OUTLINE_BUTTON,
   PLAN_PRIMARY_BUTTON,
   PlanSection,
   PlanThinking,
+  PlanVoiceTextarea,
   planWeekRange,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import { UPCOMING_KEY, usePlanUpcoming } from '@gitroom/frontend/components/content-plan/use.plan.upcoming';
@@ -54,16 +54,15 @@ const PlanUpcomingWeek: FC<{
       </span>
       {editing ? (
         <>
-          <Textarea
+          <PlanVoiceTextarea
             label={t('plan_week_idea', 'Idea of this week')}
             name={`planIdea-${week.id}`}
-            disableForm={true}
             disabled={pending}
             dir="auto"
             value={idea}
             maxLength={LIMITS.idea}
             className="min-h-[90px] w-full"
-            onChange={(event) => setIdea(event.target.value)}
+            onValueChange={setIdea}
           />
           <div className="flex flex-col sm:flex-row gap-[12px]">
             <Button
