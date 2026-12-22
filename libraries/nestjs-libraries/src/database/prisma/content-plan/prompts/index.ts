@@ -23,7 +23,7 @@ export * from './weekly.prompts';
 export * from './instant.prompts';
 export * from './video-set.prompts';
 
-export const PLANNER_MODEL = 'muse-ember-1.1';
+export const PLANNER_MODEL = 'muse-spark-1.3';
 
 // Code names of the kinds of call; they are also the `prompt_cache_key` suffix and the key of the usage log line.
 export type PlannerPromptKey =
@@ -49,10 +49,10 @@ export const PLANNER_PROMPTS: Record<
   'planner.frame.proposal': { body: PROPOSAL_FRAME, effort: 'medium' },
   'planner.frame.roadmap': { body: ROADMAP_FRAME, effort: 'medium' },
   'planner.frame.outline': { body: withAngles(OUTLINE_FRAME), effort: 'medium' },
-  'planner.frame.week': { body: withAngles(WEEK_FRAME), effort: 'medium' },
-  'planner.frame.day': { body: withAngles(DAY_FRAME), effort: 'medium' },
-  'planner.frame.instant': { body: INSTANT_FRAME, effort: 'medium' },
+  'planner.frame.week': { body: withAngles(WEEK_FRAME), effort: 'high' },
+  'planner.frame.day': { body: withAngles(DAY_FRAME), effort: 'high' },
+  'planner.frame.instant': { body: INSTANT_FRAME, effort: 'high' },
   'planner.frame.video_set_round': { body: VIDEO_SET_ROUND_FRAME, effort: 'low' },
   'planner.frame.video_set_free_round': { body: VIDEO_SET_FREE_ROUND_FRAME, effort: 'low' },
-  'planner.frame.video_set': { body: VIDEO_SET_FRAME, effort: 'medium' },
+  'planner.frame.video_set': { body: VIDEO_SET_FRAME, effort: 'high' },
 };

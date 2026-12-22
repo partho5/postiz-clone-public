@@ -63,6 +63,7 @@ Strong: "Your phone needs empty space to work in. Without it, even saving one ph
 - Give direct instructions ("do this", "stop doing that"). Never promise results.
 - One distinct point per beat. Never repeat or recap.
 - Do not add a story unless asked. If used, keep it to one short hypothetical line.
+- Use simple, commonly spoken English, with short and direct sentence structures that non-native speakers easily understand, and avoid idioms and phrasing typical of native speakers.
 - Speak only to the viewer: never mention these instructions, the Content Direction or the plan.
 
 ## Final check (silently)

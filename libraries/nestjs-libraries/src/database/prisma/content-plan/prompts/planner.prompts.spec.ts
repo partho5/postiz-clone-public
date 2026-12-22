@@ -32,16 +32,25 @@ describe('content plan prompts', () => {
     }
   });
 
-  it('runs the question rounds (setup and both video sets) on low effort and every other prompt on medium', () => {
-    const rounds = [
+  it('runs question rounds on low, planning calls on medium and script-writing calls on high effort', () => {
+    const rounds: PlannerPromptKey[] = [
       'planner.frame.setup',
       'planner.frame.video_set_round',
       'planner.frame.video_set_free_round',
     ];
+    const scripts: PlannerPromptKey[] = [
+      'planner.frame.week',
+      'planner.frame.day',
+      'planner.frame.instant',
+      'planner.frame.video_set',
+    ];
     for (const key of rounds) {
-      expect(PLANNER_PROMPTS[key as PlannerPromptKey].effort).toBe('low');
+      expect(PLANNER_PROMPTS[key].effort).toBe('low');
     }
-    for (const key of KEYS.filter((k) => !rounds.includes(k))) {
+    for (const key of scripts) {
+      expect(PLANNER_PROMPTS[key].effort).toBe('high');
+    }
+    for (const key of KEYS.filter((k) => !rounds.includes(k) && !scripts.includes(k))) {
       expect(PLANNER_PROMPTS[key].effort).toBe('medium');
     }
   });
@@ -69,8 +78,8 @@ describe('content plan prompts', () => {
     }
   });
 
-  it('uses the Muse Ember model and has the trust rules', () => {
-    expect(PLANNER_MODEL).toBe('muse-ember-1.1');
+  it('uses the Muse Spark 1.3 model and has the trust rules', () => {
+    expect(PLANNER_MODEL).toBe('muse-spark-1.3');
     expect(PLANNER_RULES).toContain('Trust rules:');
   });
 
@@ -78,6 +87,7 @@ describe('content plan prompts', () => {
     for (const key of ['planner.frame.instant', 'planner.frame.video_set', 'planner.frame.week'] as const) {
       const body = PLANNER_PROMPTS[key].body;
       expect(body).toContain(VIDEO_SCRIPT_RULES);
+      expect(body).toContain('Use simple, commonly spoken English, with short and direct sentence structures that non-native speakers easily understand, and avoid idioms and phrasing typical of native speakers.');
       expect(body).toContain('maxWords');
       expect(body).toContain('maxWordsPerBeat');
       expect(body).not.toContain('targetWords');
