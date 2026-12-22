@@ -17,6 +17,29 @@ Trust rules:
 - Ideas must serve the real problems of the owner's customers, as the owner described them.
 - No generic filler openings, no clickbait, no hashtags.`;
 
+// The single source of truth for writing one short video's script and field hints across instant, video-set, week and day calls.
+export const VIDEO_SCRIPT_RULES = `- \`title\`: specific, complete phrase (never cut off), at most \`titleMaxChars\` characters.
+- \`why\`: one line connecting the video to the owner's customers.
+- \`beats\`: exactly \`beatsCount\` items in speaking order, each \`{ hook, say }\`.
+  - \`hook\`: very short plain-text screen cue (no markdown, list markers or line breaks), not a full sentence. Sets up tension; \`say\` pays it off.
+  - \`say\`: exact words spoken verbatim on camera to "you". Prefer 1 short sentence (max 2), under \`maxWordsPerBeat\` words. Natural speech, not written prose or bullet fragments.
+  - Be specific, never generic: name the exact cause, action or detail — never vague advice, filler, hype, clickbait or lecturing.
+  - Be direct and confident: give clear instructions ("do this", "stop doing that"), not hedged wording ("maybe try", "it is better to", "could help"). Never promise results or invent claims.
+  - Use plain, universal words and simple sentences anyone worldwide understands; no idioms or slang.
+  - One distinct point per beat; never repeat or recap. Open Beat 1 on the real cause, a wrong assumption, or a sharp question that sparks instant recognition (not the speaker). Connect cause to fix so the viewer trusts the speaker; where it fits, name what to skip.
+  - Do not add a story unless asked; if used, keep it to one short hypothetical line.
+  - Total words across all \`say\` texts and \`closingLine\` of one video must stay under \`maxWords\` (a ceiling, not a target — shorter is better). For non-space languages, match the same spoken time.
+- \`closingLine\`: one short, direct, non-salesy call to action, counted inside \`maxWords\`.`;
+
+export const VIDEO_SCRIPT_FIELD_HINTS = {
+  title: 'A short, plain, specific title.',
+  why: "One line connecting the video to the owner's customers.",
+  beats: 'Exactly beatsCount items in speaking order.',
+  hook: 'Very short plain-text screen cue, not a full sentence.',
+  say: 'Exact verbatim spoken line (under maxWordsPerBeat words, 1-2 short sentences). Specific, never generic; direct, confident, plain universal words.',
+  closingLine: 'One short, direct, non-salesy call to action, counted inside maxWords.',
+};
+
 // The section labels `brandContextMessage` writes (the brand context is the same text for every call of one brand).
 export const BRAND_CONTEXT_LABELS = {
   brand: 'Brand',

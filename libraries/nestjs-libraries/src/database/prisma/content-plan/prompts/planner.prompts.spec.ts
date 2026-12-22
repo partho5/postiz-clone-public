@@ -5,6 +5,7 @@ import {
   PLANNER_PROMPTS,
   PLANNER_RULES,
   PlannerPromptKey,
+  VIDEO_SCRIPT_RULES,
 } from './index';
 
 const KEYS: PlannerPromptKey[] = [
@@ -73,9 +74,10 @@ describe('content plan prompts', () => {
     expect(PLANNER_RULES).toContain('Trust rules:');
   });
 
-  it('requires concise, specific, direct, universal verbatim scripts in instant, video_set and week frames', () => {
+  it('shares the exact VIDEO_SCRIPT_RULES constant across instant, video_set and week frames', () => {
     for (const key of ['planner.frame.instant', 'planner.frame.video_set', 'planner.frame.week'] as const) {
       const body = PLANNER_PROMPTS[key].body;
+      expect(body).toContain(VIDEO_SCRIPT_RULES);
       expect(body).toContain('maxWords');
       expect(body).toContain('maxWordsPerBeat');
       expect(body).toContain('Be specific, never generic');

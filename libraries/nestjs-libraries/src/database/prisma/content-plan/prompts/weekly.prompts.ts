@@ -3,6 +3,10 @@
 // Every text that reaches the model lives in this folder and nowhere else; other code only imports these names.
 // These are developer-owned engine prompts: users never edit them and they are not stored in the database. A change
 // ships with a deploy.
+import {
+  VIDEO_SCRIPT_FIELD_HINTS,
+  VIDEO_SCRIPT_RULES,
+} from './shared.prompts';
 
 export const ROADMAP_FRAME = `You plan short videos one week at a time. For each given week you get a cluster (title and problem), the week's
 start and end date, and the earlier ideas already used for that cluster.
@@ -30,18 +34,8 @@ First write \`brief\`: 2 to 4 plain sentences about what this week is about, who
 together (one video: it carries the whole idea; a few: each stands on its own, never "part 2"; many: they build on
 each other).
 Then write exactly one video per slot, in slot order, following the slot's angle:
-- \`title\`: specific, complete phrase (never cut off), does not copy the angle hint's wording, at most \`titleMaxChars\` characters. Keep the slot's \`outlineTitle\` as the title when it has one.
-- \`why\`: one line connecting the video to the owner's customers.
-- \`beats\`: exactly \`beatsCount\` items in speaking order, each \`{ hook, say }\`.
-  - \`hook\`: very short plain-text screen cue (no markdown, list markers or line breaks), not a full sentence. Sets up tension; \`say\` pays it off.
-  - \`say\`: exact words spoken verbatim on camera to "you". Prefer 1 short sentence (max 2), under \`maxWordsPerBeat\` words. Natural speech, not written prose or bullet fragments.
-  - Be specific, never generic: name the exact cause, action or detail — never vague advice, filler, hype, clickbait or lecturing.
-  - Be direct and confident: give clear instructions ("do this", "stop doing that"), not hedged wording ("maybe try", "it is better to", "could help"). Never promise results or invent claims.
-  - Use plain, universal words and simple sentences anyone worldwide understands; no idioms or slang.
-  - One distinct point per beat; never repeat or recap. Open Beat 1 on the real cause, a wrong assumption, or a sharp question that sparks instant recognition (not the speaker). Connect cause to fix so the viewer trusts the speaker; where it fits, name what to skip.
-  - Do not add a story unless the slot's angle asks for one; if used, keep it to one short hypothetical line.
-  - Total words across all \`say\` texts and \`closingLine\` of one video must stay under \`maxWords\` (a ceiling, not a target — shorter is better). For non-space languages, match the same spoken time.
-- \`closingLine\`: one short, direct, non-salesy call to action, counted inside \`maxWords\`.
+${VIDEO_SCRIPT_RULES}
+Keep the slot's \`outlineTitle\` as the title when it has one, and do not copy the angle hint's wording into the title. Treat a slot whose angle is \`story\` as asking for one short openly hypothetical line.
 Treat a slot's \`carried\` item as a starting point to rewrite so it fits this week. If \`urgentNote\` is present it is the
 week's focus. If \`briefEdited\` is true, follow \`brief\` over the idea. How often to mention the product or service
 follows the Content Direction. Each video makes its own point: do not repeat the same sentence or the same message
@@ -72,10 +66,5 @@ export const WEEKLY_FIELD_HINTS = {
   titles: 'One short title per slot, in slot order.',
   brief: 'The week brief: 2 to 4 plain sentences.',
   videos: 'Exactly one video per slot, in slot order.',
-  title: 'A short, plain, specific title.',
-  why: "One line connecting the video to the owner's customers.",
-  beats: 'Exactly beatsCount items in speaking order.',
-  hook: 'Very short plain-text screen cue, not a full sentence.',
-  say: 'Exact verbatim spoken line (under maxWordsPerBeat words, 1-2 short sentences). Specific, never generic; direct, confident, plain universal words.',
-  closingLine: 'One short, direct, non-salesy call to action, counted inside maxWords.',
+  ...VIDEO_SCRIPT_FIELD_HINTS,
 };
