@@ -100,9 +100,15 @@ export const PlanRoundForm: FC<{
   round: PlanQuestionRound;
   summary: string;
   summaryLabel?: string;
+  summaryNote?: string;
   summaryName: string;
   summaryMax: number;
+  summaryHighlight?: boolean;
+  summaryOnlyNoLoop?: boolean;
+  continueLabel?: string;
+  recheckLabel?: string;
   resultLabel: string;
+  changeWarningLatest?: string;
   isLatest: boolean;
   canEdit: boolean;
   busy: boolean;
@@ -117,9 +123,15 @@ export const PlanRoundForm: FC<{
   round,
   summary: saved,
   summaryLabel,
+  summaryNote,
   summaryName,
   summaryMax,
+  summaryHighlight = false,
+  summaryOnlyNoLoop = false,
+  continueLabel,
+  recheckLabel,
   resultLabel,
+  changeWarningLatest,
   isLatest,
   canEdit,
   busy,
@@ -137,12 +149,22 @@ export const PlanRoundForm: FC<{
     valuesOf(round)
   );
   const disabled = busy || !canEdit;
-  const resultFirst = isLatest && (round.readyForPlan || !round.questions.length);
+  const hasQuestions = round.questions.length > 0;
+  const summaryOnly = !hasQuestions;
+  const resultFirst = isLatest && (round.readyForPlan || summaryOnly);
   // the answers or the text changed (the next questions change), or only an extra field (only the result changes)
   const changed =
     summary.trim() !== saved.trim() ||
     choicesKey(round, values) !== choicesKey(round, valuesOf(round));
   const resultChanged = changed || (isLatest && !!extrasChanged);
+
+  // On summary-only steps in Instant Video Plan, hide the looping Continue button until the user edits the summary.
+  const showContinue =
+    !summaryOnlyNoLoop || hasQuestions || !isLatest || changed;
+  const resolvedContinueLabel =
+    summaryOnlyNoLoop && summaryOnly && isLatest
+      ? recheckLabel ?? t('plan_instant_correct_me', 'Correct me')
+      : continueLabel ?? t('plan_continue', 'Continue');
 
   // Nothing changed and the next step exists: go on to it as it is.
   const goOn =
@@ -156,12 +178,16 @@ export const PlanRoundForm: FC<{
   const note =
     resultChanged && nav.next
       ? isLatest
-        ? t('plan_change_plan', 'If you change this, your plan will change.')
+        ? changeWarningLatest ??
+          t('plan_change_plan', 'If you change this, your plan will change.')
         : t(
             'plan_change_next_questions',
             'If you change this, the next questions will change.'
           )
       : null;
+
+  const emphasizeSummary = summaryHighlight && summaryOnly;
+  const quietSummary = summaryHighlight && hasQuestions;
 
   return (
     <div className="flex flex-col gap-[24px]">
@@ -169,17 +195,51 @@ export const PlanRoundForm: FC<{
       <div className="flex flex-col gap-[4px]">
         <PlanVoiceTextarea
           label={summaryLabel ?? t('plan_understood', "Here's what I understood")}
+          labelClassName={
+            emphasizeSummary
+              ? 'text-[17px] sm:text-[18px] font-[700] text-newTextColor'
+              : quietSummary
+                ? 'text-[13px] font-[500] text-newTextColor/65'
+                : undefined
+          }
+          helperText={
+            emphasizeSummary ? (
+              <div className="text-[15px] text-newTextColor/80 mb-[2px]">
+                {summaryNote ??
+                  t(
+                    'plan_instant_summary_note',
+                    'Read this. Change anything wrong, then click below.'
+                  )}
+              </div>
+            ) : undefined
+          }
+          containerClassName={
+            emphasizeSummary
+              ? '!border-btnPrimary/50 !bg-btnPrimary/[0.08]'
+              : quietSummary
+                ? '!border-newTextColor/15 !bg-newTextColor/[0.03]'
+                : undefined
+          }
           name={summaryName}
           disabled={disabled}
           dir="auto"
           value={summary}
           maxLength={summaryMax}
-          className="min-h-[220px] w-full"
+          className={
+            emphasizeSummary
+              ? 'min-h-[160px] w-full text-[16px] sm:text-[17px] leading-[1.6] font-[500]'
+              : quietSummary
+                ? 'min-h-[96px] w-full text-[14px] text-newTextColor/85'
+                : 'min-h-[220px] w-full'
+          }
           onValueChange={setSummary}
         />
-        <div className="text-newTextColor/60 text-[15px]">
-          {t('plan_understood_note', "Edit anything that's not right")}
-        </div>
+        {!emphasizeSummary && (
+          <div className="text-newTextColor/60 text-[15px]">
+            {summaryNote ??
+              t('plan_understood_note', "Edit anything that's not right")}
+          </div>
+        )}
       </div>
 
       {round.questions.map((question) => (
@@ -202,15 +262,19 @@ export const PlanRoundForm: FC<{
         <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-[12px]">
           {nav.back ? <PlanBackButton onClick={nav.back} /> : <span />}
           <div className="flex flex-col sm:flex-row gap-[12px]">
-            <Button
-              disabled={!summary.trim()}
-              onClick={goOn}
-              className={resultFirst ? PLAN_OUTLINE_BUTTON : PLAN_PRIMARY_BUTTON}
-            >
-              {t('plan_continue', 'Continue')}
-            </Button>
+            {showContinue && (
+              <Button
+                data-testid="plan-round-continue"
+                disabled={!summary.trim()}
+                onClick={goOn}
+                className={resultFirst ? PLAN_OUTLINE_BUTTON : PLAN_PRIMARY_BUTTON}
+              >
+                {resolvedContinueLabel}
+              </Button>
+            )}
             {isLatest && (
               <Button
+                data-testid="plan-round-result"
                 disabled={!summary.trim()}
                 onClick={resultReady}
                 className={resultFirst ? PLAN_PRIMARY_BUTTON : PLAN_OUTLINE_BUTTON}

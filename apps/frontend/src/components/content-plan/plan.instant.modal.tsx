@@ -149,13 +149,24 @@ const PlanInstantModal: FC<{ today: string; close: () => void }> = ({
       : t('plan_instant_step_video_other', 'Your videos');
   const steps: PlanStep[] = [
     { key: IDEA_STEP, label: t('plan_instant_step_idea', 'Your idea') },
-    ...rounds.map((item, index) => ({
-      key: item.id,
-      label: t('plan_instant_step_questions', {
-        defaultValue: 'Questions {{number}}',
-        number: index + 1,
-      }),
-    })),
+    ...rounds.map((item, index) => {
+      if (!item.questions.length) {
+        return {
+          key: item.id,
+          label: t('plan_instant_step_summary', 'What I understood'),
+        };
+      }
+      const questionNumber = rounds
+        .slice(0, index + 1)
+        .filter((candidate) => candidate.questions.length > 0).length;
+      return {
+        key: item.id,
+        label: t('plan_instant_step_questions', {
+          defaultValue: 'Questions {{number}}',
+          number: questionNumber,
+        }),
+      };
+    }),
     ...(hasResultStep ? [{ key: VIDEO_STEP, label: resultLabel }] : []),
   ];
 
@@ -199,10 +210,22 @@ const PlanInstantModal: FC<{ today: string; close: () => void }> = ({
         summary={item.summary}
         summaryName="planInstantSummary"
         summaryMax={6000}
+        summaryHighlight={true}
+        summaryOnlyNoLoop={true}
+        summaryNote={t(
+          'plan_instant_summary_note',
+          'Read this. Fix anything wrong, then click below.'
+        )}
+        continueLabel={t('plan_instant_next_questions', 'Next')}
+        recheckLabel={t('plan_instant_correct_me', 'Correct me')}
+        changeWarningLatest={t(
+          'plan_instant_change_video',
+          'If you change this, your video script will change.'
+        )}
         resultLabel={
           (options?.count ?? 1) === 1
-            ? t('plan_instant_show_one', 'Show my video')
-            : t('plan_instant_show_other', 'Show my videos')
+            ? t('plan_instant_show_one', 'Create my video script')
+            : t('plan_instant_show_other', 'Create my video scripts')
         }
         isLatest={isLatest}
         canEdit={live.canEdit}
@@ -295,7 +318,7 @@ const PlanInstantModal: FC<{ today: string; close: () => void }> = ({
             type="button"
             disabled={busy}
             onClick={startOver}
-            className="min-h-[44px] rounded-[8px] px-[4px] underline text-[14px] text-newTextColor/70 hover:text-newTextColor outline-none focus-visible:ring-[3px] focus-visible:ring-btnPrimary/40 disabled:opacity-50"
+            className="min-h-[44px] rounded-[8px] px-[4px] underline text-[13px] text-newTextColor/50 hover:text-newTextColor outline-none focus-visible:ring-[3px] focus-visible:ring-btnPrimary/40 disabled:opacity-50"
           >
             {t('plan_instant_start_over', 'Start over')}
           </button>
@@ -315,6 +338,8 @@ export const PlanInstantButton: FC<{ today: string }> = ({ today }) => {
       id: 'plan-instant-video',
       title: t('plan_instant_title', 'Instant video plan'),
       withCloseButton: true,
+      closeOnClickOutside: false,
+      closeOnEscape: false,
       maxSize: 760,
       children: (close) => <PlanInstantModal today={today} close={close} />,
     });

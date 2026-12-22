@@ -49,6 +49,9 @@ export const PlanSection: FC<{ title: string; children: React.ReactNode }> = ({
 export const PlanVoiceTextarea: FC<
   Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange'> & {
     label: string;
+    labelClassName?: string;
+    helperText?: React.ReactNode;
+    containerClassName?: string;
     name: string;
     value: string;
     onValueChange: (value: string) => void;
@@ -58,6 +61,9 @@ export const PlanVoiceTextarea: FC<
   }
 > = ({
   label,
+  labelClassName,
+  helperText,
+  containerClassName,
   name,
   value,
   onValueChange,
@@ -116,17 +122,19 @@ export const PlanVoiceTextarea: FC<
   return (
     <div className={clsx('flex flex-col gap-[6px]', disabled && 'opacity-50')}>
       {label && (
-        <label htmlFor={fieldId} className="text-[14px]">
+        <label htmlFor={fieldId} className={clsx('text-[14px]', labelClassName)}>
           {label}
         </label>
       )}
+      {helperText}
       <div
         data-voice-state={voice.state}
         className={clsx(
           'flex flex-col rounded-[10px] border bg-newFieldBg transition-colors',
           isActive
             ? 'border-btnPrimary ring-[3px] ring-btnPrimary/25'
-            : 'border-newTextColor/25 hover:border-newTextColor/40 focus-within:border-btnPrimary focus-within:ring-[3px] focus-within:ring-btnPrimary/25'
+            : 'border-newTextColor/25 hover:border-newTextColor/40 focus-within:border-btnPrimary focus-within:ring-[3px] focus-within:ring-btnPrimary/25',
+          containerClassName
         )}
       >
         <textarea

@@ -90,11 +90,11 @@ export const PlanInstantResult: FC<{
         {videos.length === 1
           ? t(
               'plan_instant_note_one',
-              'After you add it, this is the next video on your phone, as its own topic set. An AI video on the same day stays too.'
+              'After you add this, it becomes the next video on your phone. Any other video on the same day stays.'
             )
           : t(
               'plan_instant_note_other',
-              'After you add them, the first is the next video on your phone, each as its own topic set. An AI video on the same day stays too.'
+              'After you add these, the first becomes the next video on your phone. Any other video on the same day stays.'
             )}
       </div>
       {canEdit && (
@@ -103,6 +103,7 @@ export const PlanInstantResult: FC<{
             <div className="flex flex-col gap-[8px]">
               <PlanVoiceTextarea
                 label={t('plan_instant_feedback', 'What should change?')}
+                labelClassName="text-[16px] font-[600] text-newTextColor"
                 name="planInstantFeedback"
                 disabled={busy}
                 dir="auto"
@@ -114,9 +115,10 @@ export const PlanInstantResult: FC<{
               />
               <div className="flex">
                 <Button
+                  data-testid="plan-instant-send-feedback"
                   disabled={busy || !feedback.trim()}
                   onClick={() => onRevise(feedback.trim())}
-                  className={PLAN_OUTLINE_BUTTON}
+                  className={PLAN_PRIMARY_BUTTON}
                 >
                   {t('plan_instant_send_feedback', 'Write it again')}
                 </Button>
@@ -125,17 +127,21 @@ export const PlanInstantResult: FC<{
           )}
           <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-[12px]">
             <Button
+              data-testid="plan-instant-toggle-feedback"
               disabled={busy}
               aria-expanded={revising}
               onClick={() => setRevising((held) => !held)}
               className={PLAN_GHOST_BUTTON}
             >
-              {t('plan_instant_not_right', 'Not right?')}
+              {revising
+                ? t('plan_instant_cancel_feedback', 'Cancel change')
+                : t('plan_instant_not_right', 'Not right?')}
             </Button>
             <Button
+              data-testid="plan-instant-add"
               disabled={busy || !datesValid}
               onClick={() => onConfirm(changedDates)}
-              className={PLAN_PRIMARY_BUTTON}
+              className={revising ? PLAN_OUTLINE_BUTTON : PLAN_PRIMARY_BUTTON}
             >
               {t('plan_instant_add', 'Add to plan')}
             </Button>

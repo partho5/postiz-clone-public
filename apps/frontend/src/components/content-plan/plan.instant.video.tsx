@@ -8,11 +8,9 @@ import clsx from 'clsx';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { PlanVideoSetVideo } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
 
-// The dimmed camera of the frame: a head and shoulders in the dark. It is a picture of a camera, so its colours are not
-// the page's.
+// The dimmed camera frame: dark backdrop only (no human silhouette), with a single subtle facecam circle below the hook.
 const CAMERA_STYLE: React.CSSProperties = {
-  background:
-    'radial-gradient(circle at 50% 62%, #5b5560 0 18%, transparent 19%), radial-gradient(ellipse at 50% 100%, #4a4550 0 38%, transparent 39%), linear-gradient(#1f1d24, #121116)',
+  background: 'linear-gradient(#1f1d24, #121116)',
 };
 
 const NAV_BUTTON =
@@ -60,6 +58,10 @@ const PlanPhone: FC<{
       >
         {beat?.hook}
       </div>
+      <div
+        aria-hidden="true"
+        className="mx-auto mt-auto mb-[68px] h-[96px] w-[96px] shrink-0 rounded-full border-2 border-white/25 bg-white/[0.08]"
+      />
       <div className="absolute inset-x-0 bottom-[10px] flex items-center justify-center gap-[8px]">
         <button
           type="button"

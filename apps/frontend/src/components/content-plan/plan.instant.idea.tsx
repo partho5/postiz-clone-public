@@ -68,13 +68,14 @@ export const PlanInstantIdea: FC<{
           'plan_instant_idea_label',
           "What's the video about? Any rough idea works."
         )}
+        labelClassName="text-[18px] sm:text-[20px] font-[600] leading-[1.35] text-newTextColor"
         name="planInstantIdea"
         disabled={starting}
         dir="auto"
         autoFocus
         value={idea}
         maxLength={LIMITS.sourceText}
-        className="min-h-[120px] w-full"
+        className="min-h-[120px] w-full text-[16px]"
         onValueChange={setIdea}
       />
       <div className="flex flex-col gap-[12px]">
