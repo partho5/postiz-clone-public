@@ -356,16 +356,42 @@ export class AiEditOpeningDto {
   deficit_db: number;
 }
 
+// One music candidate the phone skipped because downloading or checking it failed (URL-free diagnostics).
+export class AiEditSkippedResourceDto {
+  @IsString()
+  @MaxLength(100)
+  @Matches(/\S/)
+  file_id: string;
+
+  @IsString()
+  @MaxLength(120)
+  @Matches(/\S/)
+  reason: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(999)
+  status?: number;
+}
+
 // Round trip I: the openings of one `measure_openings` task, in candidate order.
+// `openings` may be empty when every candidate failed to download (see `skipped`).
 export class AiEditMusicOpeningsDto {
   @IsString()
   @Matches(TASK_ID)
   task_id: string;
 
   @IsArray()
-  @ArrayMinSize(1)
   @ArrayMaxSize(AI_EDIT_MAX_OPENINGS)
   @Type(() => AiEditOpeningDto)
   @ValidateNested({ each: true })
   openings: AiEditOpeningDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(AI_EDIT_MAX_OPENINGS)
+  @Type(() => AiEditSkippedResourceDto)
+  @ValidateNested({ each: true })
+  skipped?: AiEditSkippedResourceDto[];
 }

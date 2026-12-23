@@ -297,6 +297,13 @@ export interface MusicOpening {
   deficit_db: number;
 }
 
+// What the phone reported for a music candidate it skipped (download/hash failure, URL-free).
+export interface SkippedMusicCandidate {
+  file_id: string;
+  reason: string;
+  status?: number;
+}
+
 // The candidate the rule chose, with the start the phone measured for it.
 export interface MusicChoice {
   f: MusicItem;
@@ -307,22 +314,31 @@ export interface MusicChoice {
 }
 
 // sim: sound.py:pick_music, the loop over `order`. The first candidate (in the order given) whose opening deficit is within OPENING_MAX_DEFICIT_DB
-// wins; none: the closest. A candidate the phone did not report is one it could not decode: (its start point, 0.0), as the sim's `opening_start`
+// wins; none: the closest. A candidate listed in `skipped` is unavailable and never picked (returns null if none remain).
+// Otherwise a candidate the phone did not report is one it could not decode: (its start point, 0.0), as the sim's `opening_start`
 // answers when ffmpeg fails. A nudged start the phone reports outside what a nudge can reach (up to 7 quarter beats from the start point) is
 // not trusted: the start point stays (production guard; the sim measures the nudge itself). With a `log` (diagnosis trace, TSD-03), one
-// `music_opening` row: every candidate in order with the phone's numbers, the one chosen, and why the others lost (`opening_too_quiet`, or
-// `not_checked` after the winner).
-export const chooseOpening = (shortlist: MusicShortlist, lib: SoundLibrary, openings: MusicOpening[], log?: CandidatesLog): MusicChoice | null => {
+// `music_opening` row: every candidate in order with the phone's numbers, the one chosen, and why the others lost (`unavailable`,
+// `opening_too_quiet`, or `not_checked` after the winner).
+export const chooseOpening = (
+  shortlist: MusicShortlist,
+  lib: SoundLibrary,
+  openings: MusicOpening[],
+  log?: CandidatesLog,
+  skipped?: SkippedMusicCandidate[]
+): MusicChoice | null => {
   const byId = new Map(lib.music.map((f) => [f.id, f]));
+  const skippedById = new Map((skipped ?? []).map((s) => [s.file_id, s]));
   // what the rule reads of one candidate: the file, the phone's report, whether its nudged start is trusted, the start and the deficit
   const openingOf = (candidate: MusicCandidate) => {
     const f = byId.get(candidate.id)!;
+    const skip = skippedById.get(candidate.id) ?? null;
     const reported = openings.find((o) => o.file_id === candidate.id);
     const beat = (f.beat_ms || 0) / 1000 || 1.0;
     const sane = reported !== undefined && reported.start_s >= candidate.start_s && reported.start_s <= candidate.start_s + (7 * beat) / 4 + 0.01;
     const start = reported && sane ? reported.start_s : candidate.start_s;
     const deficit = reported ? reported.deficit_db : 0.0;
-    return { f, reported, sane, start, deficit };
+    return { f, skip, reported, sane, start, deficit };
   };
   const logged = (choice: MusicChoice | null): MusicChoice | null => {
     log?.add(() => {
@@ -337,9 +353,13 @@ export const chooseOpening = (shortlist: MusicShortlist, lib: SoundLibrary, open
           start_trusted: o.sane,
           start_s: o.start,
           deficit_db: o.deficit,
+          ...(o.skip ? { skip_reason: o.skip.reason, ...(o.skip.status !== undefined ? { http_status: o.skip.status } : {}) } : {}),
         };
         if (at === winner) {
           return { id: candidate.id, ok: true, detail };
+        }
+        if (o.skip) {
+          return { id: candidate.id, ok: false, reason: 'unavailable', detail };
         }
         // the first within the limit wins at once: the candidates after it are never looked at by the rule
         const reason = choice && choice.note === null && at > winner ? 'not_checked' : 'opening_too_quiet';
@@ -347,7 +367,12 @@ export const chooseOpening = (shortlist: MusicShortlist, lib: SoundLibrary, open
       });
       return {
         point: 'music_opening',
-        subject: { max_deficit_db: OPENING_MAX_DEFICIT_DB, candidates: shortlist.candidates.length, openings_reported: openings.length },
+        subject: {
+          max_deficit_db: OPENING_MAX_DEFICIT_DB,
+          candidates: shortlist.candidates.length,
+          openings_reported: openings.length,
+          ...(skippedById.size ? { skipped: skippedById.size } : {}),
+        },
         picked: choice ? choice.candidate.id : null,
         candidates,
         ...(choice?.note ? { note: choice.note } : !choice ? { note: 'no candidate to choose from' } : {}),
@@ -357,7 +382,8 @@ export const chooseOpening = (shortlist: MusicShortlist, lib: SoundLibrary, open
   };
   let worst: { candidate: MusicCandidate; deficit: number; start: number } | null = null;
   for (const candidate of shortlist.candidates) {
-    const { f, start, deficit } = openingOf(candidate);
+    const { f, skip, start, deficit } = openingOf(candidate);
+    if (skip) continue;
     if (deficit <= OPENING_MAX_DEFICIT_DB) {
       return logged({ f, candidate, start_in_track_s: start, deficit_db: deficit, note: null });
     }

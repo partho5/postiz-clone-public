@@ -137,10 +137,12 @@ describe('ai.video-editing: sound-request', () => {
 describe('ai.video-editing: music-openings', () => {
   const opening = { file_id: 'm1', start_s: 12.5, deficit_db: 2.1 };
 
-  it('accepts openings in candidate order and refuses none or a bad one', async () => {
+  it('accepts openings in candidate order, empty openings when skipped, and refuses a bad one', async () => {
     await accepts(AiEditMusicOpeningsDto, { task_id: 'o1', openings: [opening, { ...opening, file_id: 'm2', deficit_db: -1 }] });
-    await refuses(AiEditMusicOpeningsDto, { task_id: 'o1', openings: [] });
+    await accepts(AiEditMusicOpeningsDto, { task_id: 'o1', openings: [], skipped: [{ file_id: 'm1', reason: 'http_404', status: 404 }] });
+    await accepts(AiEditMusicOpeningsDto, { task_id: 'o1', openings: [opening], skipped: [{ file_id: 'm2', reason: 'timeout' }] });
     await refuses(AiEditMusicOpeningsDto, { task_id: 'o1', openings: [{ file_id: 'm1', start_s: 1 }] });
+    await refuses(AiEditMusicOpeningsDto, { task_id: 'o1', openings: [], skipped: [{ file_id: 'm1', reason: '' }] });
     await refuses(AiEditMusicOpeningsDto, { openings: [opening] });
   });
 });

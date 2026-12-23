@@ -1568,6 +1568,20 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       expect(row(h, 'sound')!.answer.music).toMatchObject({ file_id: (ask!.items[0] as any).file_id, starts_in_track_s: (ask!.items[0] as any).start_s });
     });
 
+    it('skips failed music candidates, traces an error row for super admin, and returns music=null when all are skipped', async () => {
+      const h = build({ id: REPLAY_RUNS.newest, answerFor: answers('newest') });
+      withRows(h, 'newest');
+      const { ask } = await h.service.soundCalls(h.edit.id, '');
+      const skipped = ask!.items.map((it: any) => ({ file_id: it.file_id, reason: 'http_500', status: 500 }));
+      h.rows.push({ editId: h.edit.id, stage: 'music-openings', taskId: 'task-9', request: { task_id: 'task-9', openings: [], skipped } });
+
+      await h.service.soundAnswer(h.edit.id, 'task-9');
+
+      expect(row(h, 'sound')!.answer.music).toBeNull();
+      const err = traced(h).find((t: any) => t.step === 'sound' && t.kind === 'error');
+      expect(err).toMatchObject({ ok: false, payload: { code: 'sound_resources_majority_failed', failed: skipped.length, total: skipped.length } });
+    });
+
     it('has no moments call at Basic (music only) and no Clef parts in the music prompt', async () => {
       const h = build({ level: 'basic', answerFor: answers('newest') });
       withRows(h, 'newest', { clef: false });

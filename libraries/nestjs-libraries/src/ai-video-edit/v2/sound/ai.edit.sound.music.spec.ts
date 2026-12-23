@@ -308,4 +308,25 @@ describe('music: the candidates log (TSD-03, diagnosis trace only)', () => {
     expect(chooseOpening({ ...shortlist, candidates: [] } as MusicShortlist, lib, [], log)).toBeNull();
     expect(log.rows[0]).toMatchObject({ point: 'music_opening', picked: null, candidates: [] });
   });
+
+  it('skips candidates marked skipped instead of treating them as deficit 0, and returns null when all are skipped', () => {
+    const shortlist = musicShortlist(answer, lib, noClefTags(), DURATION, new PyRandom(3), []);
+    const [a, b] = shortlist.candidates;
+    const log = new CandidatesLog();
+
+    const choice = chooseOpening(
+      shortlist,
+      lib,
+      [opening(b.id, b.start_s, 1.5)],
+      log,
+      [{ file_id: a.id, reason: 'http_404', status: 404 }]
+    )!;
+    expect(choice.f.id).toBe(b.id);
+    expect(log.rows[0].candidates[0]).toMatchObject({ id: a.id, ok: false, reason: 'unavailable', detail: { skip_reason: 'http_404', http_status: 404 } });
+
+    const allSkipped = shortlist.candidates.map((x) => ({ file_id: x.id, reason: 'timeout' }));
+    const logAll = new CandidatesLog();
+    expect(chooseOpening(shortlist, lib, [], logAll, allSkipped)).toBeNull();
+    expect(logAll.rows[0]).toMatchObject({ point: 'music_opening', picked: null });
+  });
 });

@@ -54,7 +54,7 @@ import {
 import { formatG } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/format';
 import { PyRandom } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/random';
 import { ClefLogRow, DroppedMoment, PlaceContext, SoundPlanItem, drawingWindows, effectCap, parseMoments, pickEffects, placeMoments, soundVisuals, speechSpans, visualLines } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound';
-import { MusicOpening, chooseOpening, musicShortlist, parseMusic } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.music';
+import { MusicOpening, SkippedMusicCandidate, chooseOpening, musicShortlist, parseMusic } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.music';
 import { SoundAnswer, SoundPicks, effectAnswer, effectRow, inhalesDucked, musicAnswer, musicRow, soundBaseUrlOf, soundPicksOf, soundReport, soundSeedOf, soundUrlOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.answer';
 import { clefTags, closedLists, libraryPoolLog, noClefTags, soundLibrary } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.library';
 import { CandidatesLog } from '@gitroom/nestjs-libraries/ai-video-edit/v2/trace/ai.edit.candidates';
@@ -987,12 +987,39 @@ export class AiVideoEditFlowService {
           return effectAnswer(row, item, soundUrlOf(base, item));
         });
         if (picks.shortlist) {
-          const openings = answeredTaskId
-            ? (((await this._stages.find(editId, 'music-openings', answeredTaskId))?.request as unknown as { openings?: MusicOpening[] } | undefined)?.openings ?? [])
-            : [];
+          const openingsRow = answeredTaskId
+            ? ((await this._stages.find(editId, 'music-openings', answeredTaskId))?.request as unknown as {
+                openings?: MusicOpening[];
+                skipped?: SkippedMusicCandidate[];
+              } | undefined)
+            : undefined;
+          const openings = openingsRow?.openings ?? [];
+          const skipped = openingsRow?.skipped ?? [];
           const candidatesLog = new CandidatesLog();
-          const choice = chooseOpening(picks.shortlist, lib, openings, candidatesLog);
+          const choice = chooseOpening(picks.shortlist, lib, openings, candidatesLog, skipped);
           await this.trace(edit, { step: 'sound', kind: 'decision', payload: { decision: 'candidates', rows: candidatesLog.rows } });
+          if (skipped.length > 0) {
+            const total = picks.shortlist.candidates.length;
+            const majority = skipped.length * 2 >= total;
+            const summary = skipped
+              .map((s) => `${s.file_id}:${s.reason}${s.status !== undefined ? `(${s.status})` : ''}`)
+              .join(', ');
+            this._logger.warn(
+              `ai edit sound skipped edit=${editId} failed=${skipped.length}/${total} majority=${majority} items=[${summary}]`
+            );
+            notes.push(`music: skipped ${skipped.length}/${total} candidates (${summary})`);
+            await this.trace(edit, {
+              step: 'sound',
+              kind: 'error',
+              ok: false,
+              payload: {
+                code: majority ? 'sound_resources_majority_failed' : 'sound_resource_skipped',
+                failed: skipped.length,
+                total,
+                items: skipped,
+              },
+            });
+          }
           if (choice) {
             if (choice.note) {
               notes.push(choice.note);
