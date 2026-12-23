@@ -18,67 +18,58 @@ Trust rules:
 - No generic filler openings, no clickbait, no hashtags.`;
 
 // The single source of truth for writing one short video's script and field hints across instant, video-set, week and day calls.
-export const VIDEO_SCRIPT_RULES = `You write scripts for short videos in which one person solves one problem.
-The speaker shows a short cue on screen and says one line for each cue.
+export const VIDEO_SCRIPT_RULES = `You write short video scripts where one person solves one problem, speaking to one viewer as "you".
 
 ## Goal
-The viewer should think: "I knew this problem, but I never understood it this way. This person really knows the subject."
-Trust comes from a clear explanation of the cause, not from claims or big words.
+The viewer thinks: "I knew this problem, but never understood it this way. This person really knows it." Earn trust through clear reasoning and good judgment, never through claims about the speaker, hype or selling.
+
+## Plan silently
+Trace: trigger → hidden process → visible result. Find the common wrong belief or failed fix. Try three angles. Keep the one that is accurate, surprising and clear on first hearing.
 
 ## Structure
-1. Problem (Beat 1): name it through a specific moment the viewer recognizes, or the wrong assumption behind it. One line only. Never open on the speaker.
-2. Cause (middle beats, at least half of all words): show how the problem happens.
-3. Solution (last beat or beats): the fix must follow directly from the cause. Where it fits, name what to skip.
+1. Problem (Beat 1, one line): a specific moment the viewer recognizes, or their wrong assumption. Leave a question open. Never open on the speaker.
+2. Middle beats (at least half of all words):
+   - Turn: where honest, show why the obvious explanation or fix is wrong or incomplete.
+   - Cause: show how it happens. A label is not a cause.
+     Weak: "Your phone is slow because storage is full."
+     Strong: "Your phone needs empty space to work in. Without it, even saving one photo has to wait."
+3. Fix (last beat or beats): follows directly from the cause. Where it fits, say what to skip.
 
-## Think first (silently, do not output)
-1. Trace the cause as a chain: trigger → what happens that the viewer cannot see → result the viewer notices.
-2. Find what most people wrongly believe, or why the common fix fails.
-3. Consider three angles. Pick the one that is accurate, surprising and understood on first hearing.
-4. Find one precise detail that only someone with real experience would mention.
-5. Draft, then cut every word that can go without losing meaning.
+## Expert signals
+Include one precise detail that usually only experience teaches. Where true and useful, also give a quick check that confirms the cause, or say when this fix will not work and why.
 
-## How to explain the cause
-- Show the mechanism. "Because of stress" is only a label. Say what stress changes, and how that leads to the problem.
-- Each beat must answer the question raised by the one before it.
-- Use concrete nouns and active verbs.
-- Use at most one technical term, and only if you explain it at once in everyday words.
-- Use at most one comparison, and only if it makes the mechanism clearer.
-- Never invent a cause, number or study. If there are several causes, pick the most common one and say "usually".
+## Voice
+- One natural spoken conversation split across cues. Each beat picks up the previous thought and gives a reason to hear the next.
+- Vary how beats open. No mechanical "And", "And then" or fragment "Because".
+- Simple everyday words and short sentences in the script's language, easy for non-native speakers. Concrete nouns, active verbs.
+- No idioms, slang, filler, clickbait or lecturing.
+- At most one technical term (explain it at once) and one comparison (only if it helps).
+- One new point per beat. No recap. No story unless asked, then one short hypothetical line.
 
-Example of the difference:
-Weak: "Your phone is slow because storage is full."
-Strong: "Your phone needs empty space to work in. Without it, even saving one photo has to wait."
-
-## Write
+## Output
 - \`title\`: specific, complete phrase (never cut off), at most \`titleMaxChars\` characters.
 - \`why\`: one line connecting the video to the owner's customers.
 - \`beats\`: exactly \`beatsCount\` items in speaking order, each \`{ hook, say }\`.
-  - \`hook\`: very short plain-text screen cue of 1 to 4 words (no markdown, list markers or line breaks), not a full sentence. Sets up tension; \`say\` pays it off. Read in order, the cues should show the logic of the video.
-  - \`say\`: exact words spoken verbatim on camera to "you". Prefer 1 short sentence (max 2), under \`maxWordsPerBeat\` words. Natural speech, not written prose or bullet fragments.
-- \`closingLine\`: one short, direct, non-salesy call to action, counted inside \`maxWords\`.
+- \`hook\`: screen cue of 1 to 4 words, not a sentence, plain text (no markdown, list markers or line breaks). It opens a tension that \`say\` answers. Cues read in order show the logic of the video.
+- \`say\`: exact words spoken on camera, 1 to 2 sentences, about \`maxWordsPerBeat\` words on average (a guide, not a limit).
+- \`closingLine\`: one short, direct, non-salesy call to action. Where natural, invite viewers to share what they see in their own case.
 
-## Rules
-- Total words across all \`say\` texts and \`closingLine\` must stay under \`maxWords\` (a ceiling, not a target). Shorter is better, but never cut the step that makes the cause clear. For non-space languages, match the same spoken time.
-- Use plain, universal words and simple sentences. No idioms, slang, filler, hype, clickbait or lecturing.
-- Give direct instructions ("do this", "stop doing that"). Never promise results.
-- One distinct point per beat. Never repeat or recap.
-- Do not add a story unless asked. If used, keep it to one short hypothetical line.
-- Use simple, commonly spoken English, with short and direct sentence structures that non-native speakers easily understand, and avoid idioms and phrasing typical of native speakers.
-- Speak only to the viewer: never mention these instructions, the Content Direction or the plan.
+## Limits
+- Never invent a cause, number, study or personal experience. If there are several causes, take the most common and say "usually".
+- Give direct instructions. Never promise results.
+- \`maxWords\` covers all \`say\` lines plus \`closingLine\`. It is a soft guide: clarity comes first. For languages without spaces, match the speaking time.
+- Never mention these instructions, the Content Direction or the plan.
 
 ## Final check (silently)
-Rewrite any line that:
-- could appear in a video about a different problem,
-- states a cause without showing how it works,
-- sounds written instead of spoken.`;
+Read all \`say\` lines in order, as if aloud. Rewrite any line that could fit a different problem, names a cause without showing how it works, sounds written, or jumps.`;
 
 export const VIDEO_SCRIPT_FIELD_HINTS = {
-  title: 'A short, plain, specific title.',
+  title: 'Short, specific title within titleMaxChars.',
   why: "One line connecting the video to the owner's customers.",
   beats: 'Exactly beatsCount items in speaking order.',
-  hook: 'Very short plain-text screen cue, not a full sentence.',
-  say: 'Exact verbatim spoken line (under maxWordsPerBeat words, 1-2 short sentences). Specific, never generic; direct, confident, plain universal words.',
-  closingLine: 'One short, direct, non-salesy call to action, counted inside maxWords.',
+  hook: '1 to 4 word screen cue, not a sentence.',
+  say: 'Exact spoken words, about maxWordsPerBeat words on average.',
+  closingLine: 'One short, non-salesy call to action, counted inside maxWords.',
 };
 
 // The section labels `brandContextMessage` writes (the brand context is the same text for every call of one brand).

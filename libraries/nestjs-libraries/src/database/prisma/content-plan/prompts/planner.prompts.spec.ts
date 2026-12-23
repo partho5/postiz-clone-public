@@ -87,7 +87,9 @@ describe('content plan prompts', () => {
     for (const key of ['planner.frame.instant', 'planner.frame.video_set', 'planner.frame.week'] as const) {
       const body = PLANNER_PROMPTS[key].body;
       expect(body).toContain(VIDEO_SCRIPT_RULES);
-      expect(body).toContain('Use simple, commonly spoken English, with short and direct sentence structures that non-native speakers easily understand, and avoid idioms and phrasing typical of native speakers.');
+      expect(body).toContain(
+        'One natural spoken conversation split across cues. Each beat picks up the previous thought and gives a reason to hear the next.'
+      );
       expect(body).toContain('maxWords');
       expect(body).toContain('maxWordsPerBeat');
       expect(body).not.toContain('targetWords');
