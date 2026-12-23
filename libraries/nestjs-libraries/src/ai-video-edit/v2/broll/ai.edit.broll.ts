@@ -23,6 +23,7 @@ import {
   transcript,
 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/ai.edit.transcript';
 import { brollPrompt } from '@gitroom/nestjs-libraries/ai-video-edit/v2/broll/ai.edit.broll.prompts';
+import { brollPromptExp } from '@gitroom/nestjs-libraries/ai-video-edit/v2/broll/ai.edit.broll.prompts.exp';
 import { Candidate, CandidatesLog } from '@gitroom/nestjs-libraries/ai-video-edit/v2/trace/ai.edit.candidates';
 
 // sim: broll.py constants.
@@ -166,8 +167,9 @@ export const windowFor = (idx: number, words: SubtitleWord[], spans: Array<[numb
 };
 
 // sim: broll.py:prompt, with `transcript_block` = the trimmed words' transcript. `chunkRows` need their `facts`.
-export const buildBrollPrompt = (words: SubtitleWord[], chunkRows: BrollChunk[], maxN: number): string =>
-  brollPrompt(
+// `expMediaPrompt` (default false): temporary opt-in to `ai.edit.broll.prompts.exp.ts` (AI_EDIT_EXP_MEDIA_PROMPT=1).
+export const buildBrollPrompt = (words: SubtitleWord[], chunkRows: BrollChunk[], maxN: number, expMediaPrompt = false): string =>
+  (expMediaPrompt ? brollPromptExp : brollPrompt)(
     transcript(words),
     chunkRows.map((c) => `${c.id} [${formatG(c.start_ms / 1000)}-${formatG(c.end_ms / 1000)} s]: ${c.facts}`).join('\n'),
     maxN
@@ -202,8 +204,10 @@ export const parseBroll = (
   chunkRows: BrollChunk[],
   words: SubtitleWord[],
   spans: Array<[number, number]>,
-  maxN: number
+  maxN: number,
+  options?: { allowAboveThreshold?: boolean }
 ): { chunks: ScoredChunk[]; choices: BrollChoice[]; rejected: BrollRejected[] } => {
+  const allowAboveThreshold = options?.allowAboveThreshold === true;
   const listOf = (key: string): unknown[] => {
     try {
       const value = answerJson(text, key);
@@ -245,7 +249,7 @@ export const parseBroll = (
       whyNot = 'not a chunk';
     } else if (c.score === null) {
       whyNot = 'the chunk has no complete scores';
-    } else if (!c.needs_broll) {
+    } else if (!allowAboveThreshold && !c.needs_broll) {
       whyNot = `its score ${formatG(c.score)} is not below ${formatG(NEEDS_BELOW)}`;
     } else if (seen.has(cid as string)) {
       whyNot = 'a second clip for the same chunk';

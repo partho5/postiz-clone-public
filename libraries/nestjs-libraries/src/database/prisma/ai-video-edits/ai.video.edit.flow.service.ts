@@ -440,6 +440,7 @@ export class AiVideoEditFlowService {
       } catch {
         throw ApplicationFailure.nonRetryable('The level of the edit is not known', 'ai_edit_level_unknown');
       }
+      const expMediaPrompt = process.env.AI_EDIT_EXP_MEDIA_PROMPT === '1';
       const built = buildEffectsPrompts({
         registry,
         words: inputs.sub.words,
@@ -448,6 +449,7 @@ export class AiVideoEditFlowService {
         tm: inputs.tm,
         clef: inputs.clef,
         moodToText: request.switches?.clef_mood_to_text !== false,
+        expMediaPrompt,
       });
       // side by side as the sim does; a failure of the Clef call never fails the step. Both at effort low (owner 2026-12-15: low
       // gave the same edit as high for a fraction of the thinking; at high a call could spend its whole 64k budget and answer nothing)
@@ -478,6 +480,7 @@ export class AiVideoEditFlowService {
         payload: {
           decision: 'effects',
           level: edit.level,
+          exp_media_prompt: expMediaPrompt,
           plain: plain.length,
           clef_call: !built.clef ? 'none' : clefAnswer === null ? 'failed' : clefItems ? 'merged' : 'bad_shape',
           added: merged?.info.added.length ?? 0,
@@ -532,19 +535,26 @@ export class AiVideoEditFlowService {
       for (const chunk of rows) {
         chunk.facts = factLine(layout, chunk.start_ms, chunk.end_ms);
       }
+      const expMediaPrompt = process.env.AI_EDIT_EXP_MEDIA_PROMPT === '1';
       let answer: string;
       try {
         answer = await this._model.ask(edit, {
           step: 'broll',
           call: 'broll',
-          prompt: buildBrollPrompt(words, rows, state.max),
+          prompt: buildBrollPrompt(words, rows, state.max, expMediaPrompt),
           timeoutMs: MODEL_CALL_TIMEOUT_MS,
         });
       } catch (err) {
         return keep('broll_off', { reason_code: 'model_call_failed', error_class: (err as Error)?.name ?? 'Error' });
       }
-      Object.assign(state, parseBroll(answer, rows, words, sentenceSpans(words), state.max));
-      await keep('broll_choices', { chunks: state.chunks.length, needing: state.chunks.filter((c) => c.needs_broll).length, choices: state.choices.length, rejected: state.rejected });
+      Object.assign(state, parseBroll(answer, rows, words, sentenceSpans(words), state.max, { allowAboveThreshold: expMediaPrompt }));
+      await keep('broll_choices', {
+        exp_media_prompt: expMediaPrompt,
+        chunks: state.chunks.length,
+        needing: state.chunks.filter((c) => c.needs_broll).length,
+        choices: state.choices.length,
+        rejected: state.rejected,
+      });
     });
   }
 

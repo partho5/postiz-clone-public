@@ -1,6 +1,6 @@
 // TS2-10: the B-roll call against the sim (`broll.py`). Golden: the two proof runs' trimmed inputs give the chunks, their fact lines and the prompt the
 // sim sends (byte for byte), and the run's saved answer gives the scored chunks, choices and rejected ones the sim read from it; made-up words,
-// answers and canned Pexels results give vectors of every pure function (`to-build/golden/print_broll.py run <name>` / `pure`). No network and no
+// answers and canned Pexels results give vectors of every pure function (`scripts/golden/print_broll.py run <name>` / `pure`). No network and no
 // model call: Pexels is a stand-in search.
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -65,7 +65,8 @@ describe.each(['reference', 'newest'] as const)('B-roll call: the %s proof run e
 
   it('has the sim\'s output length, maximum and chunks, with their fact lines', () => {
     expect(made.tm.outputMs).toBe(f.dur_ms);
-    expect(brollMax(made.tm.outputMs / 1000)).toBe(f.max);
+    // f.max is the sim run's maximum when the golden was made (its prompt and answer use it); max_rule is today's rule
+    expect(brollMax(made.tm.outputMs / 1000)).toBe(f.max_rule);
     expect(rows).toEqual(f.chunks);
   });
 
@@ -143,7 +144,7 @@ describe('B-roll call: the pure functions equal the sim (golden vectors)', () =>
     }
   });
 
-  it('allows one clip up to a minute, then about 1.5 a minute rounded half up', () => {
+  it('allows 2 clips a minute, rounded half up, at least 1', () => {
     for (const c of vectors.max) {
       expect(brollMax(c.s)).toBe(c.res);
     }
@@ -467,5 +468,62 @@ describe('B-roll call: the candidates log (diagnosis trace, TSD-05)', () => {
         'no usable Pexels clip (show and backup)',
       ]);
     });
+  });
+});
+
+describe('B-roll call: temporary expMediaPrompt flag', () => {
+  const f = read('__fixtures__/broll-reference.json');
+  const trimmed = read('../plan/__fixtures__/trimmed-reference.json');
+  const made = trimmedInputs(parseCuts(trimmed.cuts), trimmed.source);
+  if (f.chapters && !made.eventlog.chapters) {
+    made.eventlog.chapters = f.chapters;
+  }
+  const words = spokenWords(made.sub.words);
+  const spans = sentenceSpans(words);
+  const lay = new Layout({ eventlog: made.eventlog, words, captions: false });
+  const rows = chunks(words, made.tm.outputMs).map((c) => ({ ...c, facts: factLine(lay, c.start_ms, c.end_ms) }));
+
+  it('keeps the original prompt when off and uses the ~2/min best-effort scoring prompt when on', () => {
+    expect(buildBrollPrompt(words, rows, 2, false)).toBe(buildBrollPrompt(words, rows, 2));
+    const exp = buildBrollPrompt(words, rows, 2, true);
+    expect(exp).toContain('TARGET ("max" below, about 2 per minute): 2.');
+    expect(exp).toContain('even if a chunk scores 5 or above');
+    expect(exp).toContain('repetition');
+    expect(exp).toContain('abstract');
+  });
+
+  it('bypasses only the < 5.0 cutoff when allowAboveThreshold is true, while keeping ranking and all other checks', () => {
+    const c1 = rows[0];
+    const c2 = rows[1];
+    const w1 = `${words[c1.first].text} ${words[c1.first + 1].text}`;
+    const w2 = `${words[c2.first].text} ${words[c2.first + 1].text}`;
+    const text = JSON.stringify({
+      chunks: [
+        { id: c1.id, repetition: 6, abstract: 6, emotion: 6, novelty: 6, pace: 6 },
+        { id: c2.id, repetition: 5, abstract: 5, emotion: 5, novelty: 6, pace: 5 },
+      ],
+      choices: [
+        { chunk: c1.id, anchor: w1, signal: 'abstract', why: 'adds concrete visual', show: 'person reading book', show_backup: 'library desk' },
+        { chunk: c2.id, anchor: w2, signal: 'repetition', why: 'breaks static face', show: 'speaker writing notes', show_backup: 'notebook pen' },
+        { chunk: 'c999', anchor: w1, signal: 'pace', why: 'bad chunk', show: 'x', show_backup: 'y' },
+        { chunk: c1.id, anchor: w1, signal: 'pace', why: 'duplicate', show: 'x', show_backup: 'y' },
+      ],
+    });
+
+    const strict = parseBroll(text, rows, words, spans, 2);
+    expect(strict.choices).toHaveLength(0);
+    expect(strict.rejected.map((r) => r.why)).toEqual([
+      'its score 6 is not below 5',
+      'its score 5.2 is not below 5',
+      'not a chunk',
+      'its score 6 is not below 5',
+    ]);
+
+    const relaxed = parseBroll(text, rows, words, spans, 2, { allowAboveThreshold: true });
+    expect(relaxed.choices.map((c) => [c.chunk, c.score])).toEqual([
+      [c2.id, 5.2],
+      [c1.id, 6],
+    ]);
+    expect(relaxed.rejected.map((r) => r.why)).toEqual(['not a chunk', 'a second clip for the same chunk']);
   });
 });

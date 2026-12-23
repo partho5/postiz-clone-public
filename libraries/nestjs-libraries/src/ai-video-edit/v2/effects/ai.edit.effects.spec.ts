@@ -1,6 +1,6 @@
 // TS2-09: the effects call against the sim. Golden: the two proof runs' trimmed inputs, event log, cuts and Clef profile give the prompts the
 // sim's `run.py` sends (byte for byte), and the run's saved plain and Clef answers give the merged effects the sim saved
-// (`to-build/golden/print_effects_prompt.py run <name>` / `parse`). No network: the model is never called here.
+// (`scripts/golden/print_effects_prompt.py run <name>` / `parse`). No network: the model is never called here.
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { AnswerError } from '../py/answer';
@@ -383,5 +383,49 @@ describe('effects call: the candidates log at each point (TSD-04)', () => {
     expect(dropPictures(effects, log)).toEqual(dropPictures(effects));
     expect(log.rows).toEqual([expect.objectContaining({ point: 'effect_check', subject: expect.objectContaining({ effect_id: 'icon', index: 2 }) })]);
     expect(log.rows[0].candidates[0].reason).toBe('no_pictures_at_level');
+  });
+});
+
+describe('effects call: temporary expMediaPrompt flag', () => {
+  const f = read('__fixtures__/effects-reference.json');
+  const trimmed = read('../plan/__fixtures__/trimmed-reference.json');
+  const made = trimmedInputs(parseCuts(trimmed.cuts), trimmed.source);
+  if (f.chapters && !made.eventlog.chapters) {
+    made.eventlog.chapters = f.chapters;
+  }
+  const clef = mapToOutput(read('../clef/__fixtures__/profile-reference.json').source_profile, made.tm);
+  const base = (level: string, expMediaPrompt?: boolean) => ({
+    registry: buildRegistry({ level }),
+    words: made.sub.words,
+    eventlog: made.eventlog,
+    cuts: f.cuts,
+    tm: made.tm,
+    clef,
+    moodToText: true,
+    expMediaPrompt,
+  });
+
+  it('keeps the original prompt byte-identical when off and switches to the target copy when on', () => {
+    const off = buildEffectsPrompts(base('heavy', false));
+    const on = buildEffectsPrompts(base('heavy', true));
+
+    expect(off.plain).toBe(f.prompt);
+    expect(off.clef).toBe(f.clef_prompt);
+
+    expect(on.plain).toContain('TARGET (best effort, not forced): aim for about 2 picture(s)');
+    expect(on.plain).toContain('at least 1 animated_clip (2 to 4 s) and at least 1 icon (1 to 1.5 s)');
+    expect(on.plain).toContain('Actively look for at least one moment');
+    expect(on.plain).toContain('NO PICTURE');
+    expect(on.clef).not.toBeNull();
+    expect(on.clef).toContain('TARGET (best effort, not forced)');
+    expect(on.clef).toContain('though a strong key point may inspire a picture only outside ACTIVITY and NO PICTURE windows');
+  });
+
+  it('leaves the Basic level free of picture instructions even when expMediaPrompt is on', () => {
+    const basicOff = buildEffectsPrompts(base('basic', false));
+    const basicOn = buildEffectsPrompts(base('basic', true));
+    expect(basicOn.plain).toBe(basicOff.plain);
+    expect(basicOn.plain).not.toContain('animated_clip');
+    expect(basicOn.plain).not.toContain('TARGET (best effort, not forced)');
   });
 });

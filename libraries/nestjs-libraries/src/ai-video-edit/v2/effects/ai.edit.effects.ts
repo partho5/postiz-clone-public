@@ -15,6 +15,7 @@ import { formatFixed, formatG, reprFloat } from '../py/format';
 import { CONTENT, EffectRegistry, collectionMenu, lookGroupsText, stillStretches, stillText } from '../registry/ai.edit.registry';
 import { EC_ACTIVITY_HEAD, EC_MENU_SEED } from '../registry/ai.edit.registry.constants';
 import { SECTION_HEAD, effectsPrompt, effectsRules } from './ai.edit.effects.prompts';
+import { PICTURE_GUIDE_EXP, SECTION_HEAD_EXP, effectsPromptExp, effectsRulesExp } from './ai.edit.effects.prompts.exp';
 import { CandidatesLog } from '../trace/ai.edit.candidates';
 
 // sim: run.py:TOGETHER_S, PAIRS_OK, MOMENT_MARGIN_S.
@@ -73,6 +74,8 @@ export interface EffectsInput {
   tm: TimeMap;
   clef: ClefProfile | null;
   moodToText: boolean;
+  // Temporary experiment flag (AI_EDIT_EXP_MEDIA_PROMPT=1): uses `ai.edit.effects.prompts.exp.ts`.
+  expMediaPrompt?: boolean;
 }
 
 // The facts the prompt, the merge and the check share (sim: run.py ACTIVITY, NO_PICTURE, ALLOWED).
@@ -145,14 +148,20 @@ export const momentRows = (clef: ClefProfile | null): { lines: string[]; spans: 
 
 // sim: run.py:clef_prompt: the Clef-hinted prompt: the plain one, plus K7's KNOWN MOOD section directly after the TRANSCRIPT block (before
 // ACTIVITY) and the SPEAKER MOMENTS section before OUTPUT FORMAT; a section that is empty is left out.
-export const clefPrompt = (plain: string, moments: string[], mood: string, activityHead: string = EC_ACTIVITY_HEAD): string => {
+export const clefPrompt = (
+  plain: string,
+  moments: string[],
+  mood: string,
+  activityHead: string = EC_ACTIVITY_HEAD,
+  sectionHead: string = SECTION_HEAD
+): string => {
   const head = 'OUTPUT FORMAT (JSON only):';
   let out = plain;
   if (mood) {
     out = out.replace(activityHead, () => `${mood}\n\n${activityHead}`);
   }
   if (moments.length) {
-    out = out.replace(head, () => `${SECTION_HEAD}\n${moments.join('\n')}\n\n${head}`);
+    out = out.replace(head, () => `${sectionHead}\n${moments.join('\n')}\n\n${head}`);
   }
   return out;
 };
@@ -180,6 +189,7 @@ export interface EffectsPrompts {
 // parts are left out and no NO PICTURE time is computed (guide Q27 a).
 export const buildEffectsPrompts = (input: EffectsInput): EffectsPrompts => {
   const { registry } = input;
+  const exp = input.expMediaPrompt === true;
   const pictures = registry.allowed.has('icon');
   const activity = activityRows(input.eventlog);
   const layout = layoutOf(input.eventlog, input.words);
@@ -187,12 +197,15 @@ export const buildEffectsPrompts = (input: EffectsInput): EffectsPrompts => {
   const durationS = input.eventlog.video.duration_ms / 1000; // sim: common.video_facts()[0] / 1000
   const limitS = registry.stillLimitS;
   const stretches = gateStillStretches(layout, input.cuts, input.tm, activity, durationS, limitS);
+  const pictureNames = exp && pictures ? PICTURE_GUIDE_EXP : PICTURE_NAMES;
   const pics = Object.entries(CONTENT)
-    .map(([kind, c], n) => `${n + 1}. ${PICTURE_NAMES[kind].name}\n${PICTURE_NAMES[kind].guide}\nAllowed effect_id:\n  - ${kind} (${formatG(c.minS)} to ${formatG(c.maxS)} s, at most ${c.maxPerVideo} per video, ${formatG(c.gapS)} s apart): ${c.describe}`)
+    .map(([kind, c], n) => `${n + 1}. ${pictureNames[kind].name}\n${pictureNames[kind].guide}\nAllowed effect_id:\n  - ${kind} (${formatG(c.minS)} to ${formatG(c.maxS)} s, at most ${c.maxPerVideo} per video, ${formatG(c.gapS)} s apart): ${c.describe}`)
     .join('\n\n');
-  const plain = effectsPrompt({
+  const makeRules = exp && pictures ? effectsRulesExp : effectsRules;
+  const makePrompt = exp && pictures ? effectsPromptExp : effectsPrompt;
+  const plain = makePrompt({
     menu: collectionMenu(registry, EC_MENU_SEED),
-    rules: effectsRules({
+    rules: makeRules({
       limit: formatG(limitS),
       first: formatG(EFFECT_FIRST_FREE_S),
       groups: lookGroupsText(registry),
@@ -216,7 +229,7 @@ export const buildEffectsPrompts = (input: EffectsInput): EffectsPrompts => {
     durationS,
     stretches,
     plain,
-    clef: moments.lines.length || mood ? clefPrompt(plain, moments.lines, mood, EC_ACTIVITY_HEAD) : null,
+    clef: moments.lines.length || mood ? clefPrompt(plain, moments.lines, mood, EC_ACTIVITY_HEAD, exp && pictures ? SECTION_HEAD_EXP : SECTION_HEAD) : null,
     spans: moments.spans,
     mood: !!mood,
   };
