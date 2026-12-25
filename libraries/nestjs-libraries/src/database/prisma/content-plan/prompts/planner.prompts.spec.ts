@@ -57,6 +57,12 @@ describe('content plan prompts', () => {
 
   it('asks the video set writer for the slide count and the round frame for the owner\'s instructions', () => {
     expect(PLANNER_PROMPTS['planner.frame.video_set'].body).toContain('slideCount');
+    expect(PLANNER_PROMPTS['planner.frame.video_set'].body).toContain('originalIdea');
+    expect(PLANNER_PROMPTS['planner.frame.video_set'].body).toContain('clarifications');
+    expect(PLANNER_PROMPTS['planner.frame.video_set'].body).toContain('userEditedBrief');
+    expect(PLANNER_PROMPTS['planner.frame.video_set'].body).toContain('fromUserText');
+    expect(PLANNER_PROMPTS['planner.frame.instant'].body).toContain('`idea`');
+    expect(PLANNER_PROMPTS['planner.frame.instant'].body).not.toContain('originalIdea');
     expect(PLANNER_PROMPTS['planner.frame.video_set_round'].body).toContain(
       'Keep the owner\'s instructions for how the video is built'
     );

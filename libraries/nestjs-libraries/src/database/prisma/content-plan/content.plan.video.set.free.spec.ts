@@ -158,7 +158,7 @@ const build = (round: Record<string, unknown> = questionRound()) => {
     chatRound: jest.fn().mockResolvedValue(round),
     writeVideoSet: jest.fn(async (input: any) => ({
       videos: Array.from({ length: input.count }, (_, index) => written(index)),
-      userTurn: stableJson(input.feedback ? { feedback: input.feedback } : { idea: input.idea }),
+      userTurn: stableJson(input.feedback ? { feedback: input.feedback } : { originalIdea: input.originalIdea }),
       assistantTurn: '{"raw":"videos"}',
       usage: { prompt: 1, cached: 0, completion: 1 },
     })),
@@ -297,8 +297,9 @@ describe('video set without a weekly plan session kind', () => {
         locale: 'en',
         direction: null,
         facts: null,
-        idea: 'A video of three slides about our new loaf',
-        answers: [{ question: 'Who is it for?', answer: 'Tourists' }],
+        originalIdea: 'Three slides about our new loaf',
+        clarifications: [{ round: 1, question: 'Who is it for?', answer: 'Tourists' }],
+        userEditedBrief: null,
         count: 2,
         countFixed: true,
         turns: [],
@@ -347,7 +348,7 @@ describe('video set without a weekly plan session kind', () => {
       );
       await service.buildProposal('session-1', 'Make it shorter');
       const input = generator.writeVideoSet.mock.calls[1][0];
-      expect(input).toMatchObject({ feedback: 'Make it shorter', answers: [], direction: null, facts: null });
+      expect(input).toMatchObject({ feedback: 'Make it shorter', clarifications: [], userEditedBrief: null, direction: null, facts: null });
       expect(input.turns).toHaveLength(2);
       expect(spend).toHaveBeenLastCalledWith(
         expect.objectContaining({ actionKey: 'plan.instant' }),

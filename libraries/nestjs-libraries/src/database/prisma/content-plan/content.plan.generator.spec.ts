@@ -616,8 +616,9 @@ describe('ContentPlanGenerator', () => {
 describe('ContentPlanGenerator.writeVideoSet: the slide count', () => {
   const setInput = (feedback: string | null = null) => ({
     ...context(),
-    idea: 'Idea',
-    answers: [],
+    originalIdea: 'Idea',
+    clarifications: [],
+    userEditedBrief: null,
     count: 1,
     countFixed: false,
     turns: [] as ChatTurn[],
@@ -709,8 +710,69 @@ describe('ContentPlanGenerator.writeVideoSet: the slide count', () => {
   it('sends the same user turn as before (no slide count in it)', async () => {
     const { generator, writePlanPart } = build(setAnswer(0, 4));
     const { userTurn } = await generator.writeVideoSet(setInput());
-    expect(Object.keys(JSON.parse(userTurn))).not.toContain('slideCount');
+    expect(Object.keys(JSON.parse(userTurn))).toEqual([
+      'originalIdea',
+      'videoCount',
+      'videoCountFixed',
+      'videoSeconds',
+      'beatsCount',
+      'maxWords',
+      'maxWordsPerBeat',
+      'titleMaxChars',
+    ]);
     expect(messagesOf(writePlanPart)[3].content).toBe(userTurn);
+  });
+
+  it('serializes clarifications and userEditedBrief in strict fixed key order', async () => {
+    const { generator, writePlanPart } = build(setAnswer(0, 4));
+    const { userTurn } = await generator.writeVideoSet({
+      ...setInput(),
+      originalIdea: 'Raw bakery idea',
+      clarifications: [
+        { answer: 'Tourists', question: 'Who?', round: 1 } as any,
+        { fromUserText: true, answer: 'Warm and calm', round: 2, question: 'Tone?' } as any,
+      ],
+      userEditedBrief: '  Edited brief  ',
+    });
+    const parsed = JSON.parse(userTurn);
+    expect(Object.keys(parsed)).toEqual([
+      'originalIdea',
+      'clarifications',
+      'userEditedBrief',
+      'videoCount',
+      'videoCountFixed',
+      'videoSeconds',
+      'beatsCount',
+      'maxWords',
+      'maxWordsPerBeat',
+      'titleMaxChars',
+    ]);
+    expect(Object.keys(parsed.clarifications[0])).toEqual(['round', 'question', 'answer']);
+    expect(Object.keys(parsed.clarifications[1])).toEqual([
+      'round',
+      'question',
+      'answer',
+      'fromUserText',
+    ]);
+    expect(parsed.userEditedBrief).toBe('Edited brief');
+    expect(messagesOf(writePlanPart)[3].content).toBe(userTurn);
+  });
+
+  it('sends only feedback on a revise and leaves stored turns untouched', async () => {
+    const priorTurns: ChatTurn[] = [
+      { role: 'user', content: '{"idea":"legacy"}' },
+      { role: 'assistant', content: '{"videos":[]}' },
+    ];
+    const { generator, writePlanPart } = build(setAnswer(0, 4));
+    const { userTurn } = await generator.writeVideoSet({
+      ...setInput('Make it shorter'),
+      turns: priorTurns,
+    });
+    expect(userTurn).toBe('{"feedback":"Make it shorter"}');
+    expect(messagesOf(writePlanPart).slice(3)).toEqual([
+      ...priorTurns,
+      { role: 'user', content: '{"feedback":"Make it shorter"}' },
+    ]);
   });
 });
 
@@ -726,8 +788,9 @@ describe('ContentPlanGenerator.writeVideoSet: a brand with no facts and no direc
       locale: 'en',
       direction: null,
       facts: null,
-      idea: 'Idea',
-      answers: [],
+      originalIdea: 'Idea',
+      clarifications: [],
+      userEditedBrief: null,
       count: 1,
       countFixed: false,
       turns: [] as ChatTurn[],

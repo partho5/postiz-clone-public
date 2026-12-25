@@ -19,7 +19,6 @@ import {
 import { PlannerPromptKey, VIDEO_SET_FREE_ROUND_FIELD_HINTS } from '@gitroom/nestjs-libraries/database/prisma/content-plan/prompts';
 import { BRAND_DEFAULT_LOCALE } from '@gitroom/nestjs-libraries/dtos/brands/brand.profile.schema';
 import {
-  PlanAnswer,
   PlanVideoSetFreeOptions,
   PlanVideoSetFreeVideo,
   PlanVideoSetFreeView,
@@ -89,11 +88,8 @@ export class VideoSetFreeSessionKind implements PlanSessionKind {
       throw new PlanAiFailed('The session has no summary');
     }
     const options = session.options as unknown as PlanVideoSetFreeOptions;
-    const latest = feedback ? null : await this._sessionRepository.latestRound(session.id);
-    const answers =
-      latest?.answers
-        ? this._contentPlanService.resolveAnswers(latest.questions, latest.answers as unknown as PlanAnswer[])
-        : [];
+    const rounds = feedback ? [] : await this._sessionRepository.rounds(session.id);
+    const brief = this._contentPlanService.videoSetProposalInput(session, rounds);
     const org = session.organization;
     const written = await this._contentPlanGenerator.writeVideoSet({
       orgId: org.id,
@@ -101,8 +97,9 @@ export class VideoSetFreeSessionKind implements PlanSessionKind {
       locale: org.locale ?? BRAND_DEFAULT_LOCALE,
       direction: null,
       facts: null,
-      idea: session.summary,
-      answers,
+      originalIdea: brief.originalIdea,
+      clarifications: brief.clarifications,
+      userEditedBrief: brief.userEditedBrief,
       count: options.count,
       countFixed: options.countSet,
       turns,

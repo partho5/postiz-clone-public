@@ -6,7 +6,6 @@
 // ships with a deploy.
 import {
   INSTANT_FIELD_HINTS,
-  INSTANT_KEEP_MEANING,
   INSTANT_WRITE,
 } from './instant.prompts';
 
@@ -74,21 +73,36 @@ export const VIDEO_SET_FREE_ROUND_FIELD_HINTS = {
   readyForPlan: 'Always true: this is the only round.',
 };
 
-export const VIDEO_SET_INTRO = `You turn a business owner's video idea into a set of short videos. You get \`idea\` (what was understood about the
-idea, in the owner's words), \`answers\` (what the owner chose in your questions; may be missing), \`videoCount\`,
-\`videoCountFixed\`, \`videoSeconds\`, \`beatsCount\`, \`maxWords\`, \`maxWordsPerBeat\` and \`titleMaxChars\`. Each video is written by the rules
-below.`;
+export const VIDEO_SET_INTRO = `You turn a business owner's video idea into a set of short videos. You get \`originalIdea\` (the owner's raw opening
+message, word for word), \`clarifications\` (every answered question round in chronological order as \`round\`, \`question\`,
+\`answer\`, and optional \`fromUserText\`; may be omitted), \`userEditedBrief\` (the owner's edited summary; included only
+when they edited it), \`videoCount\`, \`videoCountFixed\`, \`videoSeconds\`, \`beatsCount\`, \`maxWords\`, \`maxWordsPerBeat\` and
+\`titleMaxChars\`. Each video is written by the rules below.`;
+
+export const VIDEO_SET_KEEP_MEANING = `Keep the owner's meaning: the video says what the owner asked for, nothing else is added to it and nothing the owner
+meant is dropped. Use only what the inputs and the brand context state: never invent a number, price, name, date, result
+or claim. A story or example you add is openly hypothetical. Write in the language of \`userEditedBrief\` when present, else
+\`originalIdea\`; when that cannot be told, use the language the Content Direction is written in, else \`locale\`.
+When inputs disagree, follow this priority order:
+1. A revision \`feedback\` message overrides everything before it.
+2. \`userEditedBrief\` (when present) overrides \`originalIdea\` and earlier answers where they conflict.
+3. \`clarifications\` override \`originalIdea\` where they conflict; a higher \`round\` overrides a lower \`round\`, and
+   \`fromUserText: true\` (the owner's own typed words) carries stronger weight than a preset option.
+4. Otherwise, \`originalIdea\` is the source of truth for meaning, tone, phrasing and slide-by-slide instructions.
+5. The brand's Content Direction (in the brand context message) is default background context and never overrides this
+   video's specific request.`;
 
 export const VIDEO_SET_RULES = `The set:
 - \`videos\`: when \`videoCountFixed\` is true, exactly \`videoCount\` videos. Otherwise \`videoCount\` is the default: write
-  that many, unless \`idea\` or \`answers\` state another number (1 to 7), and then write that number.
+  that many, unless \`originalIdea\`, \`clarifications\` or \`userEditedBrief\` state another number (1 to 7), and then
+  write that number.
 - \`ref\`: a short id of the video: v1, v2 and so on.
 - A single video carries the whole idea. Several videos split it so each makes its own point: they differ in title,
   opening line and content, never repeat the same sentence or message, and each stands on its own (never "part 2" or
   "next time").
 - Videos have no date: it is decided elsewhere.
-- The owner's own direction decides how a video is built and wins over the defaults above. When \`idea\` or \`answers\`
-  state:
+- The owner's own direction decides how a video is built and wins over the defaults above. When \`originalIdea\`,
+  \`clarifications\` or \`userEditedBrief\` state:
   - how many slides each video has: every video has exactly that many beats (at most 30), and \`slideCount\` is that
     number; the spoken-time estimate then gives way to the slide count. When no number is stated, \`slideCount\` is 0 and
     every video has exactly \`beatsCount\` beats.
@@ -103,7 +117,7 @@ owner may ask for another number of videos (1 to 7). The owner may also ask for 
 of beats it had.`;
 
 export const VIDEO_SET_FRAME = `${VIDEO_SET_INTRO}
-${INSTANT_KEEP_MEANING}
+${VIDEO_SET_KEEP_MEANING}
 ${INSTANT_WRITE}
 ${VIDEO_SET_RULES}`;
 
@@ -113,5 +127,5 @@ export const VIDEO_SET_FIELD_HINTS = {
   videos: 'The videos of the set, as many as the instructions say.',
   ref: 'A short id of this video, such as v1 or v2.',
   slideCount:
-    'The number of beats in each video when the idea, the answers or the feedback state a number of slides, else 0.',
+    'The number of beats in each video when the idea, the answers, the edited brief or the feedback state a number of slides, else 0.',
 };

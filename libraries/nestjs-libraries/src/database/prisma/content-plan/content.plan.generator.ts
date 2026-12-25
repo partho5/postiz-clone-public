@@ -269,6 +269,14 @@ export interface PlanVideoSetDraft extends PlanInstantDraft {
   ref: string;
 }
 
+// One Q&A entry from an interview round, sent to the video-set writer in chronological order.
+export interface VideoSetClarification {
+  round: number;
+  question: string;
+  answer: string;
+  fromUserText?: boolean;
+}
+
 // What a chat call (a setup round, the proposal or a revise) is made from.
 export interface PlanChatInput {
   orgId: string;
@@ -708,17 +716,19 @@ export class ContentPlanGenerator {
     return { day: this.tidyVideo(data), usage };
   }
 
-  // The videos of a video set from the owner's idea (`idea` is what was understood, `answers` what the owner chose), as
-  // the first turn of the proposal chat, or from the owner's `feedback` as the next turn after `turns`. `count` is how
-  // many videos to write, exactly when `countFixed` (the owner chose it), else a default that the idea or the answers may
-  // change; a revise may change it too. Videos get refs v1.. made here and no date. The writer states `slideCount`, the
-  // number of slides the owner named (0 = none): code clamps it to 1..30 and a video with fewer usable beats than that
-  // fails the call; with none, a first proposal has 3 to 6 beats and a revise keeps what the writer returns, up to 30.
-  // `userTurn` and `assistantTurn` are the texts of the turns, stored as they were said.
+  // The videos of a video set from the owner's raw idea (`originalIdea`), every answered round's Q&A (`clarifications`)
+  // in chronological order, and the owner's edited summary (`userEditedBrief`, only when they edited it), as the first
+  // turn of the proposal chat — or from the owner's `feedback` as the next turn after `turns`. `count` is how many videos
+  // to write, exactly when `countFixed` (the owner chose it), else a default that the inputs may change; a revise may
+  // change it too. Videos get refs v1.. made here and no date. The writer states `slideCount`, the number of slides the
+  // owner named (0 = none): code clamps it to 1..30 and a video with fewer usable beats than that fails the call; with
+  // none, a first proposal has 3 to 6 beats and a revise keeps what the writer returns, up to 30. `userTurn` and
+  // `assistantTurn` are the texts of the turns, stored as they were said.
   async writeVideoSet(
     input: VideoSetWriteContext & {
-      idea: string;
-      answers: { question: string; answer: string }[];
+      originalIdea: string;
+      clarifications: VideoSetClarification[];
+      userEditedBrief?: string | null;
       count: number;
       countFixed: boolean;
       turns: ChatTurn[];
@@ -737,8 +747,20 @@ export class ContentPlanGenerator {
       input.feedback
         ? { feedback: input.feedback }
         : {
-            idea: input.idea,
-            answers: input.answers.length ? input.answers : undefined,
+            originalIdea: input.originalIdea,
+            ...(input.clarifications.length
+              ? {
+                  clarifications: input.clarifications.map((item) => ({
+                    round: item.round,
+                    question: item.question,
+                    answer: item.answer,
+                    ...(item.fromUserText ? { fromUserText: true } : {}),
+                  })),
+                }
+              : {}),
+            ...(input.userEditedBrief?.trim()
+              ? { userEditedBrief: input.userEditedBrief.trim() }
+              : {}),
             videoCount: input.count,
             videoCountFixed: input.countFixed,
             videoSeconds,

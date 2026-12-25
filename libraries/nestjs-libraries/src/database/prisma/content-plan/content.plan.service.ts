@@ -32,6 +32,7 @@ import {
   PlanNotConfigured,
   PlanVideoContext,
   PlanWriteContext,
+  VideoSetClarification,
 } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.generator';
 import {
   ContentPlanRepository,
@@ -1496,6 +1497,54 @@ export class ContentPlanService {
       throw new InvalidPlanException(fields);
     }
     return resolved;
+  }
+
+  // What a video-set proposal (with or without a weekly plan) sends to the script writer: the owner's raw opening text
+  // (falling back to the summary if empty), every answered round's Q&A in chronological order (flagging answers where the
+  // owner typed their own words), and the summary only when the owner edited the latest round's summary. Line endings are
+  // normalized before comparing so whitespace differences never look like an edit.
+  videoSetProposalInput(
+    session: { sourceText: string | null; summary: string | null },
+    rounds: {
+      index: number;
+      summary: string;
+      questions: Prisma.JsonValue;
+      answers: Prisma.JsonValue | null;
+    }[]
+  ): {
+    originalIdea: string;
+    clarifications: VideoSetClarification[];
+    userEditedBrief: string | null;
+  } {
+    const normalize = (value: string) => value.replace(/\r\n/g, '\n').trim();
+    const summary = session.summary ?? '';
+    const originalIdea = session.sourceText?.trim() || summary;
+    const clarifications: VideoSetClarification[] = [];
+    for (const round of rounds) {
+      if (!round.answers) {
+        continue;
+      }
+      const rawAnswers = round.answers as unknown as PlanAnswer[];
+      if (!Array.isArray(rawAnswers) || !rawAnswers.length) {
+        continue;
+      }
+      const resolved = this.resolveAnswers(round.questions, rawAnswers);
+      resolved.forEach((entry, index) => {
+        const fromUserText = !!rawAnswers[index]?.other?.trim();
+        clarifications.push({
+          round: round.index + 1,
+          question: entry.question,
+          answer: entry.answer,
+          ...(fromUserText ? { fromUserText: true } : {}),
+        });
+      });
+    }
+    const latest = rounds[rounds.length - 1];
+    const userEditedBrief =
+      summary && latest && normalize(summary) !== normalize(latest.summary)
+        ? summary.trim()
+        : null;
+    return { originalIdea, clarifications, userEditedBrief };
   }
 
   // Takes the plan for a job; 409 PLAN_BUSY when another one holds it.

@@ -235,7 +235,7 @@ const build = () => {
     chatRound: jest.fn().mockResolvedValue(clearRound),
     writeVideoSet: jest.fn(async (input: any) => ({
       videos: Array.from({ length: input.count }, (_, index) => written(index)),
-      userTurn: stableJson(input.feedback ? { feedback: input.feedback } : { idea: input.idea }),
+      userTurn: stableJson(input.feedback ? { feedback: input.feedback } : { originalIdea: input.originalIdea }),
       assistantTurn: '{"raw":"videos"}',
       usage: { prompt: 1, cached: 0, completion: 1 },
     })),
@@ -388,8 +388,9 @@ describe('video set session kind', () => {
       expect(generator.writeVideoSet.mock.calls[0][0]).toMatchObject({
         orgId: ORG,
         direction: 'We bake for locals',
-        idea: 'A video about our new sourdough loaf',
-        answers: [],
+        originalIdea: 'Show our new loaf',
+        clarifications: [],
+        userEditedBrief: null,
         count: 3,
         countFixed: true,
         turns: [],
@@ -439,9 +440,82 @@ describe('video set session kind', () => {
       expect(generator.writeVideoSet.mock.calls[0][0]).toMatchObject({
         count: 1,
         countFixed: false,
-        answers: [{ question: 'How many?', answer: 'Three' }],
+        clarifications: [{ round: 1, question: 'How many?', answer: 'Three' }],
+        userEditedBrief: null,
       });
       expect(((await service.view(org, 'session-1')).proposal as any).videos).toHaveLength(1);
+    });
+
+    it('sends originalIdea, all rounds chronologically with fromUserText, and userEditedBrief only when edited', async () => {
+      const { service, sessions, generator } = await started();
+      sessions.sessions[0].sourceText = 'My rough sourdough brain dump';
+      sessions.roundRows[0].questions = [
+        {
+          id: 'q1',
+          text: 'Who is it for?',
+          options: [
+            { id: 'o1', label: 'Locals' },
+            { id: 'o2', label: 'Tourists' },
+          ],
+          recommendedOptionId: 'o1',
+        },
+      ];
+      sessions.roundRows[0].answers = [{ questionId: 'q1', optionId: 'o2', other: null }];
+      sessions.roundRows.push({
+        id: 'round-1',
+        sessionId: 'session-1',
+        index: 1,
+        summary: 'Round 1 AI summary',
+        questions: [
+          {
+            id: 'q1',
+            text: 'What tone?',
+            options: [
+              { id: 'o1', label: 'Warm' },
+              { id: 'o2', label: 'Direct' },
+            ],
+            recommendedOptionId: 'o1',
+          },
+        ],
+        answers: null,
+        readyForPlan: true,
+        userTurn: '{}',
+        assistantTurn: '{}',
+      });
+      await service.propose(org, 'session-1', {
+        summary: 'Owner edited final brief',
+        answers: [{ questionId: 'q1', optionId: null, other: 'Calm and factual' }],
+      });
+      await service.buildProposal('session-1', null);
+      expect(generator.writeVideoSet.mock.calls[0][0]).toMatchObject({
+        originalIdea: 'My rough sourdough brain dump',
+        clarifications: [
+          { round: 1, question: 'Who is it for?', answer: 'Tourists' },
+          { round: 2, question: 'What tone?', answer: 'Calm and factual', fromUserText: true },
+        ],
+        userEditedBrief: 'Owner edited final brief',
+      });
+    });
+
+    it('ignores CRLF vs LF differences when checking whether the summary was edited', async () => {
+      const { service, sessions, generator } = await started();
+      sessions.roundRows[0].summary = 'Line one\r\nLine two';
+      await service.propose(org, 'session-1', { summary: 'Line one\nLine two  ' });
+      await service.buildProposal('session-1', null);
+      expect(generator.writeVideoSet.mock.calls[0][0]).toMatchObject({
+        userEditedBrief: null,
+      });
+    });
+
+    it('falls back to session summary when sourceText is empty', async () => {
+      const { service, sessions, generator } = await started();
+      sessions.sessions[0].sourceText = '   ';
+      await service.propose(org, 'session-1', { summary: 'Fallback summary' });
+      await service.buildProposal('session-1', null);
+      expect(generator.writeVideoSet.mock.calls[0][0]).toMatchObject({
+        originalIdea: 'Fallback summary',
+        userEditedBrief: 'Fallback summary',
+      });
     });
 
     it('frees the session and sets the notice when the writer fails', async () => {
