@@ -48,6 +48,7 @@ export const FEATURE_LABELS: Record<string, string> = {
   youtube_slide: 'YouTube slides',
   bg_replace: 'Background replace',
   bg_custom: 'Custom backgrounds',
+  brand_canvas: 'Custom brand canvas',
   ai_post_text: 'Post text written for you',
   calendar: 'Calendar',
   analytics: 'Analytics',

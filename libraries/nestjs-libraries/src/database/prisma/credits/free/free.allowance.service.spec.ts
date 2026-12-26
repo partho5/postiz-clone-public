@@ -148,7 +148,7 @@ describe('free allowances: FreeAllowanceService', () => {
       expect(tools.pen).toEqual({ used: 1, limit: PRICING.free.toolRecordings });
       expect(tools.board).toEqual({ used: 0, limit: PRICING.free.toolRecordings });
       // an anonymous caller counts the phone alone
-      expect(repo.usedByTool).toHaveBeenCalledWith('phone-1', null);
+      expect(repo.usedByTool).toHaveBeenCalledWith('phone-1', null, ['brand_canvas']);
     });
 
     it('caps what was used at the limit', async () => {
@@ -162,7 +162,7 @@ describe('free allowances: FreeAllowanceService', () => {
     it('counts the account and its phones for a signed-in user', async () => {
       await service.toolCounts('phone-1', 'u1');
 
-      expect(repo.usedByTool).toHaveBeenCalledWith('phone-1', 'acc-u1');
+      expect(repo.usedByTool).toHaveBeenCalledWith('phone-1', 'acc-u1', ['brand_canvas']);
     });
 
     it('answers limit null for a tool the plan or a valid bought video grants (R22)', async () => {

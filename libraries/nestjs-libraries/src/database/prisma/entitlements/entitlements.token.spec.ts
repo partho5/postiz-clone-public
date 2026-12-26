@@ -293,7 +293,7 @@ describe('api.entitlements: GET /entitlements', () => {
 
       const response = await call(`Bearer ${accessToken()}`);
 
-      const tools = ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace', 'bg_custom'];
+      const tools = ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace', 'bg_custom', 'brand_canvas'];
       expect(response.plan).toBe('PLAN_0');
       expect(response.features).toEqual(tools);
       expect(decode(response.token).payload.features).toEqual(tools);

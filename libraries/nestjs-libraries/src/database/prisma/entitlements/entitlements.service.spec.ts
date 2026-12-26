@@ -130,7 +130,7 @@ describe('api.entitlements: EntitlementsService', () => {
   });
 
   describe('featuresFor', () => {
-    const TOOLS = ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace', 'bg_custom'];
+    const TOOLS = ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace', 'bg_custom', 'brand_canvas'];
 
     it('lists no feature on PLAN_0, tiers 1 and 2 on PLAN_2 and every feature on an edit plan', async () => {
       const own = (plan: any) => service.featuresFor('user-1', 'org-1', plan);

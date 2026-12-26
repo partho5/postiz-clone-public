@@ -119,12 +119,12 @@ describe('pricing file', () => {
       singleStep: 1,
       buyMax: 100,
       carryOverPeriods: 1,
-      singleFeatures: ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace', 'bg_custom'],
+      singleFeatures: ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace', 'brand_canvas', 'bg_custom'],
     });
     expect(FILE.free).toEqual({
       aiEditVideos: 3,
       toolRecordings: 3,
-      tools: ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace'],
+      tools: ['pen', 'board', 'website_slide', 'youtube_slide', 'bg_replace', 'brand_canvas'],
     });
     expect(FILE.switches).toEqual({
       aiImage: false,

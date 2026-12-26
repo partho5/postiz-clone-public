@@ -34,6 +34,7 @@ export const FEATURE_KEYS = [
   'youtube_slide',
   'bg_replace',
   'bg_custom',
+  'brand_canvas',
   'ai_post_text',
   'calendar',
   'analytics',
@@ -48,15 +49,19 @@ export const FEATURE_KEYS = [
 ] as const;
 export type FeatureKey = (typeof FEATURE_KEYS)[number];
 
-// The five tools with a free count per recording (R19); each is also a feature key.
+// The tools with a free count per recording (R19); each is also a feature key.
 export const FREE_TOOL_KEYS = [
   'pen',
   'board',
   'website_slide',
   'youtube_slide',
   'bg_replace',
+  'brand_canvas',
 ] as const satisfies readonly FeatureKey[];
 export type FreeToolKey = (typeof FREE_TOOL_KEYS)[number];
+
+// Free tools whose usage resets on the 1st of each UTC month instead of counting lifetime.
+export const MONTHLY_FREE_TOOL_KEYS: readonly FreeToolKey[] = ['brand_canvas'];
 
 // The level of an AI edit; "heavy" is shown to the user as Advanced.
 export const EDIT_LEVELS = ['basic', 'standard', 'heavy'] as const;
@@ -332,6 +337,7 @@ export const PRICING: PricingConfig = {
     youtube_slide: 1,
     bg_replace: 1,
     bg_custom: 1,
+    brand_canvas: 1,
     ai_post_text: 1,
     calendar: 1,
     analytics: 1,
@@ -368,6 +374,7 @@ export const PRICING: PricingConfig = {
       youtube_slide: 'YouTube slides come with the {plan} plan and every plan above it.',
       bg_replace: 'Changing your background comes with the {plan} plan and every plan above it.',
       bg_custom: 'Your own background comes with the {plan} plan and every plan above it.',
+      brand_canvas: 'Unlimited Brand Canvas comes with the {plan} plan and every plan above it.',
       ai_post_text: 'Post text written for you comes with the {plan} plan and every plan above it.',
       calendar: 'The calendar comes with the {plan} plan and every plan above it.',
       analytics: 'Results come with the {plan} plan and every plan above it.',

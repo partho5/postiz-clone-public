@@ -6,7 +6,10 @@ import { CreditGrantsService } from '@gitroom/nestjs-libraries/database/prisma/c
 import { FreePlansService } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.plans.service';
 import { FreeAllowanceRepository } from '@gitroom/nestjs-libraries/database/prisma/credits/free/free.allowance.repository';
 import { PricingService } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.service';
-import { FeatureKey } from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
+import {
+  FeatureKey,
+  MONTHLY_FREE_TOOL_KEYS,
+} from '@gitroom/nestjs-libraries/database/prisma/credits/pricing/pricing.config';
 import { EntitlementsService } from '@gitroom/nestjs-libraries/database/prisma/entitlements/entitlements.service';
 
 // One tool's count (C7): `limit` null is unlimited.
@@ -146,7 +149,8 @@ export class FreeAllowanceService {
   ): Promise<FreeToolCounts> {
     const used = await this._freeAllowanceRepository.usedByTool(
       deviceId,
-      accountId
+      accountId,
+      MONTHLY_FREE_TOOL_KEYS
     );
     const { tools, toolRecordings } = this._pricingService.free();
     return {

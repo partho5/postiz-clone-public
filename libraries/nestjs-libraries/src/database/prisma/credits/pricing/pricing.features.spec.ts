@@ -53,6 +53,7 @@ describe('api.entitlements: pricing features', () => {
         youtube_slide: 1,
         bg_replace: 1,
         bg_custom: 1,
+        brand_canvas: 1,
         ai_post_text: 1,
         calendar: 1,
         analytics: 1,
@@ -210,6 +211,7 @@ describe('api.entitlements: pricing features', () => {
         'website_slide',
         'youtube_slide',
         'bg_replace',
+        'brand_canvas',
         'bg_custom',
       ]);
     });

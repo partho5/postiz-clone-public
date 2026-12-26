@@ -38,8 +38,12 @@ export class FreeAllowanceRepository {
   }
 
   // The unreleased uses of each tool: on this phone alone, or, with an account, on the account and on every phone
-  // linked to it (R20).
-  async usedByTool(deviceId: string, accountId: string | null) {
+  // linked to it (R20). Tools in `monthlyTools` count only rows created in the current UTC month.
+  async usedByTool(
+    deviceId: string,
+    accountId: string | null,
+    monthlyTools: readonly string[] = []
+  ) {
     const devices = accountId
       ? (
           await this._deviceAccount.model.deviceAccount.findMany({
@@ -48,18 +52,43 @@ export class FreeAllowanceRepository {
           })
         ).map((row) => row.deviceId)
       : [];
-    const rows = await this._freeToolUse.model.freeToolUse.groupBy({
+    const scope = [
+      { deviceId },
+      ...(accountId ? [{ deviceId: { in: devices } }, { accountId }] : []),
+    ];
+    const hasMonthly = monthlyTools.length > 0;
+    const lifetimeRows = await this._freeToolUse.model.freeToolUse.groupBy({
       by: ['tool'],
       where: {
         releasedAt: null,
-        OR: [
-          { deviceId },
-          ...(accountId ? [{ deviceId: { in: devices } }, { accountId }] : []),
-        ],
+        ...(hasMonthly ? { tool: { notIn: [...monthlyTools] } } : {}),
+        OR: scope,
       },
       _count: { _all: true },
     });
-    return new Map(rows.map((row) => [row.tool, row._count._all]));
+    const counts = new Map<string, number>(
+      lifetimeRows.map((row) => [row.tool, row._count._all])
+    );
+    if (hasMonthly) {
+      const now = new Date();
+      const monthStart = new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0)
+      );
+      const monthlyRows = await this._freeToolUse.model.freeToolUse.groupBy({
+        by: ['tool'],
+        where: {
+          releasedAt: null,
+          tool: { in: [...monthlyTools] },
+          createdAt: { gte: monthStart },
+          OR: scope,
+        },
+        _count: { _all: true },
+      });
+      for (const row of monthlyRows) {
+        counts.set(row.tool, row._count._all);
+      }
+    }
+    return counts;
   }
 
   // One use per tool of one recording; a use already recorded stays as it is.
