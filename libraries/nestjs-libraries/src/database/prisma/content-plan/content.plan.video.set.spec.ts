@@ -647,5 +647,17 @@ describe('video set session kind', () => {
       expect(web?.days.filter((day) => day.kind === 'INSTANT_IDEA').map((day) => day.id)).toEqual([first.id, second.id]);
       expect(web?.days.every((day, index, all) => index === 0 || all[index - 1].date <= day.date)).toBe(true);
     });
+
+    it('shows confirmed videos immediately in both phoneWeek and currentWeek when the current week is FAILED', async () => {
+      const { service, plans, repository } = await proposed({ count: 1, date: TODAY });
+      repository.weeks[0].status = 'FAILED';
+      await service.confirm(org, 'session-1', { proposalVersion: 1 });
+      const [created] = repository.instants;
+      const phone = await plans.phoneWeek(org);
+      expect(phone.week?.status).toBe('FAILED');
+      expect(phone.week?.days.map((day) => [day.id, day.kind])).toEqual([[created.id, 'INSTANT_IDEA']]);
+      const web = await plans.currentWeek(org);
+      expect(web?.days.filter((day) => day.kind === 'INSTANT_IDEA').map((day) => day.id)).toEqual([created.id]);
+    });
   });
 });

@@ -265,6 +265,17 @@ export class AiCostReportService {
 
     const areaSums = sumsBy(areas, (g) => g.area);
     const total = [...areaSums.values()].reduce(addSum, emptySum());
+    const unpricedMap = new Map<string, { area: string; model: string; calls: number }>();
+    for (const group of areas) {
+      const cost = costOfGroup(group);
+      if (cost.unpricedCalls > 0) {
+        const key = `${group.area}|${group.model}`;
+        const existing = unpricedMap.get(key) ?? { area: group.area, model: group.model, calls: 0 };
+        existing.calls += cost.unpricedCalls;
+        unpricedMap.set(key, existing);
+      }
+    }
+    const unpricedModels = [...unpricedMap.values()].sort((a, b) => b.calls - a.calls);
     const notTied = [...areaSums.entries()]
       .filter(([area]) => !VIDEO_AREAS.includes(area))
       .map(([area, s]) => ({ area, ...s }))
@@ -305,6 +316,7 @@ export class AiCostReportService {
       },
       // every ledger row written in the dates (any job, and the rows of no job)
       total,
+      unpricedModels,
       notTied,
       notTiedMicroUsd: notTied.reduce((s, a) => s + a.costMicroUsd, 0),
       deletedAccountsMicroUsd: goneSum.costMicroUsd,

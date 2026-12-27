@@ -27,9 +27,10 @@ import {
 const PlanBrief: FC<{
   week: PlanWeekView;
   today: string;
+  planEnd?: string;
   canEdit: boolean;
   working: boolean;
-}> = ({ week, today, canEdit, working }) => {
+}> = ({ week, today, planEnd, canEdit, working }) => {
   const t = useT();
   const { send, pending } = usePlanRequest();
   const saved = week.brief ?? '';
@@ -67,7 +68,11 @@ const PlanBrief: FC<{
           >
             {t('plan_regenerate', 'Regenerate')}
           </Button>
-          <PlanInstantButton today={today} />
+          <PlanInstantButton
+            today={today}
+            planEnd={planEnd}
+            week={week}
+          />
         </div>
       )}
     </div>
@@ -86,9 +91,9 @@ export const PlanThisWeek: FC<{
       return;
     }
     return send<PlanWeekView>(
-      'PUT',
-      `/content-plan/weeks/${week.id}/brief`,
-      { brief: (week.brief ?? week.idea).slice(0, LIMITS.brief) },
+      'POST',
+      `/content-plan/weeks/${week.id}/retry`,
+      undefined,
       { write: CURRENT_WEEK_KEY }
     );
   }, [send, week]);
@@ -99,6 +104,11 @@ export const PlanThisWeek: FC<{
         <div className="text-newTextColor/70">
           {t('plan_no_week', 'No videos are planned for this week.')}
         </div>
+        {plan.canEdit && (
+          <div className="flex">
+            <PlanInstantButton today={plan.today} planEnd={plan.planEnd} />
+          </div>
+        )}
       </PlanSection>
     );
   }
@@ -119,6 +129,7 @@ export const PlanThisWeek: FC<{
           key={`${week.id}:${week.brief ?? ''}`}
           week={week}
           today={plan.today}
+          planEnd={plan.planEnd}
           canEdit={plan.canEdit}
           working={working || pending}
         />
@@ -128,7 +139,7 @@ export const PlanThisWeek: FC<{
         <PlanFailed
           text={t(
             'plan_week_failed',
-            "This week's videos could not be written."
+            "This week's automatic videos could not be written. Your instant video plans are still available below."
           )}
           loading={pending}
           onRetry={plan.canEdit ? retry : undefined}
@@ -139,8 +150,9 @@ export const PlanThisWeek: FC<{
           {t('plan_week_writing', "Writing this week's videos…")}
         </div>
       )}
-      {written &&
-        week.days.map((day) => (
+      {week.days
+        .filter((day) => written || day.kind === 'INSTANT_IDEA')
+        .map((day) => (
           <PlanDayCard
             key={day.id}
             day={day}

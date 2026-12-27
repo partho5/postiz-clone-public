@@ -41,9 +41,10 @@ export const useVideoCount = () => {
 // replaces the button.
 export const PlanInstantIdea: FC<{
   today: string;
+  planEnd?: string;
   starting: boolean;
   onStart: (sourceText: string, options: PlanInstantOptions) => void;
-}> = ({ today, starting, onStart }) => {
+}> = ({ today, planEnd, starting, onStart }) => {
   const t = useT();
   const videoCount = useVideoCount();
   const [idea, setIdea] = useState('');
@@ -51,7 +52,7 @@ export const PlanInstantIdea: FC<{
   const [date, setDate] = useState(today);
   const [count, setCount] = useState(1);
   const [countSet, setCountSet] = useState(false);
-  const dateValid = !date || date >= today;
+  const dateValid = !date || (date >= today && (!planEnd || date <= planEnd));
   const chosenDate = date || today;
 
   // Only what the owner changed is sent.
@@ -118,6 +119,7 @@ export const PlanInstantIdea: FC<{
                 type="date"
                 value={date}
                 min={today}
+                max={planEnd}
                 disabled={starting}
                 onChange={(event) => setDate(event.target.value)}
                 className={PLAN_SELECT}

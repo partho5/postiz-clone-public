@@ -111,6 +111,11 @@ describe('AI costs page', () => {
       costMicroUsd: 33_333,
       unpricedCalls: 0,
     });
+    // Muse Spark 1.3 written before it had a price is re-priced on read
+    expect(costOfGroup(g({}, 'muse-spark-1.3', { input: 10_000, output: 1_000, priced: false }))).toMatchObject({
+      costMicroUsd: 16_750,
+      unpricedCalls: 0,
+    });
     // a row priced when it was written keeps its cost
     expect(costOfGroup(g({}, HAIKU, { cost: 42_437, input: 9_752, output: 82_923 })).costMicroUsd).toBe(42_437);
     // a model still missing from the list counts as unpriced calls
@@ -132,8 +137,9 @@ describe('AI costs page', () => {
     expect(summary.captions.totalMicroUsd).toBe(15_000 + 33_333);
     // the rows of a caption job that is gone (deleted with its account)
     expect(summary.deletedAccountsMicroUsd).toBe(5_000);
-    // the model with no price yet makes the total incomplete
+    // the model with no price yet makes the total incomplete and names the area and model
     expect(summary.total.unpricedCalls).toBe(3);
+    expect(summary.unpricedModels).toEqual([{ area: 'other', model: 'unknown-model', calls: 3 }]);
     expect(summary.notTied.map((a) => a.area)).toEqual(['other']);
     expect(summary.users[0]).toMatchObject({ userEmail: 'ana@example.com', organizationName: 'Bakery', runs: 2 });
   });

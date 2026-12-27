@@ -190,8 +190,10 @@ const storedOutline = (value: Prisma.JsonValue | null): PlanOutlineItem[] | null
 // How many plans the hourly tick reads at a time, and how many it works on at once (Meta allows 150 calls a minute).
 const TICK_PAGE = 50;
 const TICK_PARALLEL = 4;
-// A week that failed this many times is left alone until the owner asks again.
+// A week that failed this many times is paused until the cooldown below passes (or the owner retries it).
 const WEEK_ATTEMPTS_MAX = 3;
+// After a FAILED week spends its quick attempts, the hourly tick tries again once this long has passed since its last try.
+const FAILED_RETRY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 // A week that has been GENERATING this long lost its job.
 const GENERATING_STALE_MS = 60 * 60 * 1000;
 // An instant idea that was never added to the plan is removed after this long.
@@ -327,6 +329,17 @@ export class ContentPlanService {
     const today = this.today(org);
     const week = await this.currentWeekOfOrganization(org, weekId, today);
     await this._contentPlanRepository.saveBrief(week.id, body.brief);
+    return this.writeAgain(org, week, today);
+  }
+
+  // Retries writing the current week without editing its brief or setting `briefEdited`. For a week that is already
+  // READY, rewrites its planned videos from today on (same as `writeAgain`).
+  async retryWeek(org: PlanOrganization, weekId: string): Promise<PlanWeekView> {
+    const today = this.today(org);
+    const week = await this.currentWeekOfOrganization(org, weekId, today);
+    if (week.status === 'FAILED') {
+      await this._contentPlanRepository.updateWeek(week.id, { attempts: 0 });
+    }
     return this.writeAgain(org, week, today);
   }
 
@@ -488,7 +501,9 @@ export class ContentPlanService {
     return ideas.map((idea) => idea.id);
   }
 
-  // The week the phone shows: the one that contains today, and its videos once the week is written.
+  // The week the phone shows: the one that contains today, with its AI videos once the week is written and its instant
+  // ideas regardless of the week's status (when no PlanWeek covers today, instant ideas for `[today, today + 6]` are
+  // returned in a fallback week so they are immediately visible on the phone).
   async phoneWeek(org: PlanOrganization): Promise<PhoneWeekView> {
     const today = this.today(org);
     const timezone = org.timezone ?? BRAND_DEFAULT_TIMEZONE;
@@ -501,68 +516,68 @@ export class ContentPlanService {
       addDays(today, -6),
       today
     );
-    const instant =
-      week?.status === 'READY'
-        ? await this._contentPlanRepository.instantIdeasBetween(
-            org.id,
-            week.weekStart,
-            addDays(week.weekStart, 6)
+    const instantFrom = week ? week.weekStart : today;
+    const instant = await this._contentPlanRepository.instantIdeasBetween(
+      org.id,
+      instantFrom,
+      addDays(instantFrom, 6)
+    );
+    if (!week) {
+      return {
+        status: plan.status as PhoneWeekView['status'],
+        today,
+        timezone,
+        week: instant.length
+          ? {
+              id: `instant:${today}`,
+              weekStart: today,
+              weekEnd: addDays(today, 6),
+              idea: '',
+              status: 'READY',
+              days: instant.map((idea) => this.instantPhoneDayView(idea, today)),
+            }
+          : null,
+      };
+    }
+    const plannedDays: PhoneDayView[] =
+      week.status === 'READY'
+        ? week.days.map(
+            (day): PhoneDayView => ({
+              id: day.id,
+              kind: 'PLANNED',
+              date: day.date,
+              dayIndex: day.dayIndex,
+              title: day.title,
+              angle: day.angle,
+              why: day.why,
+              beats: this.beatsOf(day),
+              closingLine: day.closingLine,
+              status: day.status as PlanDayView['status'],
+              version: day.version,
+            })
           )
         : [];
     return {
       status: plan.status as PhoneWeekView['status'],
       today,
       timezone,
-      week: week && {
+      week: {
         id: week.id,
         weekStart: week.weekStart,
         weekEnd: addDays(week.weekStart, 6),
         idea: week.idea,
         status: week.status as PlanWeekView['status'],
-        days:
-          week.status === 'READY'
-            ? this.withInstantIdeas(
-                week.days.map(
-                  (day): PhoneDayView => ({
-                    id: day.id,
-                    kind: 'PLANNED',
-                    date: day.date,
-                    dayIndex: day.dayIndex,
-                    title: day.title,
-                    angle: day.angle,
-                    why: day.why,
-                    beats: this.beatsOf(day),
-                    closingLine: day.closingLine,
-                    status: day.status as PlanDayView['status'],
-                    version: day.version,
-                  })
-                ),
-                instant,
-                (idea): PhoneDayView => {
-                  const day = this.instantDayView(idea, today);
-                  return {
-                    id: day.id,
-                    kind: 'INSTANT_IDEA',
-                    date: day.date,
-                    dayIndex: null,
-                    title: day.title,
-                    angle: null,
-                    why: day.why,
-                    beats: day.beats,
-                    closingLine: day.closingLine,
-                    status: day.status,
-                    version: 0,
-                  };
-                }
-              )
-            : [],
+        days: this.withInstantIdeas(plannedDays, instant, (idea) =>
+          this.instantPhoneDayView(idea, today)
+        ),
       },
     };
   }
 
   // A cheap value that differs whenever the phone week would: the plan status, the brand's today and timezone, the week, and
   // the newest change and the count of its days and of the instant ideas in its range. Only aggregates are read, so the
-  // phone can ask often and fetch the whole week only when this changed. With no plan or week it is still a stable value.
+  // phone can ask often and fetch the whole week only when this changed. With no plan or week it is still a stable value,
+  // and instant ideas in `[today, today + 6]` still move the stamp when no week covers today.
   async weekStamp(org: PlanOrganization): Promise<PhoneWeekStamp> {
     const today = this.today(org);
     const plan = await this._contentPlanRepository.findByOrganization(org.id);
@@ -573,9 +588,9 @@ export class ContentPlanService {
       plan?.status ?? 'NONE',
       today,
       org.timezone ?? BRAND_DEFAULT_TIMEZONE,
-      change?.week.id,
-      change?.week.status,
-      change?.week.updatedAt.getTime(),
+      change?.week?.id,
+      change?.week?.status,
+      change?.week?.updatedAt.getTime(),
       change?.daysUpdatedAt?.getTime(),
       change?.dayCount,
       change?.instantUpdatedAt?.getTime(),
@@ -666,8 +681,12 @@ export class ContentPlanService {
     const stale =
       current.status === 'GENERATING' &&
       now.getTime() - current.updatedAt.getTime() > GENERATING_STALE_MS;
+    const cooledDown =
+      current.status === 'FAILED' &&
+      now.getTime() - current.updatedAt.getTime() >= FAILED_RETRY_COOLDOWN_MS;
     const retry =
-      (current.status === 'FAILED' || stale) && current.attempts < WEEK_ATTEMPTS_MAX;
+      ((current.status === 'FAILED' || stale) && current.attempts < WEEK_ATTEMPTS_MAX) ||
+      cooledDown;
     if (current.status === 'IDEA' || retry) {
       try {
         await this.generateWeek(current.id);
@@ -1149,6 +1168,24 @@ export class ContentPlanService {
     };
   }
 
+  // An instant idea as the phone receives it in `GET /public/v1/content-plan/week`.
+  private instantPhoneDayView(idea: PlanInstantIdea, today: string): PhoneDayView {
+    const day = this.instantDayView(idea, today);
+    return {
+      id: day.id,
+      kind: 'INSTANT_IDEA',
+      date: day.date,
+      dayIndex: null,
+      title: day.title,
+      angle: null,
+      why: day.why,
+      beats: day.beats,
+      closingLine: day.closingLine,
+      status: day.status,
+      version: 0,
+    };
+  }
+
   // The videos of a week with its instant ideas (already in date order) put in: by date, an instant idea before the AI days
   // of the same date (the owner added it on purpose, so the phone records it first), and instant ideas of the same date in
   // the order they came in.
@@ -1344,13 +1381,15 @@ export class ContentPlanService {
     const session = setup
       ? await this._sessionRepository.findOpen(org.id, PLAN_SESSION_KIND)
       : null;
-    const [rounds, themes, draft] = plan
+    const today = this.today(org);
+    const [rounds, themes, draft, planEnd] = plan
       ? await Promise.all([
           session ? this._sessionRepository.rounds(session.id) : [],
           this._contentPlanRepository.activeThemes(plan.id),
           this._contentPlanRepository.openDraft(org.id),
+          plan.status === 'ACTIVE' ? this.planEnd(plan.id, today) : undefined,
         ])
-      : [[], [], null];
+      : [[], [], null, undefined];
     const round = rounds[rounds.length - 1] ?? null;
     const proposed =
       !!session?.proposal && ['PROPOSED', 'PROPOSING'].includes(session.status);
@@ -1395,8 +1434,9 @@ export class ContentPlanService {
       })),
       proposal: proposed ? (session?.proposal as unknown as PlanProposal) : null,
       themes,
-      instantDraft: draft ? this.instantView(draft, this.today(org)) : null,
-      today: this.today(org),
+      instantDraft: draft ? this.instantView(draft, today) : null,
+      today,
+      ...(planEnd ? { planEnd } : {}),
     };
   }
 

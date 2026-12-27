@@ -80,6 +80,8 @@ class FakeRepository {
   calls: string[] = [];
 
   findByOrganization = async () => this.plan;
+  lastWeek = async () =>
+    [...this.weeks].sort((a, b) => a.weekStart.localeCompare(b.weekStart)).slice(-1)[0] ?? null;
   findWithOrganization = async () =>
     this.plan && {
       ...this.plan,

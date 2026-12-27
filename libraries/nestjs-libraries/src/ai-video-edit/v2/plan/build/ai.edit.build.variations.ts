@@ -59,9 +59,14 @@ export const varyAlternating = (items: PlanItem[], log: string[], effectVariatio
       continue;
     }
     if (!effectVariations) {
+      const layOff = eid === 'v_reframe' ? layout() : null;
       for (const it of its) {
         row(it, param, null, [{ id: py(it.params[param]), ok: false, reason: 'variations_off' }], 'effect_variations is off: the registry default applies');
         delete it.params[param];
+        if (layOff !== null && layOff.reframeCutoffs(it).length) {
+          log.push(`${tag}: ${formatFixed(it.start_ms / 1000, 2)} s v_reframe: default crop would cut title or face, dropped`);
+          items.splice(items.indexOf(it), 1);
+        }
       }
       continue;
     }

@@ -178,7 +178,9 @@ export interface PhoneDayView {
   status: 'PLANNED' | 'RECORDED' | 'MISSED';
   version: number;
 }
-// The week the phone shows: `week` is the one that contains `today`; `days` is [] unless the week is READY.
+// The week the phone shows: `week` is the one that contains `today` (or a fallback window holding instant ideas when no
+// `PlanWeek` covers `today`); `days` holds the AI planned days only when the week is READY, and always holds the instant
+// ideas in range regardless of the week's status.
 export interface PhoneWeekView {
   status: PlanStatus;
   today: string;
@@ -231,6 +233,8 @@ export interface PlanView {
   // The owner's open instant idea (still refining, refined and not added yet, or failed); null when there is none.
   instantDraft: PlanInstantIdeaView | null;
   today: string;
+  // The last date of an active plan (the end of its last planned week, or today when it has none yet); absent when not ACTIVE.
+  planEnd?: string;
 }
 
 // The kind of session that is the plan's setup, and the key under which its answer turns carry the owner's edit of the

@@ -589,9 +589,40 @@ export class PlanBuild {
     const cut = this.input.jumpCutPoints;
     const o = this.options;
     const c = this.candidates;
+    const droppedIds = new Set<string>();
     for (let i = 0; i < items.length; ) {
-      if (entranceOnCut(items[i], this.placement, log, cut, c)) items.splice(i, 1);
-      else i += 1;
+      const it = items[i];
+      const picIds = it.effect.startsWith('i_')
+        ? Object.entries(this.placement)
+            .filter(([, v]) => v.kind && pyRound((v.start as number) * 1000) === it.start_ms)
+            .map(([k]) => k)
+        : [];
+      if (entranceOnCut(it, this.placement, log, cut, c)) {
+        for (const id of picIds) droppedIds.add(id);
+        items.splice(i, 1);
+      } else {
+        i += 1;
+      }
+    }
+    if (droppedIds.size) {
+      // Drop any rule-A text that followed a picture removed by entranceOnCut (same rule as placeBroll)
+      const followStarts = new Set<number>();
+      for (const [tid, v] of Object.entries(this.placement)) {
+        if (typeof v.rule_a_after === 'string' && droppedIds.has(v.rule_a_after)) {
+          if (typeof v.start === 'number') followStarts.add(pyRound(v.start * 1000));
+          delete this.placement[tid];
+        }
+      }
+      if (followStarts.size) {
+        for (let i = 0; i < items.length; ) {
+          if (items[i].effect === 'x_pop' && followStarts.has(items[i].start_ms)) {
+            log.push(`${items[i].effect} ${py(items[i].start_ms / 1000)}-${py(items[i].end_ms / 1000)}: followed a picture dropped at a cut (rule A), left out`);
+            items.splice(i, 1);
+          } else {
+            i += 1;
+          }
+        }
+      }
     }
     firstSecondGuard(items, this.reg, this.firstNotes, cut, o.firstSecondGuard, c); // EC13: before the variations, so they see the final items
     varyZoomBlurs(items, log, o.effectVariations, c);

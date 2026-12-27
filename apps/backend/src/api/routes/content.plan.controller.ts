@@ -178,6 +178,17 @@ export class ContentPlanController {
     return this._contentPlanService.brief(org, id, body);
   }
 
+  // Retries writing a current week that failed (or has not been written yet) without editing its brief; admins only.
+  @Post('/weeks/:id/retry')
+  @HttpCode(202)
+  retryWeek(
+    @GetOrgFromRequest() org: PlanOrganization,
+    @Param('id') id: string
+  ): Promise<PlanWeekView> {
+    this.assertAdmin(org);
+    return this._contentPlanService.retryWeek(org, id);
+  }
+
   // Saves the idea of a coming week; admins only.
   @Put('/weeks/:id/idea')
   idea(

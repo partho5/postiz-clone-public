@@ -125,6 +125,7 @@ class FakeRepository {
   };
   currentWeek = async (_id: string, from: string, to: string) =>
     this.sorted().filter((week) => week.weekStart >= from && week.weekStart <= to).slice(-1)[0] ?? null;
+  lastWeek = async () => this.sorted().slice(-1)[0] ?? null;
   currentWeekWithDays = async (id: string, from: string, to: string) =>
     this.withDays(await this.currentWeek(id, from, to));
   upcomingWeeks = async (_id: string, from: string, take: number) =>
@@ -495,6 +496,26 @@ describe('ContentPlanService change routes and phone routes', () => {
       await expect(service.direction(org, { direction: 'x' })).rejects.toMatchObject({
         response: { code: 'PLAN_BUSY' },
       });
+    });
+  });
+
+  describe('retryWeek', () => {
+    it('retries a FAILED week without setting briefEdited and resets attempts to 0', async () => {
+      const { service, repository, start } = build();
+      const week = repository.addWeek({
+        weekStart: addDays(TODAY, -2),
+        status: 'FAILED',
+        attempts: 3,
+        briefEdited: false,
+      });
+      const result = await service.retryWeek(org, week.id);
+      expect(week.attempts).toBe(0);
+      expect(week.briefEdited).toBe(false);
+      expect(result.status).toBe('GENERATING');
+      expect(start).toHaveBeenCalledWith(
+        'contentPlanJobWorkflow',
+        expect.objectContaining({ args: [{ kind: 'week', id: week.id }] })
+      );
     });
   });
 

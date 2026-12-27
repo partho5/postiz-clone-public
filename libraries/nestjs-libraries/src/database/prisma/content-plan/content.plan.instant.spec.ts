@@ -254,22 +254,20 @@ class FakeRepository {
   weekChange = async (_id: string, orgId: string, from: string, to: string) => {
     const week = this.sorted()
       .filter((known) => known.weekStart >= from && known.weekStart <= to)
-      .slice(-1)[0];
-    if (!week) {
-      return null;
-    }
-    const days = this.days.filter((day) => day.weekId === week.id);
+      .slice(-1)[0] ?? null;
+    const days = week ? this.days.filter((day) => day.weekId === week.id) : [];
+    const instantFrom = week ? week.weekStart : to;
     const instant = this.instants.filter(
       (row) =>
         row.organizationId === orgId &&
         row.status !== 'DRAFT' &&
-        row.date >= week.weekStart &&
-        row.date <= addDays(week.weekStart, 6)
+        row.date >= instantFrom &&
+        row.date <= addDays(instantFrom, 6)
     );
     const newest = (rows: any[]) =>
       rows.length ? new Date(Math.max(...rows.map((row) => row.updatedAt.getTime()))) : null;
     return {
-      week: { id: week.id, weekStart: week.weekStart, status: week.status, updatedAt: week.updatedAt },
+      week: week && { id: week.id, weekStart: week.weekStart, status: week.status, updatedAt: week.updatedAt },
       daysUpdatedAt: newest(days),
       dayCount: days.length,
       instantUpdatedAt: newest(instant),
@@ -562,17 +560,33 @@ describe('ContentPlanService instant ideas', () => {
       expect(web?.days[2]).toMatchObject({ dayIndex: null, angle: null, busy: false, version: 0 });
     });
 
-    it('does not show a draft, an idea of another week, or any idea in the phone week while the week is not READY', async () => {
+    it('does not show a draft or an idea of another week, and still shows instant ideas when the week is not READY', async () => {
       const { service, repository } = build();
       const week = readyWeek(repository);
       repository.addInstant({ status: 'DRAFT', date: TODAY });
       repository.addInstant({ date: addDays(TODAY, 20) });
       expect((await service.phoneWeek(org)).week?.days.every((day) => day.kind === 'PLANNED')).toBe(true);
-      repository.addInstant({ date: TODAY });
+      const added = repository.addInstant({ date: TODAY });
       for (const status of ['IDEA', 'GENERATING', 'FAILED']) {
         week.status = status;
-        expect((await service.phoneWeek(org)).week?.days).toEqual([]);
+        const days = (await service.phoneWeek(org)).week?.days;
+        expect(days?.map((day) => [day.id, day.kind])).toEqual([[added.id, 'INSTANT_IDEA']]);
       }
+    });
+
+    it('returns instant ideas in a fallback week when no PlanWeek covers today, and null when there are none', async () => {
+      const { service, repository } = build();
+      expect((await service.phoneWeek(org)).week).toBeNull();
+      const row = repository.addInstant({ date: TODAY });
+      const phone = await service.phoneWeek(org);
+      expect(phone.week).toMatchObject({
+        id: `instant:${TODAY}`,
+        weekStart: TODAY,
+        weekEnd: addDays(TODAY, 6),
+        idea: '',
+        status: 'READY',
+      });
+      expect(phone.week?.days.map((day) => [day.id, day.kind])).toEqual([[row.id, 'INSTANT_IDEA']]);
     });
 
     it('shows a planned idea whose date has passed as MISSED without writing it', async () => {
@@ -849,7 +863,7 @@ describe('ContentPlanService instant ideas', () => {
       }
     });
 
-    it('answers a stable stamp for a brand with no plan and for a plan with no week', async () => {
+    it('answers a stable stamp for a brand with no plan and for a plan with no week, and moves for instant ideas without a week', async () => {
       const { service, repository } = build();
       const none = (await service.weekStamp(otherOrg)).stamp;
       expect(none.length).toBeGreaterThan(0);
@@ -857,8 +871,11 @@ describe('ContentPlanService instant ideas', () => {
       const idle = await stampOf(service);
       expect(await stampOf(service)).toBe(idle);
       expect(idle).not.toBe(none);
+      repository.addInstant({ date: TODAY });
+      const withInstant = await stampOf(service);
+      expect(withInstant).not.toBe(idle);
       readyWeek(repository);
-      expect(await stampOf(service)).not.toBe(idle);
+      expect(await stampOf(service)).not.toBe(withInstant);
     });
   });
 

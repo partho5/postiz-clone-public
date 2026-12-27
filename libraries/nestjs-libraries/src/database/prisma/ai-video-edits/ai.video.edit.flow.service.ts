@@ -786,6 +786,20 @@ export class AiVideoEditFlowService {
         },
       });
       if (!result.ok) {
+        await this._stages.put({
+          editId,
+          stage: 'plan_gates',
+          taskId: '',
+          request: {},
+          answer: {
+            ok: false,
+            word_sync_ok: result.wordSync.ok,
+            layout_ok: result.layout.ok,
+            fails: [...result.wordSync.fails, ...result.layout.fails],
+            word_sync_fails: result.wordSync.fails,
+            layout_fails: result.layout.fails,
+          } as unknown as Prisma.InputJsonValue,
+        });
         throw ApplicationFailure.nonRetryable(failureText(result), 'ai_edit_gate_failed');
       }
     });

@@ -1,6 +1,6 @@
 // TS2-12: build-plan part 1 against the sim. Golden: the two proof runs' own decisions (variation answer) run through the sim's `build-plan.py:main` up to the
 // B-roll placement, with no picture reaching the screen (pictures are TS2-13) and no B-roll (TS2-14); the printed state (plan items, placement, owners, log,
-// fate, smooth-zoom table, first-second notes) is what `PlanBuild` gives at the same point (`to-build/golden/print_build.py run <name>` / `vectors`). No
+// fate, smooth-zoom table, first-second notes) is what `PlanBuild` gives at the same point (`scripts/golden/print_build.py run <name>` / `vectors`). No
 // network, no model call.
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -224,5 +224,50 @@ describe('build-plan part 1: the rules on made-up input equal the sim (golden ve
       .map((i: PlanItem) => i.params.edge);
     sides.slice(1).forEach((s: unknown, k: number) => expect(s).not.toBe(sides[k]));
     for (const zb of items.filter((i: PlanItem) => i.effect === 'tr_zoom_blur')) expect(zb.params.arrive_from).toBeUndefined();
+  });
+
+  it('clamps calm f_step_aside (no drawing in progress) to 3 s in enforce', () => {
+    const reg = contractEffects();
+    const log: string[] = [];
+    const items: any[] = [
+      { id: 'f1', kind: 'effect', effect_id: 'f_step_aside', start: 5.0, end: 10.0, reason: 'calm step' },
+    ];
+    const kept = enforce(items, reg, log, 60.0, [], ['f_step_aside'], [], {});
+    expect(kept).toHaveLength(1);
+    expect(kept[0].end - kept[0].start).toBeCloseTo(3.0, 3);
+    expect(log.some((l) => l.includes('shortened to 8'))).toBe(true);
+  });
+
+  it('drops v_reframe when effect_variations is off and default crop cuts face or title', () => {
+    const stub = { reframeCutoffs: () => [['face', 'left', 0.1, 1000]] };
+    const items: any[] = [
+      { id: 'r1', effect: 'v_reframe', layer: 'video', target: 'full_frame', start_ms: 1000, end_ms: 3000, params: { center_x: 0.6 } },
+    ];
+    const log: string[] = [];
+    varyAlternating(items, log, false, () => stub as unknown as Layout);
+    expect(items).toHaveLength(0);
+    expect(log.some((l) => l.includes('default crop would cut title or face'))).toBe(true);
+  });
+
+  it('lateGuards drops a rule_a_after text whose picture was removed by entranceOnCut', () => {
+    const build = new PlanBuild({
+      decisions: { palette: ['#FF3B30'], color_names: { '#FF3B30': 'red' }, items: [] },
+      eventlog: { video: { width: 1080, height: 2400, duration_ms: 20000 }, activity_map: [], facecam_track: [], chapters: [] },
+      words: [],
+      cutPoints: [],
+      jumpCutPoints: [1000],
+      options: buildOptionsOf(undefined, ['i_scale_pop', 'x_pop']),
+    });
+    build.items.push(
+      { id: '', layer: 'icon', effect: 'i_scale_pop', target: 'overlay', start_ms: 1050, end_ms: 2500, params: {}, reason: 'pic' },
+      { id: '', layer: 'text', effect: 'x_pop', target: 'overlay', start_ms: 2700, end_ms: 4000, params: {}, reason: 'txt' }
+    );
+    build.placement.p1 = { kind: 'icon', start: 1.05, end: 2.5 };
+    build.placement.t1 = { kind: 'text', start: 2.7, end: 4.0, rule_a_after: 'p1' };
+    build.lateGuards();
+    expect(build.items.filter((i) => i.effect === 'i_scale_pop')).toHaveLength(0);
+    expect(build.items.filter((i) => i.effect === 'x_pop')).toHaveLength(0);
+    expect(build.placement.p1).toBeUndefined();
+    expect(build.placement.t1).toBeUndefined();
   });
 });

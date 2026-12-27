@@ -272,7 +272,7 @@ export const AiCostsComponent: FC = () => {
               value={formatUsd(data.deletedAccountsMicroUsd)}
             />
           </div>
-          <Incomplete calls={data.total.unpricedCalls} />
+          <Incomplete calls={data.total.unpricedCalls} models={data.unpricedModels} />
           <div className="text-[12px] opacity-70" data-testid="ai-costs-note">
             A run belongs to the day it started, and its cost is every call it made. The cost per run counts finished runs
             only; failed runs are their own card. All AI spend counts every call made in these days.
@@ -329,7 +329,10 @@ export const AiCostsComponent: FC = () => {
               <tr key={row.area} data-testid="ai-costs-not-tied-row">
                 <Cell left>{AREA_LABEL[row.area] || row.area}</Cell>
                 <Cell>{row.calls.toLocaleString()}</Cell>
-                <Cell>{formatUsd(row.costMicroUsd)}</Cell>
+                <Cell>
+                  {formatUsd(row.costMicroUsd)}
+                  {row.unpricedCalls > 0 ? ' *' : ''}
+                </Cell>
               </tr>
             ))}
           </Table>

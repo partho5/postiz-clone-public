@@ -13,6 +13,7 @@ import {
   AiCostSort,
   AiCostStatus,
   AiCostStepLine,
+  AiCostUnpricedModel,
   formatUsd,
   useAiCostJobs,
 } from '@gitroom/frontend/components/admin/ai-costs/ai.costs.hooks';
@@ -121,11 +122,16 @@ export const CostBreakdown: FC<{ steps: AiCostStepLine[] }> = ({ steps }) => (
 );
 
 // A note under a number whose calls had no price: the number is incomplete.
-export const Incomplete: FC<{ calls: number }> = ({ calls }) =>
+export const Incomplete: FC<{ calls: number; models?: AiCostUnpricedModel[] }> = ({ calls, models }) =>
   calls > 0 ? (
     <div data-testid="ai-costs-incomplete" className="text-[12px] text-orange-400">
       * {count(calls)} {calls === 1 ? 'call has' : 'calls have'} a model with no price yet, so they count as $0 and this total is
       incomplete.
+      {models?.length ? (
+        <span className="ml-[4px] font-mono">
+          ({models.map((m) => `${m.model} · ${AREA_LABEL[m.area] || m.area}: ${count(m.calls)}`).join(', ')})
+        </span>
+      ) : null}
     </div>
   ) : null;
 

@@ -26,13 +26,14 @@ const PLAN_GHOST_BUTTON =
 export const PlanInstantResult: FC<{
   videos: PlanVideoSetVideo[];
   today: string;
+  planEnd?: string;
   canEdit: boolean;
   busy: boolean;
   failed: boolean;
   onRetry?: () => void;
   onRevise: (feedback: string) => void;
   onConfirm: (dates: { ref: string; date: string }[]) => void;
-}> = ({ videos, today, canEdit, busy, failed, onRetry, onRevise, onConfirm }) => {
+}> = ({ videos, today, planEnd, canEdit, busy, failed, onRetry, onRevise, onConfirm }) => {
   const t = useT();
   const [dates, setDates] = useState<Record<string, string>>(() =>
     Object.fromEntries(videos.map((video) => [video.ref, video.date]))
@@ -40,7 +41,10 @@ export const PlanInstantResult: FC<{
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState('');
   const disabled = busy || !canEdit;
-  const datesValid = videos.every((video) => (dates[video.ref] ?? '') >= today);
+  const datesValid = videos.every((video) => {
+    const value = dates[video.ref] ?? '';
+    return value >= today && (!planEnd || value <= planEnd);
+  });
   const changedDates = videos
     .filter((video) => dates[video.ref] !== video.date)
     .map((video) => ({ ref: video.ref, date: dates[video.ref] }));
@@ -72,6 +76,7 @@ export const PlanInstantResult: FC<{
               video={video}
               date={dates[video.ref] ?? video.date}
               today={today}
+              planEnd={planEnd}
               disabled={disabled}
               onDate={(date) =>
                 setDates((held) => ({ ...held, [video.ref]: date }))

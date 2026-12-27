@@ -115,6 +115,8 @@ class FakeRepository {
   release = async (_id: string, data: any = {}) => Object.assign(this.plan, data, { busy: null });
   activeThemes = async () => this.themes;
   openDraft = async () => null;
+  lastWeek = async () =>
+    [...this.weeks].sort((a, b) => a.weekStart.localeCompare(b.weekStart)).slice(-1)[0] ?? null;
   currentWrittenWeek = async () => null;
   activate = async (data: any) => {
     this.themes = data.themes;

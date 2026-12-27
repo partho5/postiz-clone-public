@@ -105,9 +105,10 @@ const PlanPhone: FC<{
 const PlanDateChip: FC<{
   date: string;
   today: string;
+  planEnd?: string;
   disabled: boolean;
   onChange: (date: string) => void;
-}> = ({ date, today, disabled, onChange }) => {
+}> = ({ date, today, planEnd, disabled, onChange }) => {
   const t = useT();
   return (
     <label className="self-start inline-flex items-center gap-[8px] min-h-[44px] rounded-full border border-newTextColor/25 bg-newFieldBg ps-[14px] pe-[8px] focus-within:border-btnPrimary focus-within:ring-[3px] focus-within:ring-btnPrimary/25">
@@ -128,6 +129,7 @@ const PlanDateChip: FC<{
         type="date"
         value={date}
         min={today}
+        max={planEnd}
         disabled={disabled}
         aria-label={t('plan_instant_video_date', 'Video date')}
         onChange={(event) => onChange(event.target.value)}
@@ -143,9 +145,10 @@ export const PlanInstantVideo: FC<{
   video: PlanVideoSetVideo;
   date: string;
   today: string;
+  planEnd?: string;
   disabled: boolean;
   onDate: (date: string) => void;
-}> = ({ video, date, today, disabled, onDate }) => {
+}> = ({ video, date, today, planEnd, disabled, onDate }) => {
   const t = useT();
   const [index, setIndex] = useState(0);
   const beat = video.beats[index];
@@ -163,6 +166,7 @@ export const PlanInstantVideo: FC<{
         <PlanDateChip
           date={date}
           today={today}
+          planEnd={planEnd}
           disabled={disabled}
           onChange={onDate}
         />

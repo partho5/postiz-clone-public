@@ -15,6 +15,7 @@ import {
   PLAN_PRIMARY_BUTTON,
   PlanFailed,
   PlanThinking,
+  planDate,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import {
   PlanInstantIdea,
@@ -36,6 +37,7 @@ import {
   PlanSessionRoundView,
   PlanVideoSetOptions,
   PlanVideoSetView,
+  PlanWeekView,
 } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
 
 // The kind of session this dialog works on.
@@ -46,8 +48,15 @@ const IDEA_STEP = 'idea';
 const VIDEO_STEP = 'video';
 
 // The dialog. `today` is the brand's today (the earliest date a video may be planned for).
-const PlanInstantModal: FC<{ today: string; close: () => void }> = ({
+const PlanInstantModal: FC<{
+  today: string;
+  planEnd?: string;
+  week?: PlanWeekView | null;
+  close: () => void;
+}> = ({
   today,
+  planEnd,
+  week,
   close,
 }) => {
   const t = useT();
@@ -135,7 +144,14 @@ const PlanInstantModal: FC<{ today: string; close: () => void }> = ({
     return <PlanThinking />;
   }
   if (!live) {
-    return <PlanInstantIdea today={today} starting={pending} onStart={begin} />;
+    return (
+      <PlanInstantIdea
+        today={today}
+        planEnd={planEnd}
+        starting={pending}
+        onStart={begin}
+      />
+    );
   }
   if (autoPending) {
     return <PlanThinking kind="video" />;
@@ -186,8 +202,30 @@ const PlanInstantModal: FC<{ today: string; close: () => void }> = ({
       edits: { dates },
     });
     if (view) {
+      const overrides = new Map(dates.map((edit) => [edit.ref, edit.date]));
+      const finalDates = (proposal?.videos ?? [])
+        .map((video) => overrides.get(video.ref) ?? video.date)
+        .sort();
+      const firstDate = finalDates[0] ?? today;
+      const inCurrentWeek = week
+        ? firstDate >= week.weekStart && firstDate <= week.weekEnd
+        : firstDate === today;
+      const hasEarlierInstant =
+        !!week &&
+        week.days.some(
+          (day) =>
+            day.kind === 'INSTANT_IDEA' &&
+            day.status === 'PLANNED' &&
+            day.date >= today &&
+            day.date <= firstDate
+        );
       show(
-        t('plan_instant_added', "Added to your plan. It's next on your phone."),
+        inCurrentWeek && !hasEarlierInstant
+          ? t('plan_instant_added', "Added to your plan. It's next on your phone.")
+          : t('plan_instant_added_for', {
+              defaultValue: 'Added to your plan for {{date}}.',
+              date: planDate(firstDate),
+            }),
         'success'
       );
       close();
@@ -291,6 +329,7 @@ const PlanInstantModal: FC<{ today: string; close: () => void }> = ({
                     key={live.proposalVersion}
                     videos={proposal.videos}
                     today={today}
+                    planEnd={planEnd}
                     canEdit={live.canEdit}
                     busy={busy}
                     failed={live.notice === 'proposal_failed'}
@@ -330,7 +369,11 @@ const PlanInstantModal: FC<{ today: string; close: () => void }> = ({
 
 // The button of the week's brief that opens the dialog; the page shows it only to an admin. Closing the dialog keeps the
 // open session, which the dialog picks up again.
-export const PlanInstantButton: FC<{ today: string }> = ({ today }) => {
+export const PlanInstantButton: FC<{
+  today: string;
+  planEnd?: string;
+  week?: PlanWeekView | null;
+}> = ({ today, planEnd, week }) => {
   const t = useT();
   const modals = useModals();
   const openDialog = useCallback(() => {
@@ -341,9 +384,16 @@ export const PlanInstantButton: FC<{ today: string }> = ({ today }) => {
       closeOnClickOutside: false,
       closeOnEscape: false,
       maxSize: 760,
-      children: (close) => <PlanInstantModal today={today} close={close} />,
+      children: (close) => (
+        <PlanInstantModal
+          today={today}
+          planEnd={planEnd}
+          week={week}
+          close={close}
+        />
+      ),
     });
-  }, [modals, t, today]);
+  }, [modals, planEnd, t, today, week]);
 
   return (
     <Button onClick={openDialog} className={PLAN_OUTLINE_BUTTON}>

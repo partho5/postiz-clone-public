@@ -198,6 +198,13 @@ export const enforce = (
         }
         d.start = a = na;
         d.end = b = nb;
+      } else if (eid === 'f_step_aside' && b - a > 3.0 + 1e-6) {
+        // EC1b: a calm step-out (no drawing in progress) must stay within 3 s so the layout gate accepts it
+        const nb = pyRound(a + 3.0, 3);
+        const msg = `${eid} ${py(a)}-${py(b)}: no drawing in progress, shortened to ${py(nb)} (max 3 s)`;
+        log.push(msg);
+        row(d, true, 'calm_step_clamped', msg, { from_end: b, end: nb });
+        d.end = b = nb;
       }
     }
     if (reg.get(eid)?.layer === 'facecam' && (nearCut(cutPoints, a * 1000, FACE_MOVE_CUT_GUARD_S) !== null || nearCut(cutPoints, b * 1000, FACE_MOVE_CUT_GUARD_S) !== null)) {

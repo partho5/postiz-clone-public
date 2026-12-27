@@ -405,12 +405,22 @@ describe('ContentPlanService weekly engine', () => {
       expect(repository.days.filter((day) => day.weekId === current.id)).toHaveLength(3);
     });
 
-    it('does not retry a FAILED week that has used 3 attempts, and retries one with fewer', async () => {
+    it('does not retry a FAILED week that has used 3 attempts within cooldown, and retries one with fewer or after 24h', async () => {
       const spent = build();
       const done = spent.repository.addWeek({ weekStart: TODAY, status: 'FAILED', attempts: 3 });
       await spent.service.advance(spent.repository.plan, NOW);
       expect(spent.generator.writeWeek).not.toHaveBeenCalled();
       expect(done.status).toBe('FAILED');
+      const cooled = build();
+      const old = cooled.repository.addWeek({
+        weekStart: TODAY,
+        status: 'FAILED',
+        attempts: 3,
+        updatedAt: new Date(NOW.getTime() - 24 * 60 * 60 * 1000),
+      });
+      await cooled.service.advance(cooled.repository.plan, NOW);
+      expect(cooled.generator.writeWeek).toHaveBeenCalledTimes(1);
+      expect(old.status).toBe('READY');
       const fresh = build();
       const week = fresh.repository.addWeek({ weekStart: TODAY, status: 'FAILED', attempts: 2 });
       await fresh.service.advance(fresh.repository.plan, NOW);

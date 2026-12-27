@@ -41,6 +41,12 @@ export interface AiCostUserRow extends AiCostSum {
   runs: number;
 }
 
+export interface AiCostUnpricedModel {
+  area: string;
+  model: string;
+  calls: number;
+}
+
 export interface AiCostsSummary {
   from: string | null;
   to: string | null;
@@ -60,6 +66,7 @@ export interface AiCostsSummary {
     totalMicroUsd: number;
   };
   total: AiCostSum;
+  unpricedModels?: AiCostUnpricedModel[];
   notTied: (AiCostSum & { area: string })[];
   notTiedMicroUsd: number;
   deletedAccountsMicroUsd: number;

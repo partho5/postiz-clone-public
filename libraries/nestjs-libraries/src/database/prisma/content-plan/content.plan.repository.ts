@@ -250,9 +250,9 @@ export class ContentPlanRepository {
     });
   }
 
-  // What tells whether the week that contains today changed, without reading it: the week, and for its days and for the
-  // instant ideas in its range the newest `updatedAt` and the row count (a deleted row changes the count). Null when the
-  // plan has no such week.
+  // What tells whether the week that contains today changed, without reading it: the week (null when none covers today),
+  // and for its days and for the instant ideas in its range (or `[latestStart, latestStart + 6]` when no week covers
+  // today) the newest `updatedAt` and the row count (a deleted row changes the count).
   async weekChange(
     planId: string,
     organizationId: string,
@@ -264,20 +264,22 @@ export class ContentPlanRepository {
       orderBy: { weekStart: 'desc' },
       select: { id: true, weekStart: true, status: true, updatedAt: true },
     });
-    if (!week) {
-      return null;
-    }
+    const instantRange = week
+      ? { gte: week.weekStart, lte: addDays(week.weekStart, 6) }
+      : { gte: latestStart, lte: addDays(latestStart, 6) };
     const [days, instant] = await Promise.all([
-      this._day.model.planDay.aggregate({
-        where: { weekId: week.id },
-        _max: { updatedAt: true },
-        _count: { _all: true },
-      }),
+      week
+        ? this._day.model.planDay.aggregate({
+            where: { weekId: week.id },
+            _max: { updatedAt: true },
+            _count: { _all: true },
+          })
+        : Promise.resolve({ _max: { updatedAt: null }, _count: { _all: 0 } }),
       this._instant.model.planInstantIdea.aggregate({
         where: {
           organizationId,
           status: { not: 'DRAFT' },
-          date: { gte: week.weekStart, lte: addDays(week.weekStart, 6) },
+          date: instantRange,
         },
         _max: { updatedAt: true },
         _count: { _all: true },
