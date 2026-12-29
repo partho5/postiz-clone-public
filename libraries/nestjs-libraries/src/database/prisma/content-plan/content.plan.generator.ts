@@ -4,22 +4,31 @@
 // shared start; the answers are validated, tidied and clamped to the limits here. All prompt text lives in
 // `prompts/`; this file only imports it. The angle of a video comes from its slot, never from the model.
 import { Injectable, Logger } from '@nestjs/common';
+import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import { z } from 'zod';
+import {
+  AnthropicService,
+  PlanScriptDraft,
+  PlanScriptTurn,
+} from '@gitroom/nestjs-libraries/anthropic/anthropic.service';
 import {
   MuseChatService,
   ChatTurn,
   PlanUsage,
 } from '@gitroom/nestjs-libraries/muse/muse.chat.service';
 import {
-  INSTANT_FIELD_HINTS,
+  buildScriptPrompt,
+  formatVideoSetUserInput,
   PLANNER_MODEL,
   PLANNER_PROMPTS,
   PLANNER_RULES,
   PROPOSAL_FIELD_HINTS,
   PlannerPromptKey,
+  SCRIPT_EFFORT,
+  SCRIPT_MODEL,
+  SCRIPT_USER_PROMPT_PREFIX,
   SETUP_FIELD_HINTS,
-  VIDEO_SET_FIELD_HINTS,
   WEEKLY_FIELD_HINTS,
 } from '@gitroom/nestjs-libraries/database/prisma/content-plan/prompts';
 import {
@@ -32,13 +41,10 @@ import { AiCostService } from '@gitroom/nestjs-libraries/database/prisma/ai-cost
 import { jsonChars, llmUsage } from '@gitroom/nestjs-libraries/ai-video-edit/llm.usage';
 import {
   Angle,
-  beatsFor,
   DEFAULT_VIDEO_SECONDS,
   LIMITS,
   MAX_ANSWER_OPTIONS,
   MAX_INSTANT_BEATS,
-  MAX_VIDEO_SET,
-  maxWordsFor,
   PlanBeat,
   PlanFacts,
   PlanQuestion,
@@ -140,68 +146,7 @@ const outlineSchema = z.object({
   titles: z.array(z.string()).describe(WEEKLY_FIELD_HINTS.titles),
 });
 
-// A week answer; a day answer has the same shape with one video.
-const weekSchema = z.object({
-  brief: z.string().describe(WEEKLY_FIELD_HINTS.brief),
-  videos: z
-    .array(
-      z.object({
-        title: z.string().describe(WEEKLY_FIELD_HINTS.title),
-        why: z.string().describe(WEEKLY_FIELD_HINTS.why),
-        beats: z
-          .array(
-            z.object({
-              hook: z.string().describe(WEEKLY_FIELD_HINTS.hook),
-              say: z.string().describe(WEEKLY_FIELD_HINTS.say),
-            })
-          )
-          .describe(WEEKLY_FIELD_HINTS.beats),
-        closingLine: z.string().describe(WEEKLY_FIELD_HINTS.closingLine),
-      })
-    )
-    .describe(WEEKLY_FIELD_HINTS.videos),
-});
-
-// An instant idea answer: one video, no angle.
-const instantSchema = z.object({
-  title: z.string().describe(INSTANT_FIELD_HINTS.title),
-  why: z.string().describe(INSTANT_FIELD_HINTS.why),
-  beats: z
-    .array(
-      z.object({
-        hook: z.string().describe(INSTANT_FIELD_HINTS.hook),
-        say: z.string().describe(INSTANT_FIELD_HINTS.say),
-      })
-    )
-    .describe(INSTANT_FIELD_HINTS.beats),
-  closingLine: z.string().describe(INSTANT_FIELD_HINTS.closingLine),
-});
-
-// A video-set answer: the videos of the set, each one an instant idea's video with a ref, and the number of slides the
-// owner named (`slideCount`, a plain number because Meta's subset has no nullable: 0 means the owner named none).
-const videoSetSchema = z.object({
-  slideCount: z.number().describe(VIDEO_SET_FIELD_HINTS.slideCount),
-  videos: z
-    .array(
-      z.object({
-        ref: z.string().describe(VIDEO_SET_FIELD_HINTS.ref),
-        title: z.string().describe(VIDEO_SET_FIELD_HINTS.title),
-        why: z.string().describe(VIDEO_SET_FIELD_HINTS.why),
-        beats: z
-          .array(
-            z.object({
-              hook: z.string().describe(VIDEO_SET_FIELD_HINTS.hook),
-              say: z.string().describe(VIDEO_SET_FIELD_HINTS.say),
-            })
-          )
-          .describe(VIDEO_SET_FIELD_HINTS.beats),
-        closingLine: z.string().describe(VIDEO_SET_FIELD_HINTS.closingLine),
-      })
-    )
-    .describe(VIDEO_SET_FIELD_HINTS.videos),
-});
-
-type RawVideo = z.infer<typeof instantSchema>;
+type RawVideo = Pick<PlanScriptDraft, 'title' | 'why' | 'beats' | 'closingLine'>;
 
 // A text trimmed and cut at a word to at most `max` characters.
 const cut = (text: string, max: number) =>
@@ -299,10 +244,12 @@ export interface PlanChatRound {
 export class ContentPlanGenerator {
   private readonly _logger = new Logger(ContentPlanGenerator.name);
 
-  // Receives the client of Meta's chat model and the AI cost ledger (TCL-03: one row per call, also a failed one).
+  // Receives Meta's chat client (setup, rounds, roadmap, outlines), the AI cost ledger (TCL-03: one row per call, also a
+  // failed one), and Anthropic's client for standalone single-prompt script writing (Claude Haiku 5.5, high effort).
   constructor(
     private _muse: MuseChatService,
-    private _aiCost?: AiCostService
+    private _aiCost: AiCostService | undefined,
+    private _anthropic: AnthropicService
   ) {}
 
   // One call: the messages in the fixed order (rules, brand context, frame, then the task turns), the answer as
@@ -613,8 +560,10 @@ export class ContentPlanGenerator {
       problem: string;
       angles: Angle[];
       videosPerWeek: number;
+      excludeTitles?: string[];
     }
   ): Promise<{ titles: string[]; usage: PlanUsage }> {
+    const excludeTitles = (input.excludeTitles ?? []).map((title) => title.trim()).filter(Boolean);
     const { data, usage } = await this.ask(
       input.orgId,
       'planner.frame.outline',
@@ -628,6 +577,7 @@ export class ContentPlanGenerator {
             problem: input.problem,
             videosPerWeek: input.videosPerWeek,
             titleMaxChars: LIMITS.title,
+            ...(excludeTitles.length ? { excludeTitles } : {}),
             slots: input.angles.map((angle) => ({ angle })),
           }),
         },
@@ -645,85 +595,89 @@ export class ContentPlanGenerator {
     return { titles, usage };
   }
 
-  // A week of videos: the brief and one day per slot, in slot order. The model answers by position; the day index and
-  // the angle come from the slot. `videosPerWeek` is the week's count when only some of its videos are written (else
-  // the number of slots).
+  // A week of videos written one standalone concept at a time (bounded concurrency), so the script writer never sees
+  // the rest of the week, angles, or brand direction. Validates `brief` before making any paid calls and cancels sibling
+  // calls in a batch on fatal auth/config failure.
   async writeWeek(
     input: PlanVideoContext & { slots: PlanSlot[]; videosPerWeek?: number }
   ): Promise<{ brief: string; days: PlanDayDraft[]; usage: PlanUsage }> {
-    const { data, usage } = await this.writeVideos(
-      'planner.frame.week',
-      'plan_week',
-      input,
-      input.slots,
-      input.videosPerWeek ?? input.slots.length
-    );
-    const brief = cut(data.brief, LIMITS.brief);
+    const baseBrief =
+      !input.briefEdited && input.urgentNote?.trim()
+        ? `${input.idea.trim()}\n\nFocus: ${input.urgentNote.trim()}`
+        : input.brief?.trim() || input.idea;
+    const brief = cut(baseBrief, LIMITS.brief);
     if (!brief) {
       throw new PlanAiFailed();
     }
-    return {
-      brief,
-      days: input.slots.map((slot, index) =>
-        this.cleanVideo(slot.dayIndex, data.videos[index])
-      ),
-      usage,
-    };
+    const days: PlanDayDraft[] = new Array(input.slots.length);
+    const totalUsage: PlanUsage = { prompt: 0, cached: 0, completion: 0 };
+    const concurrency = 3;
+    for (let start = 0; start < input.slots.length; start += concurrency) {
+      const batch = input.slots.slice(start, start + concurrency);
+      const controller = new AbortController();
+      const results = await Promise.all(
+        batch.map(async (slot) => {
+          const topic = this.topicOfSlot(slot, input.idea);
+          try {
+            const { data, usage } = await this.writeStandaloneScript(
+              input.orgId,
+              'planner.frame.week',
+              buildScriptPrompt(topic),
+              [],
+              controller.signal
+            );
+            return {
+              day: this.cleanVideo(slot.dayIndex, data),
+              usage,
+            };
+          } catch (error) {
+            if (error instanceof PlanNotConfigured) {
+              controller.abort();
+            }
+            throw error;
+          }
+        })
+      );
+      results.forEach((result, offset) => {
+        days[start + offset] = result.day;
+        totalUsage.prompt += result.usage.prompt;
+        totalUsage.cached += result.usage.cached;
+        totalUsage.completion += result.usage.completion;
+      });
+    }
+    return { brief, days, usage: totalUsage };
   }
 
-  // One video of a week (a regenerated day, or a day that fills a free slot). `videosPerWeek` is the week's count.
+  // One video of a week written from its single standalone concept: the writer never sees the rest of the week or any
+  // series framing.
   async writeDay(
     input: PlanVideoContext & { slot: PlanSlot; videosPerWeek: number }
   ): Promise<{ day: PlanDayDraft; usage: PlanUsage }> {
-    const { data, usage } = await this.writeVideos(
+    const topic = this.topicOfSlot(input.slot, input.idea);
+    const { data, usage } = await this.writeStandaloneScript(
+      input.orgId,
       'planner.frame.day',
-      'plan_day',
-      input,
-      [input.slot],
-      input.videosPerWeek
+      buildScriptPrompt(topic)
     );
-    return { day: this.cleanVideo(input.slot.dayIndex, data.videos[0]), usage };
+    return { day: this.cleanVideo(input.slot.dayIndex, data), usage };
   }
 
-  // The owner's own idea refined into one video: a title, the why line, the beats and the closing line. The model gets
-  // only the idea, the brand context and the video length; nothing of the plan, and no angle.
+  // The owner's own idea written with the same standalone single-prompt script call.
   async writeInstantIdea(
     input: PlanWriteContext & { idea: string }
   ): Promise<{ day: PlanInstantDraft; usage: PlanUsage }> {
-    const videoSeconds = this.videoSecondsOf(input.facts);
-    const beatsCount = beatsFor(videoSeconds);
-    const maxWords = maxWordsFor(videoSeconds);
-    const { data, usage } = await this.ask(
+    const { data, usage } = await this.writeStandaloneScript(
       input.orgId,
       'planner.frame.instant',
-      this.contextOf(input),
-      [
-        {
-          role: 'user',
-          content: stableJson({
-            idea: input.idea,
-            videoSeconds,
-            beatsCount,
-            maxWords,
-            maxWordsPerBeat: Math.floor(maxWords / beatsCount),
-            titleMaxChars: LIMITS.title,
-          }),
-        },
-      ],
-      instantSchema,
-      'plan_instant'
+      buildScriptPrompt(input.idea)
     );
-    return { day: this.tidyVideo(data), usage };
+    return { day: this.tidyVideo(data, this.slideLimitsOf(data.slideCount, false)), usage };
   }
 
-  // The videos of a video set from the owner's raw idea (`originalIdea`), every answered round's Q&A (`clarifications`)
-  // in chronological order, and the owner's edited summary (`userEditedBrief`, only when they edited it), as the first
-  // turn of the proposal chat — or from the owner's `feedback` as the next turn after `turns`. `count` is how many videos
-  // to write, exactly when `countFixed` (the owner chose it), else a default that the inputs may change; a revise may
-  // change it too. Videos get refs v1.. made here and no date. The writer states `slideCount`, the number of slides the
-  // owner named (0 = none): code clamps it to 1..30 and a video with fewer usable beats than that fails the call; with
-  // none, a first proposal has 3 to 6 beats and a revise keeps what the writer returns, up to 30. `userTurn` and
-  // `assistantTurn` are the texts of the turns, stored as they were said.
+  // One video of an Instant Video Plan written through the standalone single user-role prompt on Claude Haiku 5.5 (high
+  // effort). First call sends the constant instruction + plain `userInput` (raw idea, plus any Q&A lines and user-edited
+  // notes underneath when present). Revisions replay the prior turns and append plain `feedback`. Always returns 1 video
+  // (`ref: 'v1'`). `slideCount` (1..30) is honored when requested; otherwise default 3..6 beats (1..30 on revise).
   async writeVideoSet(
     input: VideoSetWriteContext & {
       originalIdea: string;
@@ -740,127 +694,153 @@ export class ContentPlanGenerator {
     assistantTurn: string;
     usage: PlanUsage;
   }> {
-    const videoSeconds = this.videoSecondsOf(input.facts);
-    const beatsCount = beatsFor(videoSeconds);
-    const maxWords = maxWordsFor(videoSeconds);
-    const userTurn = stableJson(
-      input.feedback
-        ? { feedback: input.feedback }
-        : {
+    const userTurn = input.feedback
+      ? input.feedback.trim()
+      : buildScriptPrompt(
+          formatVideoSetUserInput({
             originalIdea: input.originalIdea,
-            ...(input.clarifications.length
-              ? {
-                  clarifications: input.clarifications.map((item) => ({
-                    round: item.round,
-                    question: item.question,
-                    answer: item.answer,
-                    ...(item.fromUserText ? { fromUserText: true } : {}),
-                  })),
-                }
-              : {}),
-            ...(input.userEditedBrief?.trim()
-              ? { userEditedBrief: input.userEditedBrief.trim() }
-              : {}),
-            videoCount: input.count,
-            videoCountFixed: input.countFixed,
-            videoSeconds,
-            beatsCount,
-            maxWords,
-            maxWordsPerBeat: Math.floor(maxWords / beatsCount),
-            titleMaxChars: LIMITS.title,
-          }
-    );
-    const { data, text, usage } = await this.ask(
+            clarifications: input.clarifications,
+            userEditedBrief: input.userEditedBrief,
+          })
+        );
+    const priorTurns: PlanScriptTurn[] = input.feedback
+      ? input.turns
+          .filter(
+            (turn): turn is PlanScriptTurn =>
+              turn.role === 'user' || turn.role === 'assistant'
+          )
+      : [];
+    const { data, text, usage } = await this.writeStandaloneScript(
       input.orgId,
       'planner.frame.video_set',
-      this.contextOf(input),
-      [...input.turns, { role: 'user', content: userTurn }],
-      videoSetSchema,
-      'plan_video_set'
+      userTurn,
+      priorTurns
     );
-    // exactly the owner's count on a first proposal that has one; otherwise 1 to the most a set holds
-    const exact = !input.feedback && input.countFixed ? input.count : null;
-    if (data.videos.length < (exact ?? 1)) {
-      throw new PlanAiFailed();
-    }
-    const asked = Math.max(
-      0,
-      Math.min(MAX_INSTANT_BEATS, Math.round(Number(data.slideCount)) || 0)
-    );
-    const limits =
-      asked > 0
-        ? { min: asked, max: asked }
-        : input.feedback
-        ? { min: 1, max: MAX_INSTANT_BEATS }
-        : { min: MIN_BEATS, max: MAX_BEATS };
-    const videos = data.videos
-      .slice(0, exact ?? MAX_VIDEO_SET)
-      .map((video, index) => ({
-        ref: `v${index + 1}`,
-        ...this.tidyVideo(video, limits),
-      }));
-    return { videos, userTurn, assistantTurn: text, usage };
-  }
-
-  // The video length of the facts when it is an allowed one, else the default (also when there are no facts).
-  private videoSecondsOf(facts: PlanFacts | null) {
-    return facts && (VIDEO_SECONDS as readonly number[]).includes(facts.videoSeconds)
-      ? facts.videoSeconds
-      : DEFAULT_VIDEO_SECONDS;
-  }
-
-  // The call behind `writeWeek` and `writeDay`: the answer must hold exactly one video per slot.
-  private async writeVideos(
-    key: 'planner.frame.week' | 'planner.frame.day',
-    name: string,
-    input: PlanVideoContext,
-    slots: PlanSlot[],
-    videosPerWeek: number
-  ) {
-    const videoSeconds = this.videoSecondsOf(input.facts);
-    const beatsCount = beatsFor(videoSeconds);
-    const maxWords = maxWordsFor(videoSeconds);
-    const answer = await this.ask(
-      input.orgId,
-      key,
-      this.contextOf(input),
-      [
+    return {
+      videos: [
         {
-          role: 'user',
-          content: stableJson({
-            idea: input.idea,
-            clusterTitle: input.clusterTitle,
-            problem: input.problem,
-            brief: input.brief || undefined,
-            briefEdited: input.briefEdited,
-            urgentNote: input.urgentNote || undefined,
-            otherTitles: input.otherTitles,
-            slots: slots.map((slot) => ({
-              angle: slot.angle,
-              carried: slot.carried ? { title: slot.carried.title } : undefined,
-              outlineTitle: slot.outlineTitle || undefined,
-            })),
-            videosPerWeek,
-            videoSeconds,
-            beatsCount,
-            maxWords,
-            maxWordsPerBeat: Math.floor(maxWords / beatsCount),
-            titleMaxChars: LIMITS.title,
-          }),
+          ref: 'v1',
+          ...this.tidyVideo(data, this.slideLimitsOf(data.slideCount, !!input.feedback)),
         },
       ],
-      weekSchema,
-      name
+      userTurn,
+      assistantTurn: text,
+      usage,
+    };
+  }
+
+  // Beat count bounds derived from the model's reported `slideCount` (0 = default bounds).
+  private slideLimitsOf(slideCount: number, isRevise: boolean) {
+    const asked = Math.max(
+      0,
+      Math.min(MAX_INSTANT_BEATS, Math.round(Number(slideCount)) || 0)
     );
-    if (answer.data.videos.length !== slots.length) {
+    if (asked > 0) {
+      return { min: asked, max: asked };
+    }
+    return isRevise
+      ? { min: 1, max: MAX_INSTANT_BEATS }
+      : { min: MIN_BEATS, max: MAX_BEATS };
+  }
+
+  // The single standalone topic sent to the script writer for one slot (never mentions the week, series or other days).
+  private topicOfSlot(slot: PlanSlot, fallbackIdea: string) {
+    return slot.outlineTitle?.trim() || slot.carried?.title?.trim() || fallbackIdea;
+  }
+
+  // One standalone script call through Claude Haiku 5.5 at high effort, with zero system prompt wrapper and ephemeral
+  // prompt caching on the constant prefix. Records AI cost (including failures) and maps auth/billing refusals to
+  // `PlanNotConfigured`.
+  private async writeStandaloneScript(
+    orgId: string,
+    key: PlannerPromptKey,
+    userTurn: string,
+    priorTurns: PlanScriptTurn[] = [],
+    signal?: AbortSignal
+  ): Promise<{ data: PlanScriptDraft; text: string; usage: PlanUsage }> {
+    if (!this._anthropic.configured()) {
+      throw new PlanNotConfigured();
+    }
+    const messages: PlanScriptTurn[] = [
+      ...priorTurns,
+      { role: 'user', content: userTurn },
+    ];
+    let answer;
+    const startedAt = Date.now();
+    const inputChars = jsonChars(messages);
+    try {
+      answer = await this._anthropic.writePlanScript(
+        SCRIPT_MODEL,
+        SCRIPT_EFFORT,
+        messages,
+        { cachePrefix: SCRIPT_USER_PROMPT_PREFIX, signal }
+      );
+    } catch (error) {
+      await this._aiCost?.record(
+        'content_plan',
+        key,
+        [llmUsage({ model: SCRIPT_MODEL, inputChars, startedAt, ok: false })],
+        { organizationId: orgId }
+      );
+      const status =
+        error instanceof Anthropic.APIError ? error.status : undefined;
+      if (status === 401 || status === 402 || status === 403) {
+        this._logger.error(
+          `content plan: Anthropic key or billing refused status=${status}`
+        );
+        throw new PlanNotConfigured();
+      }
+      this._logger.warn(
+        `content plan: script call failed key=${key} org=${orgId} status=${
+          status ?? 'none'
+        } error=${(error as Error)?.name ?? 'unknown'}`
+      );
       throw new PlanAiFailed();
     }
-    return answer;
+    const { usage } = answer;
+    await this._aiCost?.record(
+      'content_plan',
+      key,
+      [
+        llmUsage({
+          model: SCRIPT_MODEL,
+          reported: {
+            ...(usage.prompt ? { prompt_tokens: usage.prompt } : {}),
+            ...(usage.completion ? { completion_tokens: usage.completion } : {}),
+            cached_tokens: usage.cached,
+          },
+          inputChars,
+          outputChars: answer.text.length,
+          startedAt,
+          ok: !!answer.data,
+        }),
+      ],
+      { organizationId: orgId }
+    );
+    this._logger.log(
+      `content plan tokens key=${key} org=${orgId} model=${SCRIPT_MODEL} prompt=${usage.prompt} cached=${usage.cached} completion=${usage.completion}`
+    );
+    if (!answer.data) {
+      this._logger.warn(
+        `content plan: unusable script answer key=${key} org=${orgId} model=${SCRIPT_MODEL}`
+      );
+      throw new PlanAiFailed();
+    }
+    return { data: answer.data, text: answer.text, usage };
   }
 
   // One written video of a day: tidied, with the day it is for.
   private cleanVideo(dayIndex: number, video: RawVideo): PlanDayDraft {
     return { dayIndex, ...this.tidyVideo(video) };
+  }
+
+  // Removes em dashes and emojis that slip past the prompt instruction, without altering letters in any script.
+  private cleanScriptPunctuation(text: string) {
+    return text
+      .replace(/\s*—\s*/g, ', ')
+      .replace(/\p{Extended_Pictographic}/gu, '')
+      .replace(/ {2,}/g, ' ')
+      .trim();
   }
 
   // One written video, tidied and clamped: visible texts cut at a word, hooks cleaned for a slide, beats with an empty
@@ -870,22 +850,25 @@ export class ContentPlanGenerator {
     video: RawVideo,
     limits: { min: number; max: number } = { min: MIN_BEATS, max: MAX_BEATS }
   ): PlanInstantDraft {
-    const title = cut(video.title, LIMITS.title);
+    const title = cut(this.cleanScriptPunctuation(video.title), LIMITS.title);
     const beats = video.beats
       .map((beat) => ({
-        hook: cut(cleanSlideText(beat.hook), LIMITS.hook),
-        say: cut(beat.say, LIMITS.say),
+        hook: cut(cleanSlideText(this.cleanScriptPunctuation(beat.hook)), LIMITS.hook),
+        say: cut(this.cleanScriptPunctuation(beat.say), LIMITS.say),
       }))
       .filter((beat) => beat.hook && beat.say)
       .slice(0, limits.max);
     if (!title || beats.length < limits.min) {
+      this._logger.warn(
+        `content plan: tidied script rejected titleEmpty=${!title} usableBeats=${beats.length} minBeats=${limits.min}`
+      );
       throw new PlanAiFailed();
     }
     return {
       title,
-      why: cut(video.why, LIMITS.why),
+      why: cut(this.cleanScriptPunctuation(video.why), LIMITS.why),
       beats,
-      closingLine: cut(video.closingLine, LIMITS.closingLine),
+      closingLine: cut(this.cleanScriptPunctuation(video.closingLine), LIMITS.closingLine),
     };
   }
 }

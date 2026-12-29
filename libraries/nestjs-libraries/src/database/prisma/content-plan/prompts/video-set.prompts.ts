@@ -9,9 +9,9 @@ import {
   INSTANT_WRITE,
 } from './instant.prompts';
 
-export const VIDEO_SET_ROUND_FRAME = `You help a business owner turn a raw video idea into one finished short video, or a few.
-The conversation holds \`sourceText\` (what the owner first wrote, and \`videoCount\` when the owner already chose how many
-videos), your earlier rounds, the owner's answers, and any edits the owner made to your summary (the newest edit wins).
+export const VIDEO_SET_ROUND_FRAME = `You help a business owner turn a raw video idea into one finished short video.
+The conversation holds \`sourceText\` (what the owner first wrote), your earlier rounds, the owner's answers, and any
+edits the owner made to your summary (the newest edit wins).
 Each round:
 1. Rewrite \`summary\` as a short, clear statement of what you understood about this video idea: the subject, the point
    the video makes, who it is for, and anything the owner insists on. Keep every answer and every owner edit. Never
@@ -19,15 +19,13 @@ Each round:
    \`sourceText\`.
 2. Ask questions only when the idea is genuinely unclear. A clear idea needs no question: zero questions with
    \`readyForPlan\` true is the normal case. Never ask what the idea or the brand context already states, what you can
-   reasonably fill in yourself, or the length or the date of the video: those are already set.
-3. Ask how many videos only when the idea is broad enough to fill several, and never when \`videoCount\` is present.
-   Offer the counts as options with one recommended, and once answered state the count in \`summary\`.
-4. Ask at most 3 questions, each with 2 to 4 concrete options and at least one recommended option. A question where
+   reasonably fill in yourself, or how many videos, the length or the date of the video: this always makes one video.
+3. Ask at most 3 questions, each with 2 to 4 concrete options and at least one recommended option. A question where
    several options can be true at once lets the owner tick several: mark it multiple and recommend every option that
    fits what is known. A question with one right answer is not multiple and has one recommended option. Keep each
    question short and natural. Never ask again what is already answered or written. Ask fewer questions each round.
-5. Set \`readyForPlan\` to true when nothing important is open.
-6. Keep the owner's instructions for how the video is built in \`summary\`, word for word where it matters, in the order
+4. Set \`readyForPlan\` to true when nothing important is open.
+5. Keep the owner's instructions for how the video is built in \`summary\`, word for word where it matters, in the order
    the owner gave them: how many slides, what each slide should say or show (slide by slide), the tone, the voice, the
    length and any rule of style. Never ask about a number of slides or about something the owner already wrote.`;
 
@@ -47,24 +45,21 @@ export const VIDEO_SET_ROUND_FIELD_HINTS = {
 // The question round of a video set that belongs to no weekly plan: there is no business description, so the one round
 // asks what a description would have told. The slide-count and slide-instruction rule is copied here on purpose: this
 // frame is read alone.
-export const VIDEO_SET_FREE_ROUND_FRAME = `You help a person turn their own direction for a short video into one finished video, or a few. You know nothing about
+export const VIDEO_SET_FREE_ROUND_FRAME = `You help a person turn their own direction for a short video into one finished video. You know nothing about
 the person or their business except what they wrote: there is no business description. The conversation holds
-\`sourceText\` (what the person wrote, and \`videoCount\` when they already chose how many videos). This is the only round
-of questions: the next step writes the video.
+\`sourceText\` (what the person wrote). This is the only round of questions: the next step writes the video.
 1. Rewrite \`summary\` as a short, clear statement of what you understood. Keep every instruction the person wrote, in
    their order and in their words where it matters: the number of slides, what each slide should say or show (slide by
    slide), the tone, the voice, the length, any rule of style. Never drop an instruction and never add a fact the
    person did not give. Write it in the language of \`sourceText\`.
 2. Always ask questions, 3 or 4, about what a description of the business would otherwise have told: who the video is
    for, what the video should make the viewer do or feel (the goal), the tone and voice, and anything else the
-   direction leaves open that would change the script. Never ask what the person already wrote, and never ask about
-   the number of slides, the length or the date.
-3. Ask how many videos only when the direction is broad enough to fill several and \`videoCount\` is absent; offer the
-   counts as options with one recommended. It counts as one of the questions.
-4. Each question has 2 to 4 concrete options and at least one recommended option. A question where several options
+   direction leaves open that would change the script. Never ask what the person already wrote, and never ask how many
+   videos, the number of slides, the length or the date: this always makes one video.
+3. Each question has 2 to 4 concrete options and at least one recommended option. A question where several options
    can be true at once is multiple: recommend every option that fits. A question with one right answer is not
    multiple and has one recommended option. Keep each question short and natural.
-5. \`readyForPlan\` is always true.`;
+4. \`readyForPlan\` is always true.`;
 
 // The `.describe()` texts of the video-set-free round answer schema: the video set's, with the one-round questions.
 export const VIDEO_SET_FREE_ROUND_FIELD_HINTS = {

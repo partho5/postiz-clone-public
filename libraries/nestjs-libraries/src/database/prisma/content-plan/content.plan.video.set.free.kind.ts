@@ -65,8 +65,8 @@ export class VideoSetFreeSessionKind implements PlanSessionKind {
   parseOptions(options: unknown): Prisma.InputJsonObject {
     const body = this._contentPlanService.parse(VideoSetFreeOptionsSchema, options);
     const stored: PlanVideoSetFreeOptions = {
-      count: body.count ?? 1,
-      countSet: body.count !== undefined,
+      count: 1,
+      countSet: true,
     };
     return { ...stored };
   }

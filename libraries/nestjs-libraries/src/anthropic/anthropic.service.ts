@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
-import type { z } from 'zod/v4';
+import { z } from 'zod/v4';
 import {
   CaptionDraft,
   CaptionEffort,
@@ -58,23 +58,156 @@ const readAnswer = <T>(
   stopReason: string | null,
   text: string,
   schema: z.ZodType<T>
-): T | null => {
-  if (stopReason !== 'end_turn') return null;
+): { data: T | null; reason?: string } => {
+  if (stopReason !== 'end_turn') {
+    return { data: null, reason: stopReason ?? 'no stop reason' };
+  }
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch {
-    return null;
+    return { data: null, reason: 'invalid json' };
   }
   const checked = schema.safeParse(json);
-  return checked.success ? checked.data : null;
+  return checked.success ? { data: checked.data } : { data: null, reason: 'schema mismatch' };
 };
+
+// Structured output schema for one standalone short video script written by Claude Haiku 5.5 for the content plan.
+export const PlanScriptSchema = z.object({
+  slideCount: z
+    .number()
+    .describe(
+      'The exact number of slides requested in the latest user request (1 to 30), or 0 when no slide count is specified (or unchanged on a revision).'
+    ),
+  title: z
+    .string()
+    .describe('Short, specific, complete title within 60 characters.'),
+  why: z
+    .string()
+    .describe('One short line on the problem this video helps the viewer understand.'),
+  beats: z
+    .array(
+      z.object({
+        hook: z
+          .string()
+          .describe('Minimal on-screen cue of 1 to 4 words, plain text, no emoji, no em dash.'),
+        say: z
+          .string()
+          .describe('Spoken voiceover narration for this slide, no emoji, no em dash.'),
+      })
+    )
+    .describe('4 slides by default, or the requested slide count in speaking order.'),
+  closingLine: z
+    .string()
+    .describe('One short closing spoken line, no emoji, no em dash.'),
+});
+
+export type PlanScriptDraft = z.infer<typeof PlanScriptSchema>;
+
+// One conversation turn sent to `writePlanScript` (user-only on first write; alternating user/assistant on revise).
+export type PlanScriptTurn = { role: 'user' | 'assistant'; content: string };
+
+// Token usage returned by `writePlanScript` (`prompt` includes cache read/write tokens so the ledger counts consistently).
+export type PlanScriptUsage = { prompt: number; cached: number; completion: number };
+
+// Keep per-call duration bounded so a 7-day week (batches of 3) stays under Temporal's 10-minute activity timeout.
+const SCRIPT_TIMEOUT_MS = 90_000;
+// High-effort adaptive thinking tokens share max_tokens with the JSON answer, so give scripts extra headroom over 16K.
+const SCRIPT_MAX_TOKENS = 32_000;
 
 // The Anthropic side of the AI video editing decision calls (the writer and the icon picker), in structured outputs:
 // the API constrains the answer to the schema, and the answer is checked again before it is returned.
 @Injectable()
 export class AnthropicService implements EditLlmClient {
   private _logger = new Logger(AnthropicService.name);
+  private _client: Anthropic | undefined;
+  private _clientKey: string | undefined;
+
+  // Reuses one SDK client per API key value (rebuilds automatically if the env key changes).
+  private client(): Anthropic {
+    const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
+    if (!this._client || this._clientKey !== apiKey) {
+      this._client = new Anthropic({ apiKey });
+      this._clientKey = apiKey;
+    }
+    return this._client;
+  }
+
+  // Whether ANTHROPIC_API_KEY is set (an app-level key, not a workspace credential).
+  configured() {
+    return !!process.env.ANTHROPIC_API_KEY?.trim();
+  }
+
+  // Writes one standalone content-plan video script as structured JSON with no system prompt wrapper: the first call
+  // sends one `user` message, and revisions replay prior turns plus the owner's plain feedback. When `cachePrefix` is
+  // provided and matches the start of turn 0, that prefix is marked with `cache_control: ephemeral` so Anthropic caches
+  // it across calls and revisions. Throws API errors for the generator to map (401/402/403 -> not configured); returns
+  // `data: null` (with a diagnostic warning log) when stopped abnormally or unparseable.
+  async writePlanScript(
+    model: string,
+    effort: EditLlmEffort,
+    messages: PlanScriptTurn[],
+    options?: { cachePrefix?: string; signal?: AbortSignal }
+  ): Promise<{ data: PlanScriptDraft | null; text: string; usage: PlanScriptUsage }> {
+    const cachePrefix = options?.cachePrefix;
+    const apiMessages = messages.map((message, index) => {
+      if (
+        index === 0 &&
+        message.role === 'user' &&
+        cachePrefix &&
+        message.content.startsWith(cachePrefix)
+      ) {
+        const rest = message.content.slice(cachePrefix.length);
+        return {
+          role: 'user' as const,
+          content: [
+            {
+              type: 'text' as const,
+              text: cachePrefix,
+              cache_control: { type: 'ephemeral' as const },
+            },
+            ...(rest ? [{ type: 'text' as const, text: rest }] : []),
+          ],
+        };
+      }
+      return message;
+    });
+    const response = await this.client().messages.create(
+      {
+        model,
+        max_tokens: SCRIPT_MAX_TOKENS,
+        thinking: { type: 'adaptive' },
+        output_config: { effort, format: zodOutputFormat(PlanScriptSchema) },
+        messages: apiMessages,
+      },
+      {
+        timeout: SCRIPT_TIMEOUT_MS,
+        maxRetries: 1,
+        signal: options?.signal,
+        headers: { 'anthropic-version': TEXT_API_VERSION },
+      }
+    );
+    const text = response.content
+      .map((block) => (block.type === 'text' ? block.text : ''))
+      .join('');
+    const cached = response.usage.cache_read_input_tokens ?? 0;
+    const written = response.usage.cache_creation_input_tokens ?? 0;
+    const parsed = readAnswer(response.stop_reason, text, PlanScriptSchema);
+    if (!parsed.data) {
+      this._logger.warn(
+        `A plan script answered without a usable result (${parsed.reason ?? 'unknown'})`
+      );
+    }
+    return {
+      data: parsed.data,
+      text,
+      usage: {
+        prompt: response.usage.input_tokens + cached + written,
+        cached,
+        completion: response.usage.output_tokens,
+      },
+    };
+  }
 
   writeEditTexts(
     model: string,
@@ -157,7 +290,7 @@ export class AnthropicService implements EditLlmClient {
       : request.prompt;
     let recorded = false;
     try {
-      const response = await new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }).messages.create(
+      const response = await this.client().messages.create(
         {
           model: request.model,
           max_tokens: TEXT_MAX_TOKENS,
@@ -210,9 +343,7 @@ export class AnthropicService implements EditLlmClient {
     const inputChars = jsonChars(messages);
     const { system, rest } = splitSystem(messages);
     try {
-      const response = await new Anthropic({
-        apiKey: process.env.ANTHROPIC_API_KEY,
-      }).messages.create(
+      const response = await this.client().messages.create(
         {
           model,
           max_tokens: MAX_TOKENS,
@@ -244,14 +375,12 @@ export class AnthropicService implements EditLlmClient {
           ok: true,
         })
       );
-      const answer = readAnswer(response.stop_reason, text, schema);
-      if (!answer)
+      const parsed = readAnswer(response.stop_reason, text, schema);
+      if (!parsed.data)
         this._logger.warn(
-          `A decision answered without a usable result (${
-            response.stop_reason ?? 'no stop reason'
-          })`
+          `A decision answered without a usable result (${parsed.reason ?? 'unknown'})`
         );
-      return answer;
+      return parsed.data;
     } catch (err) {
       usage?.push(llmUsage({ model, inputChars, startedAt, ok: false }));
       throw err;

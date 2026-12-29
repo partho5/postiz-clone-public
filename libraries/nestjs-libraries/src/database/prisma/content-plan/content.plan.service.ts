@@ -752,33 +752,45 @@ export class ContentPlanService {
         return at >= 0 ? used[at].angle : (picks.shift() as Angle);
       });
       const outline = storedOutline(week.outline);
-      const slots = slotsForWeek({
+      const useStoredOutline =
+        !!outline && outline.length === videos && !week.urgentNote && !week.briefEdited;
+      const baseSlots = slotsForWeek({
         weekStart: week.weekStart,
         videosPerWeek: videos,
-        outline: outline && outline.length === videos ? outline : null,
+        outline: useStoredOutline ? outline : null,
         carryIn: used,
         pickedAngles,
       });
-      const written = await this.charge(plan.organizationId, plan.id, 'plan.week', () =>
-        this._contentPlanGenerator.writeWeek({ ...context, slots })
-      );
       const recorded = new Set(
         week.days.filter((day) => day.status === 'RECORDED').map((day) => day.dayIndex)
       );
+      const recordedTitles = week.days
+        .filter((day) => day.status === 'RECORDED')
+        .map((day) => day.title);
+      const writableSlots = baseSlots.filter((slot) => !recorded.has(slot.dayIndex));
+      const weekContext = recordedTitles.length
+        ? { ...context, otherTitles: recordedTitles }
+        : context;
+      const written = writableSlots.length
+        ? await this.charge(plan.organizationId, plan.id, 'plan.week', async () => {
+            const slots = useStoredOutline
+              ? writableSlots
+              : await this.fillSlotTitles(weekContext, writableSlots, videos);
+            return this._contentPlanGenerator.writeWeek({ ...weekContext, slots });
+          })
+        : { days: [], brief: context.brief?.trim() || context.idea };
       await this._contentPlanRepository.saveGeneratedWeek({
         weekId,
         organizationId: plan.organizationId,
-        days: slots
-          .map((slot, index) => ({
-            dayIndex: slot.dayIndex,
-            date: slot.date,
-            angle: slot.angle,
-            title: written.days[index].title,
-            why: written.days[index].why,
-            beats: written.days[index].beats,
-            closingLine: written.days[index].closingLine,
-          }))
-          .filter((day) => !recorded.has(day.dayIndex)),
+        days: writableSlots.map((slot, index) => ({
+          dayIndex: slot.dayIndex,
+          date: slot.date,
+          angle: slot.angle,
+          title: written.days[index].title,
+          why: written.days[index].why,
+          beats: written.days[index].beats,
+          closingLine: written.days[index].closingLine,
+        })),
         brief: week.briefEdited ? null : written.brief,
       });
     } catch (err) {
@@ -818,17 +830,19 @@ export class ContentPlanService {
             await this.weekNumber(plan.id, week.weekStart)
           )
         : targets.map((day) => day.angle as Angle);
-      const written = await this.charge(plan.organizationId, plan.id, 'plan.week', () =>
-        this._contentPlanGenerator.writeWeek({
+      const baseSlots = targets.map((day, index) => ({
+        dayIndex: day.dayIndex,
+        date: day.date,
+        angle: angles[index],
+      }));
+      const written = await this.charge(plan.organizationId, plan.id, 'plan.week', async () => {
+        const slots = await this.fillSlotTitles(context, baseSlots, week.days.length);
+        return this._contentPlanGenerator.writeWeek({
           ...context,
           videosPerWeek: week.days.length,
-          slots: targets.map((day, index) => ({
-            dayIndex: day.dayIndex,
-            date: day.date,
-            angle: angles[index],
-          })),
-        })
-      );
+          slots,
+        });
+      });
       await this._contentPlanRepository.saveRewrittenDays(
         targets.map((day, index) => ({
           id: day.id,
@@ -873,13 +887,18 @@ export class ContentPlanService {
         !!week.urgentNote,
         await this.weekNumber(plan.id, week.weekStart)
       );
-      const written = await this.charge(plan.organizationId, plan.id, 'plan.day', () =>
-        this._contentPlanGenerator.writeDay({
+      const written = await this.charge(plan.organizationId, plan.id, 'plan.day', async () => {
+        const [slot] = await this.fillSlotTitles(
+          { ...context, otherTitles: [...context.otherTitles, day.title] },
+          [{ dayIndex: day.dayIndex, date: day.date, angle }],
+          week.days.length
+        );
+        return this._contentPlanGenerator.writeDay({
           ...context,
           videosPerWeek: week.days.length,
-          slot: { dayIndex: day.dayIndex, date: day.date, angle },
-        })
-      );
+          slot,
+        });
+      });
       await this._contentPlanRepository.saveRewrittenDays(
         [
           {
@@ -897,6 +916,45 @@ export class ContentPlanService {
       await this._contentPlanRepository.releaseDays([day.id]);
       throw err;
     }
+  }
+
+  // Fills standalone topic titles for slots without a carried or outline title, so the single-prompt script writer
+  // gets one distinct topic per day without ever seeing the rest of the week.
+  private async fillSlotTitles(
+    context: PlanVideoContext,
+    slots: { dayIndex: number; date: string; angle: Angle; carried?: { title: string }; outlineTitle?: string }[],
+    videosPerWeek: number
+  ) {
+    const missing = slots.filter((slot) => !slot.carried && !slot.outlineTitle);
+    if (!missing.length) {
+      return slots;
+    }
+    const baseIdea =
+      context.briefEdited && context.brief?.trim()
+        ? context.brief.trim()
+        : context.idea;
+    const idea = context.urgentNote?.trim()
+      ? `${baseIdea}\n\nFocus: ${context.urgentNote.trim()}`
+      : baseIdea;
+    const { titles } = await this._contentPlanGenerator.writeOutline({
+      orgId: context.orgId,
+      name: context.name,
+      locale: context.locale,
+      direction: context.direction,
+      facts: context.facts,
+      idea,
+      clusterTitle: context.clusterTitle,
+      problem: context.problem,
+      angles: missing.map((slot) => slot.angle),
+      videosPerWeek,
+      ...(context.otherTitles.length ? { excludeTitles: context.otherTitles } : {}),
+    });
+    let next = 0;
+    return slots.map((slot) =>
+      slot.carried || slot.outlineTitle
+        ? slot
+        : { ...slot, outlineTitle: titles[next++] }
+    );
   }
 
   // Adds weeks after the last one until 12 start on or after the current week (or after `fromDate`, where a plan that
@@ -1566,6 +1624,12 @@ export class ContentPlanService {
       }
       const rawAnswers = round.answers as unknown as PlanAnswer[];
       if (!Array.isArray(rawAnswers) || !rawAnswers.length) {
+        continue;
+      }
+      if (!Array.isArray(round.questions)) {
+        this._logger.warn(
+          `content plan: skipping round with invalid questions index=${round.index}`
+        );
         continue;
       }
       const resolved = this.resolveAnswers(round.questions, rawAnswers);

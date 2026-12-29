@@ -2,6 +2,7 @@
 // key or database. Covers the message order and the cache key, the error mapping, the clamping of answers and the
 // shapes each public method returns.
 import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
 import {
   ContentPlanGenerator,
   PlanAiFailed,
@@ -10,10 +11,16 @@ import {
 } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.generator';
 import {
   ANGLE_HINTS,
+  buildScriptPrompt,
+  formatVideoSetUserInput,
   PLANNER_MODEL,
   PLANNER_PROMPTS,
   PLANNER_RULES,
+  SCRIPT_EFFORT,
+  SCRIPT_MODEL,
+  SCRIPT_USER_PROMPT_PREFIX,
 } from '@gitroom/nestjs-libraries/database/prisma/content-plan/prompts';
+import { AnthropicService } from '@gitroom/nestjs-libraries/anthropic/anthropic.service';
 import { brandContextMessage } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.rules';
 import {
   ChatTurn,
@@ -44,23 +51,35 @@ const video = (title = 'A title', beats = [1, 2, 3, 4].map(beat)) => ({
   closingLine: 'Call us',
 });
 
-// A generator over a stub client; `answer` is what writePlanPart gives (or a function that gives it or throws).
+// A generator over stub Meta and Anthropic clients; `answer` is what writePlanPart / writePlanScript gives (or a function).
 const build = (answer: unknown, configured = true, aiCost?: any) => {
   const writePlanPart = jest.fn();
+  const writePlanScript = jest.fn();
   if (typeof answer === 'function') {
     writePlanPart.mockImplementation(answer as () => unknown);
+    writePlanScript.mockImplementation(answer as () => unknown);
   } else {
-    writePlanPart.mockResolvedValue({
+    const resolved = {
       data: answer,
       text: JSON.stringify(answer),
       usage: USAGE,
-    });
+    };
+    writePlanPart.mockResolvedValue(resolved);
+    writePlanScript.mockResolvedValue(resolved);
   }
   const muse = {
     configured: () => configured,
     writePlanPart,
   } as unknown as MuseChatService;
-  return { generator: new ContentPlanGenerator(muse, aiCost), writePlanPart };
+  const anthropic = {
+    configured: () => configured,
+    writePlanScript,
+  } as unknown as AnthropicService;
+  return {
+    generator: new ContentPlanGenerator(muse, aiCost, anthropic),
+    writePlanPart,
+    writePlanScript,
+  };
 };
 
 const context = (videoSeconds: PlanFacts['videoSeconds'] = 60) => ({
@@ -464,73 +483,64 @@ describe('ContentPlanGenerator', () => {
   });
 
   describe('writeWeek and writeDay', () => {
-    it('maps answers to slots by position and takes the day index from the slot', async () => {
-      const { generator } = build({
-        brief: 'The brief',
-        videos: [video('First'), video('Second')],
+    it('writes one standalone user-role prompt per slot on Claude Haiku 5.5 (high) without series context', async () => {
+      const writePlanScript = jest.fn(async (_model: any, _effort: any, messages: any[]) => {
+        const prompt = messages[0].content as string;
+        const title = prompt.includes('Second topic') ? 'Second' : 'First';
+        const data = { slideCount: 0, ...video(title) };
+        return { data, text: JSON.stringify(data), usage: USAGE };
       });
+      const { generator } = build(writePlanScript);
       const week = await generator.writeWeek({
         ...videoContext(),
-        slots: [slot(0, 'story'), slot(3, 'steps')],
+        slots: [
+          { ...slot(0, 'story'), outlineTitle: 'First topic' },
+          { ...slot(3, 'steps'), outlineTitle: 'Second topic' },
+        ],
       });
-      expect(week.brief).toBe('The brief');
+      expect(week.brief).toBe('Idea');
       expect(week.days.map((d) => [d.dayIndex, d.title])).toEqual([
         [0, 'First'],
         [3, 'Second'],
       ]);
       expect(week.days[0]).not.toHaveProperty('angle');
-    });
-
-    it('throws PlanAiFailed when the day count is wrong', async () => {
-      const { generator } = build({ brief: 'b', videos: [video()] });
-      await expect(
-        generator.writeWeek({ ...videoContext(), slots: [slot(0), slot(2)] })
-      ).rejects.toBeInstanceOf(PlanAiFailed);
-    });
-
-    it('carries beatsCount, maxWords and maxWordsPerBeat from the video length, and the slot extras', async () => {
-      const cases: [PlanFacts['videoSeconds'], number, number, number][] = [
-        [30, 3, 42, 14],
-        [60, 4, 84, 21],
-        [90, 5, 126, 25],
-        [120, 6, 168, 28],
-      ];
-      for (const [seconds, beatsCount, maxWords, maxWordsPerBeat] of cases) {
-        const { generator, writePlanPart } = build({
-          brief: 'b',
-          videos: [video()],
-        });
-        await generator.writeWeek({
-          ...videoContext(seconds),
-          slots: [
-            {
-              ...slot(0),
-              carried: { title: 'Carried' },
-              outlineTitle: 'Outline',
-            },
-          ],
-        });
-        expect(JSON.parse(messagesOf(writePlanPart)[3].content)).toEqual({
-          idea: 'Idea',
-          clusterTitle: 'Cluster',
-          problem: 'Problem',
-          briefEdited: false,
-          otherTitles: ['Other'],
-          slots: [
-            {
-              angle: 'problem',
-              carried: { title: 'Carried' },
-              outlineTitle: 'Outline',
-            },
-          ],
-          videosPerWeek: 1,
-          videoSeconds: seconds,
-          beatsCount,
-          maxWords,
-          maxWordsPerBeat,
-          titleMaxChars: LIMITS.title,
-        });
+      expect(writePlanScript).toHaveBeenCalledTimes(2);
+      for (const [model, effort, messages] of writePlanScript.mock.calls) {
+        expect(model).toBe(SCRIPT_MODEL);
+        expect(effort).toBe(SCRIPT_EFFORT);
+        expect(messages).toHaveLength(1);
+        expect(messages[0].role).toBe('user');
+        expect(messages[0].content).toContain(SCRIPT_USER_PROMPT_PREFIX);
+        expect(messages[0].content).not.toContain('Cluster');
+        expect(messages[0].content).not.toContain('otherTitles');
       }
+      expect(writePlanScript.mock.calls[0][2][0].content).toBe(buildScriptPrompt('First topic'));
+      expect(writePlanScript.mock.calls[1][2][0].content).toBe(buildScriptPrompt('Second topic'));
+    });
+
+    it('uses carried title over fallback idea when outlineTitle is missing', async () => {
+      const { generator, writePlanScript } = build({ slideCount: 0, ...video('Only') });
+      await generator.writeWeek({
+        ...videoContext(),
+        slots: [{ ...slot(0), carried: { title: 'Carried topic' } }],
+      });
+      expect(writePlanScript.mock.calls[0][2][0].content).toBe(buildScriptPrompt('Carried topic'));
+    });
+
+    it('preserves an existing brief and sums usage across slots', async () => {
+      const { generator } = build({ slideCount: 0, ...video('First') });
+      const week = await generator.writeWeek({
+        ...videoContext(),
+        brief: 'Edited week focus',
+        briefEdited: true,
+        slots: [slot(0), slot(2)],
+      });
+      expect(week.brief).toBe('Edited week focus');
+      expect(week.usage).toEqual({
+        prompt: USAGE.prompt * 2,
+        cached: USAGE.cached * 2,
+        completion: USAGE.completion * 2,
+      });
     });
 
     it('clamps texts, cleans hooks, drops empty beats and keeps at most 6', async () => {
@@ -542,15 +552,11 @@ describe('ContentPlanGenerator', () => {
         { hook: `${'word '.repeat(60)}`, say: 'Long hook' },
       ];
       const { generator } = build({
-        brief: 'b',
-        videos: [
-          {
-            title: 'word '.repeat(40),
-            why: 'why '.repeat(100),
-            beats,
-            closingLine: 'ok',
-          },
-        ],
+        slideCount: 0,
+        title: 'word '.repeat(40),
+        why: 'why '.repeat(100),
+        beats,
+        closingLine: 'ok',
       });
       const { days } = await generator.writeWeek({
         ...videoContext(),
@@ -568,10 +574,7 @@ describe('ContentPlanGenerator', () => {
         hook: `${'word '.repeat(60)}`,
         say: `Say ${n}`,
       }));
-      const { generator } = build({
-        brief: 'b',
-        videos: [video('T', beats)],
-      });
+      const { generator } = build({ slideCount: 0, ...video('T', beats) });
       const { days } = await generator.writeWeek({
         ...videoContext(),
         slots: [slot(0)],
@@ -585,30 +588,39 @@ describe('ContentPlanGenerator', () => {
 
     it('throws when a day has only 2 usable beats', async () => {
       const { generator } = build({
-        brief: 'b',
-        videos: [video('T', [beat(1), beat(2), { hook: '', say: 'x' }])],
+        slideCount: 0,
+        ...video('T', [beat(1), beat(2), { hook: '', say: 'x' }]),
       });
       await expect(
         generator.writeWeek({ ...videoContext(), slots: [slot(0)] })
       ).rejects.toBeInstanceOf(PlanAiFailed);
     });
 
-    it('writes one day with the week video count and the slot', async () => {
-      const { generator, writePlanPart } = build({
-        brief: 'ignored',
-        videos: [video('Only')],
-      });
+    it('writes one day blindly from its standalone topic and maps Anthropic 401 to PlanNotConfigured', async () => {
+      const { generator, writePlanScript } = build({ slideCount: 0, ...video('Only') });
       const { day } = await generator.writeDay({
         ...videoContext(),
-        slot: slot(4, 'question'),
+        slot: { ...slot(4, 'question'), outlineTitle: 'Why bread gets stale' },
         videosPerWeek: 3,
       });
       expect(day.dayIndex).toBe(4);
       expect(day.title).toBe('Only');
-      const task = JSON.parse(messagesOf(writePlanPart)[3].content);
-      expect(task.videosPerWeek).toBe(3);
-      expect(task.slots).toEqual([{ angle: 'question' }]);
-      expect(writePlanPart.mock.calls[0][5]).toBe('content-plan:planner.frame.day');
+      expect(writePlanScript.mock.calls[0][0]).toBe(SCRIPT_MODEL);
+      expect(writePlanScript.mock.calls[0][1]).toBe(SCRIPT_EFFORT);
+      expect(writePlanScript.mock.calls[0][2]).toEqual([
+        { role: 'user', content: buildScriptPrompt('Why bread gets stale') },
+      ]);
+
+      const unauthorized = build(async () => {
+        throw new Anthropic.APIError(401, undefined, 'bad key', new Headers());
+      });
+      await expect(
+        unauthorized.generator.writeDay({
+          ...videoContext(),
+          slot: slot(4, 'question'),
+          videosPerWeek: 3,
+        })
+      ).rejects.toBeInstanceOf(PlanNotConfigured);
     });
   });
 });
@@ -628,7 +640,7 @@ describe('ContentPlanGenerator.writeVideoSet: the slide count', () => {
     Array.from({ length: count }, (_, index) => beat(index + 1));
   const setAnswer = (slideCount: number | undefined, beatCount: number) => ({
     ...(slideCount === undefined ? {} : { slideCount }),
-    videos: [{ ref: 'v1', ...video('T', beatsOf(beatCount)) }],
+    ...video('T', beatsOf(beatCount)),
   });
 
   it('keeps exactly the named number of slides', async () => {
@@ -649,7 +661,7 @@ describe('ContentPlanGenerator.writeVideoSet: the slide count', () => {
     const beats = [...beatsOf(4), { hook: '', say: 'x' }];
     const { generator } = build({
       slideCount: 5,
-      videos: [{ ref: 'v1', ...video('T', beats) }],
+      ...video('T', beats),
     });
     await expect(generator.writeVideoSet(setInput())).rejects.toBeInstanceOf(
       PlanAiFailed
@@ -707,80 +719,140 @@ describe('ContentPlanGenerator.writeVideoSet: the slide count', () => {
     expect(videos[0].beats).toHaveLength(10);
   });
 
-  it('sends the same user turn as before (no slide count in it)', async () => {
-    const { generator, writePlanPart } = build(setAnswer(0, 4));
-    const { userTurn } = await generator.writeVideoSet(setInput());
-    expect(Object.keys(JSON.parse(userTurn))).toEqual([
-      'originalIdea',
-      'videoCount',
-      'videoCountFixed',
-      'videoSeconds',
-      'beatsCount',
-      'maxWords',
-      'maxWordsPerBeat',
-      'titleMaxChars',
-    ]);
-    expect(messagesOf(writePlanPart)[3].content).toBe(userTurn);
+  it('sends a single user-role prompt with raw userInput on Claude Haiku 5.5 (high)', async () => {
+    const { generator, writePlanScript } = build(setAnswer(0, 4));
+    const { userTurn, videos } = await generator.writeVideoSet(setInput());
+    expect(videos).toHaveLength(1);
+    expect(videos[0].ref).toBe('v1');
+    expect(userTurn).toBe(buildScriptPrompt('Idea'));
+    expect(writePlanScript).toHaveBeenCalledWith(
+      SCRIPT_MODEL,
+      SCRIPT_EFFORT,
+      [{ role: 'user', content: userTurn }],
+      expect.objectContaining({ cachePrefix: SCRIPT_USER_PROMPT_PREFIX })
+    );
   });
 
-  it('serializes clarifications and userEditedBrief in strict fixed key order', async () => {
-    const { generator, writePlanPart } = build(setAnswer(0, 4));
+  it('appends clarifications and userEditedBrief as plain text inside userInput', async () => {
+    const { generator, writePlanScript } = build(setAnswer(0, 4));
     const { userTurn } = await generator.writeVideoSet({
       ...setInput(),
       originalIdea: 'Raw bakery idea',
       clarifications: [
-        { answer: 'Tourists', question: 'Who?', round: 1 } as any,
-        { fromUserText: true, answer: 'Warm and calm', round: 2, question: 'Tone?' } as any,
+        { answer: 'Tourists', question: 'Who?', round: 1 },
+        { fromUserText: true, answer: 'Warm and calm', round: 2, question: 'Tone?' },
       ],
       userEditedBrief: '  Edited brief  ',
     });
-    const parsed = JSON.parse(userTurn);
-    expect(Object.keys(parsed)).toEqual([
-      'originalIdea',
-      'clarifications',
-      'userEditedBrief',
-      'videoCount',
-      'videoCountFixed',
-      'videoSeconds',
-      'beatsCount',
-      'maxWords',
-      'maxWordsPerBeat',
-      'titleMaxChars',
+    expect(userTurn).toBe(
+      buildScriptPrompt(
+        formatVideoSetUserInput({
+          originalIdea: 'Raw bakery idea',
+          clarifications: [
+            { round: 1, question: 'Who?', answer: 'Tourists' },
+            { round: 2, question: 'Tone?', answer: 'Warm and calm', fromUserText: true },
+          ],
+          userEditedBrief: 'Edited brief',
+        })
+      )
+    );
+    expect(writePlanScript.mock.calls[0][2]).toEqual([
+      { role: 'user', content: userTurn },
     ]);
-    expect(Object.keys(parsed.clarifications[0])).toEqual(['round', 'question', 'answer']);
-    expect(Object.keys(parsed.clarifications[1])).toEqual([
-      'round',
-      'question',
-      'answer',
-      'fromUserText',
-    ]);
-    expect(parsed.userEditedBrief).toBe('Edited brief');
-    expect(messagesOf(writePlanPart)[3].content).toBe(userTurn);
+    expect(writePlanScript.mock.calls[0][3]).toEqual(
+      expect.objectContaining({ cachePrefix: SCRIPT_USER_PROMPT_PREFIX })
+    );
   });
 
-  it('sends only feedback on a revise and leaves stored turns untouched', async () => {
+  it('strips em dashes and emojis from generated script texts', async () => {
+    const { generator } = build({
+      slideCount: 0,
+      title: 'Stop overheating — now 🔥',
+      why: 'Heat slows laptops — fast 😊',
+      beats: [
+        { hook: 'Hot air — blocked 🔥', say: 'Dust blocks vents — so fans struggle.' },
+        beat(2),
+        beat(3),
+      ],
+      closingLine: 'Clean it — gently ✨',
+    });
+    const { videos } = await generator.writeVideoSet(setInput());
+    expect(videos[0].title).toBe('Stop overheating, now');
+    expect(videos[0].why).toBe('Heat slows laptops, fast');
+    expect(videos[0].beats[0]).toEqual({
+      hook: 'Hot air, blocked',
+      say: 'Dust blocks vents, so fans struggle.',
+    });
+    expect(videos[0].closingLine).toBe('Clean it, gently');
+  });
+
+  it('composes urgentNote into brief when unedited and fails before calling Anthropic if brief is blank', async () => {
+    const { generator, writePlanScript } = build({ slideCount: 0, ...video('Day') });
+    const week = await generator.writeWeek({
+      ...videoContext(),
+      idea: 'Weekly sourdough topic',
+      brief: 'Old brief',
+      briefEdited: false,
+      urgentNote: 'Heat wave tips',
+      slots: [slot(0)],
+    });
+    expect(week.brief).toBe('Weekly sourdough topic\n\nFocus: Heat wave tips');
+
+    writePlanScript.mockClear();
+    await expect(
+      generator.writeWeek({
+        ...videoContext(),
+        idea: '   ',
+        brief: '   ',
+        slots: [slot(0)],
+      })
+    ).rejects.toBeInstanceOf(PlanAiFailed);
+    expect(writePlanScript).not.toHaveBeenCalled();
+  });
+
+  it('passes excludeTitles to writeOutline only when present and honors slideCount in writeInstantIdea', async () => {
+    const outline = build({ titles: ['Fresh angle'] });
+    await outline.generator.writeOutline({
+      ...context(),
+      idea: 'Idea',
+      clusterTitle: 'C',
+      problem: 'P',
+      angles: ['problem'],
+      videosPerWeek: 1,
+      excludeTitles: ['Used title'],
+    });
+    expect(JSON.parse(messagesOf(outline.writePlanPart)[3].content).excludeTitles).toEqual([
+      'Used title',
+    ]);
+
+    const instant = build({ slideCount: 2, ...video('Two slides', [beat(1), beat(2)]) });
+    const { day } = await instant.generator.writeInstantIdea({ ...context(), idea: '2 slides please' });
+    expect(day.beats).toHaveLength(2);
+  });
+
+  it('sends plain feedback on a revise and leaves stored turns untouched', async () => {
     const priorTurns: ChatTurn[] = [
       { role: 'user', content: '{"idea":"legacy"}' },
       { role: 'assistant', content: '{"videos":[]}' },
     ];
-    const { generator, writePlanPart } = build(setAnswer(0, 4));
+    const { generator, writePlanScript } = build(setAnswer(0, 4));
     const { userTurn } = await generator.writeVideoSet({
       ...setInput('Make it shorter'),
       turns: priorTurns,
     });
-    expect(userTurn).toBe('{"feedback":"Make it shorter"}');
-    expect(messagesOf(writePlanPart).slice(3)).toEqual([
+    expect(userTurn).toBe('Make it shorter');
+    expect(writePlanScript.mock.calls[0][2]).toEqual([
       ...priorTurns,
-      { role: 'user', content: '{"feedback":"Make it shorter"}' },
+      { role: 'user', content: 'Make it shorter' },
     ]);
   });
 });
 
 describe('ContentPlanGenerator.writeVideoSet: a brand with no facts and no direction', () => {
-  it('writes with the default length and a brand context of only the name and the language', async () => {
-    const { generator, writePlanPart } = build({
+  it('sends the exact same standalone single user-role prompt without brand context', async () => {
+    const { generator, writePlanScript } = build({
       slideCount: 0,
-      videos: [{ ref: 'v1', ...video('T', [beat(1), beat(2), beat(3)]) }],
+      ...video('T', [beat(1), beat(2), beat(3)]),
     });
     const { userTurn } = await generator.writeVideoSet({
       orgId: 'org-1',
@@ -792,14 +864,14 @@ describe('ContentPlanGenerator.writeVideoSet: a brand with no facts and no direc
       clarifications: [],
       userEditedBrief: null,
       count: 1,
-      countFixed: false,
+      countFixed: true,
       turns: [] as ChatTurn[],
       feedback: null,
     });
-    expect(JSON.parse(userTurn).videoSeconds).toBe(60);
-    expect(messagesOf(writePlanPart)[1].content).toBe(
-      brandContextMessage({ name: 'Bakery', locale: 'en', facts: null, direction: null })
-    );
+    expect(userTurn).toBe(buildScriptPrompt('Idea'));
+    expect(writePlanScript.mock.calls[0][2]).toEqual([
+      { role: 'user', content: userTurn },
+    ]);
   });
 });
 

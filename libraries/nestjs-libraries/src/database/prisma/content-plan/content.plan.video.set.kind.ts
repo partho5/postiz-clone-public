@@ -80,8 +80,8 @@ export class VideoSetSessionKind implements PlanSessionKind {
     await this.assertDate(plan.id, today, date, 'date');
     const stored: PlanVideoSetOptions = {
       date,
-      count: body.count ?? 1,
-      countSet: body.count !== undefined,
+      count: 1,
+      countSet: true,
     };
     return { ...stored };
   }

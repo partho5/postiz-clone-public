@@ -35,7 +35,6 @@ import { UPCOMING_KEY } from '@gitroom/frontend/components/content-plan/use.plan
 import {
   PlanAnswer,
   PlanSessionRoundView,
-  PlanVideoSetOptions,
   PlanVideoSetView,
   PlanWeekView,
 } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
@@ -81,9 +80,8 @@ const PlanInstantModal: FC<{
   const autoStarted = useRef<string | null>(null);
   const lastFeedback = useRef('');
 
-  const options = live?.options as unknown as PlanVideoSetOptions | null | undefined;
   const proposal = live?.proposal as PlanVideoSetView | null | undefined;
-  const count = proposal?.videos.length ?? options?.count ?? 1;
+  const count = proposal?.videos.length ?? 1;
   const round = live?.round ?? null;
   const rounds = useMemo(() => {
     const all = live?.rounds ?? [];
@@ -261,7 +259,7 @@ const PlanInstantModal: FC<{
           'If you change this, your video script will change.'
         )}
         resultLabel={
-          (options?.count ?? 1) === 1
+          count === 1
             ? t('plan_instant_show_one', 'Create my video script')
             : t('plan_instant_show_other', 'Create my video scripts')
         }

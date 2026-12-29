@@ -302,12 +302,12 @@ describe('video set session kind', () => {
   });
 
   describe('start', () => {
-    it('defaults to today and one video, asks the first round on the video-set frame and its own wording, and stores the options', async () => {
+    it('defaults to today and one fixed video, asks the first round on the video-set frame and its own wording, and stores the options', async () => {
       const { view, generator, sessions } = await started();
       expect(view).toMatchObject({
         kind: 'video_set',
         status: 'ASKING',
-        options: { date: TODAY, count: 1, countSet: false },
+        options: { date: TODAY, count: 1, countSet: true },
         summary: 'A video about our new sourdough loaf',
         busy: null,
       });
@@ -316,16 +316,15 @@ describe('video set session kind', () => {
       const [frame, input, hints] = generator.chatRound.mock.calls[0];
       expect(frame).toBe('planner.frame.video_set_round');
       expect(hints).toBe(VIDEO_SET_ROUND_FIELD_HINTS);
-      // a count the owner did not choose is not told to the AI, so it may ask about it
-      expect(input.newUserTurn).toBe(stableJson({ sourceText: 'Show our new loaf' }));
+      expect(input.newUserTurn).toBe(stableJson({ sourceText: 'Show our new loaf', videoCount: 1 }));
       expect(sessions.sessions[0]).toMatchObject({ planId: 'plan-1', organizationId: ORG });
     });
 
-    it('tells the first round the count the owner chose, so it never asks about it', async () => {
+    it('keeps count fixed to 1 even when a client sends a higher count', async () => {
       const { view, generator } = await started({ count: 3, date: addDays(TODAY, 2) });
-      expect(view.options).toEqual({ date: addDays(TODAY, 2), count: 3, countSet: true });
+      expect(view.options).toEqual({ date: addDays(TODAY, 2), count: 1, countSet: true });
       expect(generator.chatRound.mock.calls[0][1].newUserTurn).toBe(
-        stableJson({ sourceText: 'Show our new loaf', videoCount: 3 })
+        stableJson({ sourceText: 'Show our new loaf', videoCount: 1 })
       );
     });
 
@@ -391,7 +390,7 @@ describe('video set session kind', () => {
         originalIdea: 'Show our new loaf',
         clarifications: [],
         userEditedBrief: null,
-        count: 3,
+        count: 1,
         countFixed: true,
         turns: [],
         feedback: null,
@@ -404,18 +403,15 @@ describe('video set session kind', () => {
       expect(done.status).toBe('PROPOSED');
       expect(done.proposalVersion).toBe(1);
       expect(done.proposal).toEqual({
-        videos: [0, 1, 2].map((index) => ({ ...written(index), date: addDays(TODAY, index) })),
+        videos: [{ ...written(0), date: TODAY }],
       });
     });
 
-    it('starts the dates on the chosen date and holds the last ones on the end of the plan', async () => {
+    it('starts the date on the chosen date even when a client sends a higher count', async () => {
       const { service } = await proposed({ count: 4, date: addDays(TODAY, 3) });
       const { proposal } = await service.view(org, 'session-1');
       expect((proposal as any).videos.map((video: any) => video.date)).toEqual([
         addDays(TODAY, 3),
-        PLAN_END,
-        PLAN_END,
-        PLAN_END,
       ]);
     });
 
@@ -439,7 +435,7 @@ describe('video set session kind', () => {
       await service.buildProposal('session-1', null);
       expect(generator.writeVideoSet.mock.calls[0][0]).toMatchObject({
         count: 1,
-        countFixed: false,
+        countFixed: true,
         clarifications: [{ round: 1, question: 'How many?', answer: 'Three' }],
         userEditedBrief: null,
       });
@@ -565,7 +561,11 @@ describe('video set session kind', () => {
 
   describe('confirm', () => {
     it('adds each video as a planned instant idea linked to the session, with the owner\'s date edits, and ends the session', async () => {
-      const { service, repository } = await proposed({ count: 3 });
+      const { service, repository, sessions } = await proposed();
+      // Simulate a legacy multi-video proposal stored before single-video enforcement so confirm edits still stay covered.
+      sessions.sessions[0].proposal = {
+        videos: [0, 1, 2].map((index) => ({ ...written(index), date: addDays(TODAY, index) })),
+      };
       const view = await service.confirm(org, 'session-1', {
         proposalVersion: 1,
         edits: { dates: [{ ref: 'v2', date: addDays(TODAY, 4) }] },
@@ -589,9 +589,9 @@ describe('video set session kind', () => {
     });
 
     it('confirms without edits on the proposed dates', async () => {
-      const { service, repository } = await proposed({ count: 2 });
+      const { service, repository } = await proposed();
       await service.confirm(org, 'session-1', { proposalVersion: 1 });
-      expect(repository.instants.map((row) => row.date)).toEqual([TODAY, addDays(TODAY, 1)]);
+      expect(repository.instants.map((row) => row.date)).toEqual([TODAY]);
     });
 
     it('refuses a date outside today to the plan end, an unknown or repeated ref, and leaves the session proposed and free', async () => {
@@ -632,19 +632,18 @@ describe('video set session kind', () => {
   });
 
   describe('the week', () => {
-    it('shows the confirmed videos in the web week and the phone week on their dates, as instant ideas', async () => {
-      const { service, plans, repository } = await proposed({ count: 2, date: addDays(TODAY, 1) });
+    it('shows the confirmed video in the web week and the phone week on its date, as an instant idea', async () => {
+      const { service, plans, repository } = await proposed({ date: addDays(TODAY, 1) });
       await service.confirm(org, 'session-1', { proposalVersion: 1 });
-      const [first, second] = repository.instants;
+      const [first] = repository.instants;
       const phone = await plans.phoneWeek(org);
       const instant = phone.week?.days.filter((day) => day.kind === 'INSTANT_IDEA');
       expect(instant?.map((day) => [day.id, day.date, day.title, day.status])).toEqual([
         [first.id, addDays(TODAY, 1), 'Video 1', 'PLANNED'],
-        [second.id, addDays(TODAY, 2), 'Video 2', 'PLANNED'],
       ]);
       expect(instant?.[0]).toMatchObject({ dayIndex: null, angle: null, beats: written(0).beats, closingLine: 'bye' });
       const web = await plans.currentWeek(org);
-      expect(web?.days.filter((day) => day.kind === 'INSTANT_IDEA').map((day) => day.id)).toEqual([first.id, second.id]);
+      expect(web?.days.filter((day) => day.kind === 'INSTANT_IDEA').map((day) => day.id)).toEqual([first.id]);
       expect(web?.days.every((day, index, all) => index === 0 || all[index - 1].date <= day.date)).toBe(true);
     });
 

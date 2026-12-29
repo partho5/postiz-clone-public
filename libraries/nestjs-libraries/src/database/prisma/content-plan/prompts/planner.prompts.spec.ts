@@ -1,10 +1,14 @@
 // Content plan: the prompt list the generator reads. Pure, needs no database.
 import {
   ANGLE_HINTS,
+  buildScriptPrompt,
+  formatVideoSetUserInput,
   PLANNER_MODEL,
   PLANNER_PROMPTS,
   PLANNER_RULES,
   PlannerPromptKey,
+  SCRIPT_EFFORT,
+  SCRIPT_MODEL,
   VIDEO_SCRIPT_RULES,
 } from './index';
 
@@ -74,6 +78,27 @@ describe('content plan prompts', () => {
     expect(body).toContain('Always ask questions');
     expect(body).toContain('Keep every instruction the person wrote');
     expect(body).toContain('`readyForPlan` is always true');
+    expect(body).toContain('never ask how many');
+  });
+
+  it('uses Claude Haiku 5.5 at high effort with the standalone user prompt and raw input last', () => {
+    expect(SCRIPT_MODEL).toBe('claude-haiku-5-5');
+    expect(SCRIPT_EFFORT).toBe('high');
+    const prompt = buildScriptPrompt('Why coffee tastes bitter');
+    expect(prompt).toContain('no emoji . no em dash.');
+    expect(prompt).not.toContain('markdown output.');
+    expect(prompt.endsWith('Raw user input:\n\nWhy coffee tastes bitter')).toBe(true);
+    expect(formatVideoSetUserInput({ originalIdea: 'Pure idea' })).toBe('Pure idea');
+    expect(
+      formatVideoSetUserInput({
+        originalIdea: 'Pure idea',
+        clarifications: [{ round: 1, question: 'Who?', answer: 'Beginners', fromUserText: true }],
+        userEditedBrief: 'Keep it calm',
+      })
+    ).toBe(
+      'Pure idea\n\nQuestions and answers:\n- [Round 1] Who?: Beginners (user typed)\n\nUser edited notes:\nKeep it calm\n\nPriority if parts disagree: User edited notes override Questions and answers; later rounds and user-typed answers override the initial text.'
+    );
+    expect(PLANNER_PROMPTS['planner.frame.outline'].body).toContain('excludeTitles');
   });
 
   it('adds the angle hints to the outline, week and day frames only', () => {

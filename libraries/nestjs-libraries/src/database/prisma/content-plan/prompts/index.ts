@@ -22,6 +22,7 @@ export * from './proposal.prompts';
 export * from './weekly.prompts';
 export * from './instant.prompts';
 export * from './video-set.prompts';
+export * from './script.prompts';
 
 export const PLANNER_MODEL = 'muse-spark-1.3';
 

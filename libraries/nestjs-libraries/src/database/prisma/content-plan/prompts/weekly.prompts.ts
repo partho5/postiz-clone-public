@@ -24,8 +24,8 @@ complete phrase (never cut off), is not a sentence of the script, does not copy 
 most \`titleMaxChars\` characters. With
 one slot the title carries the
 whole idea. With a few slots each video stands on its own (never "part 2" or "next time"). With many slots the
-videos build on each other. No two titles repeat each other. Never state a fact, number or claim the owner did not
-give.`;
+videos build on each other. No two titles repeat each other. When \`excludeTitles\` is present, every new title must
+differ from all of them. Never state a fact, number or claim the owner did not give.`;
 
 export const WEEK_FRAME = `You write one week of short videos for the owner's business. You get the week idea, the cluster problem,
 \`videosPerWeek\`, \`videoSeconds\`, \`beatsCount\`, \`maxWords\`, \`maxWordsPerBeat\`, \`titleMaxChars\`, the slots (each with an angle, and sometimes a \`carried\`

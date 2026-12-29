@@ -308,6 +308,10 @@ const build = (videosPerWeek = 3) => {
       ideas: input.weeks.map((_: any, index: number) => `Idea ${index}`),
       usage: { prompt: 1, cached: 0, completion: 1 },
     })),
+    writeOutline: jest.fn(async (input: any) => ({
+      titles: input.angles.map((angle: string, index: number) => `Topic ${index} ${angle}`),
+      usage: { prompt: 1, cached: 0, completion: 1 },
+    })),
   };
   const spend = jest.fn((_request: any, run: () => Promise<unknown>) => run());
   const service = new ContentPlanService(
@@ -627,7 +631,15 @@ describe('ContentPlanService weekly engine', () => {
       const input = generator.writeDay.mock.calls[0][0];
       expect(['problem', 'mistake', 'story']).not.toContain(input.slot.angle);
       expect(input.slot.dayIndex).toBe(2);
+      expect(input.slot.outlineTitle).toBe(`Topic 0 ${input.slot.angle}`);
       expect(input.videosPerWeek).toBe(3);
+      expect(generator.writeOutline).toHaveBeenCalledWith(
+        expect.objectContaining({
+          angles: [input.slot.angle],
+          videosPerWeek: 3,
+          excludeTitles: ['Title 0', 'Title 4', 'Title 2'],
+        })
+      );
       expect(input.otherTitles).toEqual(['Title 0', 'Title 4']);
       expect(days[1].title).toBe('New 0');
       expect(days[1].angle).toBe(input.slot.angle);

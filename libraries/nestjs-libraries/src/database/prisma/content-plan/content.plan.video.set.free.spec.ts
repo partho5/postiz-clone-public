@@ -209,7 +209,7 @@ describe('video set without a weekly plan session kind', () => {
       expect(view).toMatchObject({
         kind: 'video_set_free',
         status: 'ASKING',
-        options: { count: 1, countSet: false },
+        options: { count: 1, countSet: true },
         busy: null,
       });
       expect(view.round?.questions).toHaveLength(1);
@@ -219,8 +219,7 @@ describe('video set without a weekly plan session kind', () => {
       const [frame, input, hints] = generator.chatRound.mock.calls[0];
       expect(frame).toBe('planner.frame.video_set_free_round');
       expect(hints).toBe(VIDEO_SET_FREE_ROUND_FIELD_HINTS);
-      // a count the owner did not choose is not told to the AI, so it may ask about it
-      expect(input.newUserTurn).toBe(stableJson({ sourceText: 'Three slides about our new loaf' }));
+      expect(input.newUserTurn).toBe(stableJson({ sourceText: 'Three slides about our new loaf', videoCount: 1 }));
     });
 
     it('saves the round ready for the proposal even when the model said it is not', async () => {
@@ -229,11 +228,11 @@ describe('video set without a weekly plan session kind', () => {
       expect(sessions.roundRows[0].readyForPlan).toBe(true);
     });
 
-    it('ignores a date in the options, and keeps the count the owner chose and tells it to the round', async () => {
+    it('ignores a date in the options, and keeps count fixed at 1 even when a higher count is sent', async () => {
       const { view, generator } = await started({ date: '2026-03-12', count: 3 });
-      expect(view.options).toEqual({ count: 3, countSet: true });
+      expect(view.options).toEqual({ count: 1, countSet: true });
       expect(generator.chatRound.mock.calls[0][1].newUserTurn).toBe(
-        stableJson({ sourceText: 'Three slides about our new loaf', videoCount: 3 })
+        stableJson({ sourceText: 'Three slides about our new loaf', videoCount: 1 })
       );
     });
 
@@ -300,7 +299,7 @@ describe('video set without a weekly plan session kind', () => {
         originalIdea: 'Three slides about our new loaf',
         clarifications: [{ round: 1, question: 'Who is it for?', answer: 'Tourists' }],
         userEditedBrief: null,
-        count: 2,
+        count: 1,
         countFixed: true,
         turns: [],
         feedback: null,
@@ -312,13 +311,13 @@ describe('video set without a weekly plan session kind', () => {
       expect(sessions.sessions[0].planId).toBeNull();
       const done = await service.view(org, 'session-1');
       expect(done.status).toBe('PROPOSED');
-      expect(done.proposal).toEqual({ videos: [written(0), written(1)] });
+      expect(done.proposal).toEqual({ videos: [written(0)] });
       expect((done.proposal as any).videos[0]).not.toHaveProperty('date');
     });
 
-    it('writes one video by default and tells the writer the owner did not fix the count', async () => {
+    it('writes one video by default with count fixed to 1', async () => {
       const { generator } = await proposed();
-      expect(generator.writeVideoSet.mock.calls[0][0]).toMatchObject({ count: 1, countFixed: false });
+      expect(generator.writeVideoSet.mock.calls[0][0]).toMatchObject({ count: 1, countFixed: true });
     });
 
     it('fails the proposal job without a summary', async () => {
