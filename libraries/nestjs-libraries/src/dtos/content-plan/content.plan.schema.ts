@@ -242,6 +242,22 @@ export interface PlanView {
 export const PLAN_SESSION_KIND = 'plan';
 export const PLAN_SESSION_EDIT_KEY = 'editedDirection';
 export type PlanSessionStatus = 'ASKING' | 'PROPOSING' | 'PROPOSED' | 'DONE' | 'DISCARDED';
+// Normalized failure reasons surfaced on a failed instant video proposal/revision (never raw AI text).
+export const PLAN_FAILURE_REASONS = [
+  'refused',
+  'timeout',
+  'rate_limited',
+  'overloaded',
+  'cut_off',
+  'invalid_output',
+  'network',
+  'not_configured',
+  'failed',
+] as const;
+export type PlanFailureReason = (typeof PLAN_FAILURE_REASONS)[number];
+export const isPlanFailureReason = (value: unknown): value is PlanFailureReason =>
+  typeof value === 'string' &&
+  (PLAN_FAILURE_REASONS as readonly string[]).includes(value);
 // One round of a session, as the setup's `PlanRoundView` but with the summary of what the AI understood.
 export interface PlanSessionRoundView {
   id: string;
@@ -263,6 +279,7 @@ export interface PlanSessionView {
   options: Record<string, unknown> | null;
   busy: string | null;
   notice: string | null;
+  noticeReason?: PlanFailureReason;
   round: PlanSessionRoundView | null;
   rounds: PlanSessionRoundView[];
   proposalVersion: number;

@@ -10,10 +10,13 @@ import {
   PLAN_PRIMARY_BUTTON,
   PlanFailed,
   PlanVoiceTextarea,
+  planFailureCanRetry,
+  planFailureMessage,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import { PlanInstantVideo } from '@gitroom/frontend/components/content-plan/plan.instant.video';
 import {
   LIMITS,
+  PlanFailureReason,
   PlanVideoSetVideo,
 } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
 
@@ -30,10 +33,22 @@ export const PlanInstantResult: FC<{
   canEdit: boolean;
   busy: boolean;
   failed: boolean;
+  failureReason?: PlanFailureReason;
   onRetry?: () => void;
   onRevise: (feedback: string) => void;
   onConfirm: (dates: { ref: string; date: string }[]) => void;
-}> = ({ videos, today, planEnd, canEdit, busy, failed, onRetry, onRevise, onConfirm }) => {
+}> = ({
+  videos,
+  today,
+  planEnd,
+  canEdit,
+  busy,
+  failed,
+  failureReason,
+  onRetry,
+  onRevise,
+  onConfirm,
+}) => {
   const t = useT();
   const [dates, setDates] = useState<Record<string, string>>(() =>
     Object.fromEntries(videos.map((video) => [video.ref, video.date]))
@@ -53,8 +68,10 @@ export const PlanInstantResult: FC<{
     <div className="flex flex-col gap-[16px]">
       {failed && (
         <PlanFailed
-          text={t('plan_instant_failed', 'The video could not be written.')}
-          onRetry={canEdit ? onRetry : undefined}
+          text={planFailureMessage(t, failureReason)}
+          onRetry={
+            canEdit && planFailureCanRetry(failureReason) ? onRetry : undefined
+          }
           loading={busy}
         />
       )}

@@ -1,17 +1,33 @@
 // Content plan job: one piece of work the owner or the tick asked for (a proposal, a week, some days, one day or a
 // replan), started with a workflow id that names the job so it cannot run twice.
-import { CancellationScope, proxyActivities } from '@temporalio/workflow';
+import {
+  ApplicationFailure,
+  CancellationScope,
+  proxyActivities,
+} from '@temporalio/workflow';
 import { ContentPlanActivity } from '@gitroom/orchestrator/activities/content.plan.activity';
 import { PlanJob } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.service';
+import type { PlanFailureReason } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
 
-// A job is a few calls to the model that save their result in one write; running it again writes the same thing
+// Inline allowlist so the workflow bundle does not pull NestJS/Zod code into the Temporal sandbox.
+const FAILURE_REASONS: ReadonlySet<string> = new Set([
+  'refused',
+  'timeout',
+  'rate_limited',
+  'overloaded',
+  'cut_off',
+  'invalid_output',
+  'network',
+  'not_configured',
+  'failed',
+]);
+
+// Run each content-plan job at most once: on failure, surface a clear gentle message so the user decides to retry.
 const { contentPlanRunJob } = proxyActivities<ContentPlanActivity>({
   startToCloseTimeout: '10 minute',
   taskQueue: 'main',
   retry: {
-    maximumAttempts: 3,
-    backoffCoefficient: 1,
-    initialInterval: '5 second',
+    maximumAttempts: 1,
   },
 });
 
@@ -27,14 +43,32 @@ const { contentPlanJobFailed } = proxyActivities<ContentPlanActivity>({
   },
 });
 
+const failureReasonOf = (err: unknown): PlanFailureReason | undefined => {
+  const cause = (err as { cause?: unknown } | null)?.cause;
+  const candidate =
+    cause instanceof ApplicationFailure
+      ? cause.type
+      : err instanceof ApplicationFailure
+        ? err.type
+        : undefined;
+  return candidate && FAILURE_REASONS.has(candidate)
+    ? (candidate as PlanFailureReason)
+    : undefined;
+};
+
 // One plan job. A job that fails or is cancelled is closed in a scope that cannot be cancelled, so the plan is never
 // left busy.
 export async function contentPlanJobWorkflow(job: PlanJob) {
   try {
     await contentPlanRunJob(job);
   } catch (err) {
+    const reason = failureReasonOf(err);
     await CancellationScope.nonCancellable(() =>
-      contentPlanJobFailed({ kind: job.kind, id: job.id })
+      contentPlanJobFailed({
+        kind: job.kind,
+        id: job.id,
+        ...(reason ? { reason } : {}),
+      })
     );
   }
 }

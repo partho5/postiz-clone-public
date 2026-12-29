@@ -32,6 +32,7 @@ import {
   ConfirmSessionSchema,
   OpenSessionSchema,
   PlanAnswer,
+  PlanFailureReason,
   PlanQuestion,
   PlanSessionRoundView,
   PlanSessionStatus,
@@ -39,7 +40,29 @@ import {
   ProposeSessionSchema,
   ReviseSessionSchema,
   StartSessionSchema,
+  isPlanFailureReason,
 } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
+
+// Encodes specific failure reasons in the existing `PlanSession.notice` column while keeping wire `notice` at
+// `'proposal_failed'` for older app versions.
+const PROPOSAL_FAILED_PREFIX = 'proposal_failed:';
+
+const encodeProposalNotice = (reason?: PlanFailureReason) =>
+  reason && reason !== 'failed'
+    ? `${PROPOSAL_FAILED_PREFIX}${reason}`
+    : 'proposal_failed';
+
+const decodeNotice = (
+  notice: string | null
+): { notice: string | null; noticeReason?: PlanFailureReason } => {
+  if (!notice?.startsWith(PROPOSAL_FAILED_PREFIX)) {
+    return { notice };
+  }
+  const raw = notice.slice(PROPOSAL_FAILED_PREFIX.length);
+  return isPlanFailureReason(raw) && raw !== 'failed'
+    ? { notice: 'proposal_failed', noticeReason: raw }
+    : { notice: 'proposal_failed' };
+};
 
 // The statuses in which the owner may still answer a round.
 const ANSWERABLE: string[] = ['ASKING', 'PROPOSED'];
@@ -417,14 +440,14 @@ export class ContentPlanSessionService {
   }
 
   // The failure path of a proposal or revise job: the session is free again, back where it was (asking, or proposed
-  // with the proposal it had), and the owner is told it did not work.
-  async sessionFailed(sessionId: string) {
+  // with the proposal it had), and the owner is told why it did not work.
+  async sessionFailed(sessionId: string, reason?: PlanFailureReason) {
     const session = await this._sessionRepository.findWithOrganization(sessionId);
     if (!session) {
       return;
     }
     await this._sessionRepository.release(session.id, {
-      notice: 'proposal_failed',
+      notice: encodeProposalNotice(reason),
       ...(session.status === 'PROPOSING'
         ? { status: session.proposal ? 'PROPOSED' : 'ASKING' }
         : {}),
@@ -531,6 +554,7 @@ export class ContentPlanSessionService {
         readyForPlan: item.readyForPlan,
       })
     );
+    const { notice, noticeReason } = decodeNotice(session.notice);
     return {
       id: session.id,
       kind: session.kind,
@@ -540,7 +564,8 @@ export class ContentPlanSessionService {
       summary: session.summary,
       options: (session.options as Record<string, unknown> | null) ?? null,
       busy: session.busy,
-      notice: session.notice,
+      notice,
+      ...(noticeReason ? { noticeReason } : {}),
       round: views[views.length - 1] ?? null,
       rounds: views,
       proposalVersion: session.proposalVersion,

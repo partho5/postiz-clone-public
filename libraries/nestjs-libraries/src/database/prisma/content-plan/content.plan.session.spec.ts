@@ -910,6 +910,23 @@ describe('ContentPlanSessionService failure path', () => {
     expect(ctx.repository.sessions[0]).toMatchObject({ status: 'DISCARDED', busy: null });
     await expect(ctx.service.sessionFailed('nope')).resolves.toBeUndefined();
   });
+
+  it('stores proposal_failed:<reason> in notice and decodes backwards-compatibly in view()', async () => {
+    const ctx = await withRound(build());
+    await ctx.service.propose(org(), 'session-1', { summary: 's' });
+    await ctx.service.sessionFailed('session-1', 'refused');
+    expect(ctx.repository.sessions[0].notice).toBe('proposal_failed:refused');
+    const view = await ctx.service.view(org(), 'session-1');
+    expect(view.notice).toBe('proposal_failed');
+    expect(view.noticeReason).toBe('refused');
+
+    await ctx.service.propose(org(), 'session-1', { summary: 's' });
+    await ctx.service.sessionFailed('session-1', 'failed');
+    expect(ctx.repository.sessions[0].notice).toBe('proposal_failed');
+    const generic = await ctx.service.view(org(), 'session-1');
+    expect(generic.notice).toBe('proposal_failed');
+    expect(generic.noticeReason).toBeUndefined();
+  });
 });
 
 // A kind that has no weekly plan and asks exactly one round (TSS-01); registered next to the `test` kind.

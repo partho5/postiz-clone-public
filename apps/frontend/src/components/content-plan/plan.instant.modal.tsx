@@ -16,6 +16,8 @@ import {
   PlanFailed,
   PlanThinking,
   planDate,
+  planFailureCanRetry,
+  planFailureMessage,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import {
   PlanInstantIdea,
@@ -240,6 +242,8 @@ const PlanInstantModal: FC<{
       isLatest &&
       live.status === 'ASKING' &&
       (live.notice === 'proposal_failed' || autoFailed === live.id);
+    const failureReason =
+      live.notice === 'proposal_failed' ? live.noticeReason : undefined;
     return (
       <PlanRoundForm
         round={item}
@@ -274,10 +278,12 @@ const PlanInstantModal: FC<{
         failure={
           failed ? (
             <PlanFailed
-              text={t('plan_instant_failed', 'The video could not be written.')}
+              text={planFailureMessage(t, failureReason)}
               loading={busy}
               onRetry={
-                live.canEdit ? () => propose(item.summary) : undefined
+                live.canEdit && planFailureCanRetry(failureReason)
+                  ? () => propose(item.summary)
+                  : undefined
               }
             />
           ) : undefined
@@ -331,6 +337,11 @@ const PlanInstantModal: FC<{
                     canEdit={live.canEdit}
                     busy={busy}
                     failed={live.notice === 'proposal_failed'}
+                    failureReason={
+                      live.notice === 'proposal_failed'
+                        ? live.noticeReason
+                        : undefined
+                    }
                     onRetry={
                       lastFeedback.current
                         ? () => revise(lastFeedback.current)

@@ -46,6 +46,7 @@ import {
   MAX_ANSWER_OPTIONS,
   MAX_INSTANT_BEATS,
   PlanBeat,
+  PlanFailureReason,
   PlanFacts,
   PlanQuestion,
   VIDEO_SECONDS,
@@ -62,11 +63,79 @@ export class PlanNotConfigured extends Error {
 
 // One AI call failed or answered something unusable. The job that made the call decides whether to try again.
 export class PlanAiFailed extends Error {
-  constructor(message = 'The content planner could not write this') {
+  constructor(
+    message = 'The content planner could not write this',
+    public readonly reason: PlanFailureReason = 'failed'
+  ) {
     super(message);
     this.name = 'PlanAiFailed';
   }
 }
+
+// Classifies an Anthropic SDK / abort error into a normalized user-facing failure reason.
+// Checks timeout before generic APIConnectionError because APIConnectionTimeoutError extends APIConnectionError.
+const classifyScriptError = (error: unknown): PlanFailureReason => {
+  const errName = (error as { name?: string } | null)?.name;
+  if (
+    (typeof Anthropic.APIConnectionTimeoutError === 'function' &&
+      error instanceof Anthropic.APIConnectionTimeoutError) ||
+    errName === 'APIConnectionTimeoutError' ||
+    errName === 'AbortError'
+  ) {
+    return 'timeout';
+  }
+  if (
+    typeof Anthropic.APIError === 'function' &&
+    error instanceof Anthropic.APIError
+  ) {
+    if (error.status === 429) {
+      return 'rate_limited';
+    }
+    if (
+      error.status === 500 ||
+      error.status === 502 ||
+      error.status === 503 ||
+      error.status === 504 ||
+      error.status === 529
+    ) {
+      return 'overloaded';
+    }
+    return 'failed';
+  }
+  if (
+    (typeof Anthropic.APIConnectionError === 'function' &&
+      error instanceof Anthropic.APIConnectionError) ||
+    errName === 'APIConnectionError'
+  ) {
+    return 'network';
+  }
+  return 'failed';
+};
+
+// Maps a non-usable Anthropic `stop_reason` / parse error into a normalized failure reason.
+const classifyStopReason = (
+  stopReason: string | null | undefined,
+  parseReason?: string
+): PlanFailureReason => {
+  if (stopReason === 'refusal') {
+    return 'refused';
+  }
+  if (
+    stopReason === 'max_tokens' ||
+    stopReason === 'model_context_window_exceeded'
+  ) {
+    return 'cut_off';
+  }
+  if (
+    !stopReason ||
+    parseReason === 'invalid json' ||
+    parseReason === 'schema mismatch' ||
+    parseReason === 'no stop reason'
+  ) {
+    return 'invalid_output';
+  }
+  return 'failed';
+};
 
 // The most questions of a setup round, options of a question and beats of a video.
 const MAX_QUESTIONS = 4;
@@ -790,12 +859,13 @@ export class ContentPlanGenerator {
         );
         throw new PlanNotConfigured();
       }
+      const reason = classifyScriptError(error);
       this._logger.warn(
-        `content plan: script call failed key=${key} org=${orgId} status=${
+        `content plan: script call failed key=${key} org=${orgId} reason=${reason} status=${
           status ?? 'none'
         } error=${(error as Error)?.name ?? 'unknown'}`
       );
-      throw new PlanAiFailed();
+      throw new PlanAiFailed(undefined, reason);
     }
     const { usage } = answer;
     await this._aiCost?.record(
@@ -821,10 +891,11 @@ export class ContentPlanGenerator {
       `content plan tokens key=${key} org=${orgId} model=${SCRIPT_MODEL} prompt=${usage.prompt} cached=${usage.cached} completion=${usage.completion}`
     );
     if (!answer.data) {
+      const reason = classifyStopReason(answer.stopReason, answer.parseReason);
       this._logger.warn(
-        `content plan: unusable script answer key=${key} org=${orgId} model=${SCRIPT_MODEL}`
+        `content plan: unusable script answer key=${key} org=${orgId} model=${SCRIPT_MODEL} reason=${reason} stopReason=${answer.stopReason ?? 'none'}`
       );
-      throw new PlanAiFailed();
+      throw new PlanAiFailed(undefined, reason);
     }
     return { data: answer.data, text: answer.text, usage };
   }
@@ -862,7 +933,7 @@ export class ContentPlanGenerator {
       this._logger.warn(
         `content plan: tidied script rejected titleEmpty=${!title} usableBeats=${beats.length} minBeats=${limits.min}`
       );
-      throw new PlanAiFailed();
+      throw new PlanAiFailed(undefined, 'invalid_output');
     }
     return {
       title,

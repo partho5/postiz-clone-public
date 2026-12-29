@@ -148,7 +148,14 @@ export class AnthropicService implements EditLlmClient {
     effort: EditLlmEffort,
     messages: PlanScriptTurn[],
     options?: { cachePrefix?: string; signal?: AbortSignal }
-  ): Promise<{ data: PlanScriptDraft | null; text: string; usage: PlanScriptUsage }> {
+  ): Promise<{
+    data: PlanScriptDraft | null;
+    text: string;
+    usage: PlanScriptUsage;
+    stopReason: string | null;
+    refusalCategory: string | null;
+    parseReason?: string;
+  }> {
     const cachePrefix = options?.cachePrefix;
     const apiMessages = messages.map((message, index) => {
       if (
@@ -182,7 +189,8 @@ export class AnthropicService implements EditLlmClient {
       },
       {
         timeout: SCRIPT_TIMEOUT_MS,
-        maxRetries: 1,
+        // Single attempt only: if a script call fails, surface a clear message so the user decides whether to retry.
+        maxRetries: 0,
         signal: options?.signal,
         headers: { 'anthropic-version': TEXT_API_VERSION },
       }
@@ -192,10 +200,13 @@ export class AnthropicService implements EditLlmClient {
       .join('');
     const cached = response.usage.cache_read_input_tokens ?? 0;
     const written = response.usage.cache_creation_input_tokens ?? 0;
-    const parsed = readAnswer(response.stop_reason, text, PlanScriptSchema);
+    const stopReason = response.stop_reason ?? null;
+    const refusalCategory = response.stop_details?.category ?? null;
+    const parsed = readAnswer(stopReason, text, PlanScriptSchema);
     if (!parsed.data) {
+      const categoryTag = refusalCategory ? ` category=${refusalCategory}` : '';
       this._logger.warn(
-        `A plan script answered without a usable result (${parsed.reason ?? 'unknown'})`
+        `A plan script answered without a usable result (${parsed.reason ?? 'unknown'}${categoryTag})`
       );
     }
     return {
@@ -206,6 +217,9 @@ export class AnthropicService implements EditLlmClient {
         cached,
         completion: response.usage.output_tokens,
       },
+      stopReason,
+      refusalCategory,
+      ...(parsed.reason ? { parseReason: parsed.reason } : {}),
     };
   }
 

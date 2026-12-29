@@ -907,3 +907,78 @@ describe('AI cost ledger (TCL-03): the content plan', () => {
     expect(aiCost.record.mock.calls[0][2][0]).toMatchObject({ ok: false, estimated: true });
   });
 });
+
+describe('ContentPlanGenerator: normalized script failure reasons', () => {
+  const input = () => ({
+    orgId: 'org-1',
+    name: 'Bakery',
+    locale: 'en',
+    direction: null,
+    facts: null,
+    originalIdea: 'Idea',
+    clarifications: [],
+    userEditedBrief: null,
+    count: 1,
+    countFixed: true,
+    turns: [] as ChatTurn[],
+    feedback: null,
+  });
+
+  it.each([
+    ['refusal', 'refusal', 'refused'],
+    ['max_tokens', 'max_tokens', 'cut_off'],
+    ['model_context_window_exceeded', 'model_context_window_exceeded', 'cut_off'],
+    ['end_turn', 'invalid json', 'invalid_output'],
+    ['end_turn', 'schema mismatch', 'invalid_output'],
+    [null, 'no stop reason', 'invalid_output'],
+  ] as const)(
+    'maps stopReason=%s parseReason=%s to %s',
+    async (stopReason, parseReason, expected) => {
+      const { generator } = build(() =>
+        Promise.resolve({
+          data: null,
+          text: '',
+          usage: { prompt: 10, cached: 0, completion: 0 },
+          stopReason,
+          refusalCategory: stopReason === 'refusal' ? 'cyber' : null,
+          parseReason,
+        })
+      );
+      await expect(generator.writeVideoSet(input())).rejects.toMatchObject({
+        name: 'PlanAiFailed',
+        reason: expected,
+      });
+    }
+  );
+
+  it('maps timeout, rate limit, overloaded, and connection errors', async () => {
+    const timeoutErr = Object.assign(new Error('timeout'), { name: 'APIConnectionTimeoutError' });
+    const abortErr = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const networkErr = Object.assign(new Error('conn'), { name: 'APIConnectionError' });
+
+    const rateErr = new Anthropic.APIError(429, undefined, 'rate', new Headers());
+    const overloadErr = new Anthropic.APIError(529, undefined, 'overloaded', new Headers());
+
+    for (const [err, expected] of [
+      [timeoutErr, 'timeout'],
+      [abortErr, 'timeout'],
+      [networkErr, 'network'],
+      [rateErr, 'rate_limited'],
+      [overloadErr, 'overloaded'],
+    ] as const) {
+      const { generator } = build(() => Promise.reject(err));
+      await expect(generator.writeVideoSet(input())).rejects.toMatchObject({
+        name: 'PlanAiFailed',
+        reason: expected,
+      });
+    }
+  });
+
+  it('maps tidyVideo rejection to invalid_output', async () => {
+    const { generator } = build({ slideCount: 0, title: '', why: '', beats: [], closingLine: '' });
+    await expect(generator.writeVideoSet(input())).rejects.toMatchObject({
+      name: 'PlanAiFailed',
+      reason: 'invalid_output',
+    });
+  });
+});

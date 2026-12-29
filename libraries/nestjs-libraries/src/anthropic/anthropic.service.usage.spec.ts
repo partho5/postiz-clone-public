@@ -280,3 +280,49 @@ describe('AI edit flow v2: AnthropicService.askText', () => {
     expect(usage.map((u) => u.ok)).toEqual([false, false]);
   });
 });
+
+describe('content-plan: AnthropicService.writePlanScript', () => {
+  const prevKey = process.env.ANTHROPIC_API_KEY;
+  beforeEach(() => {
+    mockCreate.mockReset();
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+  });
+  afterAll(() => {
+    process.env.ANTHROPIC_API_KEY = prevKey;
+  });
+
+  it('uses maxRetries=0 and returns stopReason and refusalCategory on refusal', async () => {
+    mockCreate.mockResolvedValueOnce(
+      response('', {
+        stop_reason: 'refusal',
+        stop_details: { category: 'cyber', explanation: 'internal detail' },
+      })
+    );
+
+    const out = await new AnthropicService().writePlanScript('claude-haiku-5-5', 'high', [
+      { role: 'user', content: 'prefix\n\nRaw user input:\n\ntopic' },
+    ]);
+
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockCreate.mock.calls[0][1]).toMatchObject({ maxRetries: 0 });
+    expect(out.data).toBeNull();
+    expect(out.stopReason).toBe('refusal');
+    expect(out.refusalCategory).toBe('cyber');
+    expect(out.parseReason).toBe('refusal');
+  });
+
+  it('reports invalid json and max_tokens stop reasons clearly', async () => {
+    mockCreate.mockResolvedValueOnce(response('not json'));
+    mockCreate.mockResolvedValueOnce(response('{"title":', { stop_reason: 'max_tokens' }));
+
+    const badJson = await new AnthropicService().writePlanScript('claude-haiku-5-5', 'high', [
+      { role: 'user', content: 'topic' },
+    ]);
+    const cutOff = await new AnthropicService().writePlanScript('claude-haiku-5-5', 'high', [
+      { role: 'user', content: 'topic' },
+    ]);
+
+    expect(badJson).toMatchObject({ data: null, stopReason: 'end_turn', parseReason: 'invalid json' });
+    expect(cutOff).toMatchObject({ data: null, stopReason: 'max_tokens', parseReason: 'max_tokens' });
+  });
+});

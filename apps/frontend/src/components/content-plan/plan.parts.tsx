@@ -14,6 +14,7 @@ import Spinner from '@gitroom/frontend/components/layout/loading';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useVoiceDictation } from '@gitroom/frontend/components/content-plan/use.voice.dictation';
 import { PlanVoiceControls } from '@gitroom/frontend/components/content-plan/plan.voice.controls';
+import { PlanFailureReason } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
 
 // The date `days` after a YYYY-MM-DD date, as YYYY-MM-DD.
 export const planAddDays = (date: string, days: number) => {
@@ -302,6 +303,65 @@ export const PlanThinking: FC<{ kind?: 'start' | 'round' | 'proposal' | 'video' 
       </div>
     </div>
   );
+};
+
+// Whether showing a "Try again" button makes sense for this failure reason (editing text or waiting is needed for
+// safety refusals and unconfigured servers).
+export const planFailureCanRetry = (reason?: PlanFailureReason) =>
+  reason !== 'refused' && reason !== 'not_configured';
+
+// Plain, calm user-facing sentence for each normalized script failure reason (never raw AI text).
+export const planFailureMessage = (
+  t: (key: string, defaultValue: string) => string,
+  reason?: PlanFailureReason
+) => {
+  switch (reason) {
+    case 'refused':
+      return t(
+        'plan_instant_failed_refused',
+        "We can't write a script for this topic due to safety or policy guidelines. Please rephrase your idea and try again."
+      );
+    case 'timeout':
+      return t(
+        'plan_instant_failed_timeout',
+        'Writing took too long. Please try again.'
+      );
+    case 'rate_limited':
+      return t(
+        'plan_instant_failed_rate_limited',
+        'The AI writer is busy right now. Please wait a moment and try again.'
+      );
+    case 'overloaded':
+      return t(
+        'plan_instant_failed_overloaded',
+        'The AI writer is temporarily unavailable. Please try again in a minute.'
+      );
+    case 'cut_off':
+      return t(
+        'plan_instant_failed_cut_off',
+        'The script got cut off because it was too long. Try asking for fewer slides or a shorter idea, then try again.'
+      );
+    case 'invalid_output':
+      return t(
+        'plan_instant_failed_invalid_output',
+        'The AI returned an incomplete script. Please try again.'
+      );
+    case 'network':
+      return t(
+        'plan_instant_failed_network',
+        'Could not reach the AI writer. Please try again.'
+      );
+    case 'not_configured':
+      return t(
+        'plan_instant_failed_not_configured',
+        'Script writing is temporarily unavailable. Please try again later.'
+      );
+    default:
+      return t(
+        'plan_instant_failed',
+        'Could not write the video right now. Please try again.'
+      );
+  }
 };
 
 // The one quiet line shown when the AI could not finish, with the button that asks again.
