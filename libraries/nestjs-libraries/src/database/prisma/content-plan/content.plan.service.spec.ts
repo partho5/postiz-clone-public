@@ -1002,3 +1002,23 @@ describe('ContentPlanController', () => {
     expect(sessions.open).toHaveBeenCalledWith(user, { kind: 'video_set' });
   });
 });
+
+describe('ContentPlanService aiError', () => {
+  it('includes normalized reason on 502 PLAN_AI_FAILED and omits generic failed', () => {
+    const { service } = build();
+    const refused = service.aiError(new PlanAiFailed('no', 'refused')) as any;
+    expect(refused.getStatus()).toBe(502);
+    expect(refused.getResponse()).toEqual({
+      statusCode: 502,
+      code: 'PLAN_AI_FAILED',
+      reason: 'refused',
+    });
+
+    const generic = service.aiError(new PlanAiFailed('no', 'failed')) as any;
+    expect(generic.getStatus()).toBe(502);
+    expect(generic.getResponse()).toEqual({
+      statusCode: 502,
+      code: 'PLAN_AI_FAILED',
+    });
+  });
+});

@@ -1,19 +1,17 @@
 // Content plan generator: every AI call of the content plan (setup rounds, plan structure, week ideas, outlines, a
-// week of videos, one video) through the Meta chat client, and nothing else: no database, no credits. Each call sends
-// the messages in one fixed order (rules, brand context, frame, then the task) so Meta's prompt cache can match the
-// shared start; the answers are validated, tidied and clamped to the limits here. All prompt text lives in
-// `prompts/`; this file only imports it. The angle of a video comes from its slot, never from the model.
+// week of videos, one video) through Claude (Anthropic), and nothing else: no database, no credits. Planning calls
+// send the shared rules, frame, and brand context with Anthropic prompt caching; script calls use the single user-role
+// standalone prompt. Answers are validated, tidied and clamped to the limits here. All prompt text lives in `prompts/`;
+// this file only imports it. The angle of a video comes from its slot, never from the model.
 import { Injectable, Logger } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
-import OpenAI from 'openai';
-import { z } from 'zod';
+import { z } from 'zod/v4';
 import {
   AnthropicService,
   PlanScriptDraft,
   PlanScriptTurn,
 } from '@gitroom/nestjs-libraries/anthropic/anthropic.service';
 import {
-  MuseChatService,
   ChatTurn,
   PlanUsage,
 } from '@gitroom/nestjs-libraries/muse/muse.chat.service';
@@ -71,6 +69,22 @@ export class PlanAiFailed extends Error {
     this.name = 'PlanAiFailed';
   }
 }
+
+// Safe, non-PII API error subtype (never user text) for diagnostics on HTTP 4xx/5xx failures.
+const apiErrorTypeOf = (error: unknown): string => {
+  if (!(typeof Anthropic.APIError === 'function' && error instanceof Anthropic.APIError)) {
+    return 'none';
+  }
+  const body = (error as { error?: { type?: unknown; error?: { type?: unknown } } }).error;
+  const nested = body?.error?.type;
+  if (typeof nested === 'string' && nested.trim()) {
+    return nested.trim();
+  }
+  if (typeof body?.type === 'string' && body.type.trim() && body.type !== 'error') {
+    return body.type.trim();
+  }
+  return 'none';
+};
 
 // Classifies an Anthropic SDK / abort error into a normalized user-facing failure reason.
 // Checks timeout before generic APIConnectionError because APIConnectionTimeoutError extends APIConnectionError.
@@ -313,46 +327,51 @@ export interface PlanChatRound {
 export class ContentPlanGenerator {
   private readonly _logger = new Logger(ContentPlanGenerator.name);
 
-  // Receives Meta's chat client (setup, rounds, roadmap, outlines), the AI cost ledger (TCL-03: one row per call, also a
-  // failed one), and Anthropic's client for standalone single-prompt script writing (Claude Haiku 5.5, high effort).
+  // Receives the AI cost ledger (TCL-03: one row per call, also a failed one) and Anthropic's client for all
+  // content-plan calls (setup, Q&A rounds, roadmap, outlines, and standalone single-prompt script writing).
   constructor(
-    private _muse: MuseChatService,
     private _aiCost: AiCostService | undefined,
     private _anthropic: AnthropicService
   ) {}
 
-  // One call: the messages in the fixed order (rules, brand context, frame, then the task turns), the answer as
-  // `schema`. Meta refusing the key or the billing is `PlanNotConfigured`; any other failure or an empty answer is
-  // `PlanAiFailed`. Logs ids and numbers only, never a text.
-  private async ask<T extends z.ZodTypeAny>(
+  // One planning call through Claude with ephemeral prompt caching on the shared rules, frame, and brand context.
+  // Anthropic refusing the key or billing is `PlanNotConfigured`; any other failure or unusable answer is
+  // `PlanAiFailed` with a normalized reason. Logs ids and numbers only, never user text.
+  private async ask<T>(
     orgId: string,
     key: PlannerPromptKey,
     brandContext: string,
     task: ChatTurn[],
-    schema: T,
-    name: string
-  ): Promise<{ data: z.infer<T>; text: string; usage: PlanUsage }> {
-    if (!this._muse.configured()) {
+    schema: z.ZodType<T>,
+    _name: string
+  ): Promise<{ data: T; text: string; usage: PlanUsage }> {
+    if (!this._anthropic.configured()) {
       throw new PlanNotConfigured();
     }
     const frame = PLANNER_PROMPTS[key];
-    const messages: ChatTurn[] = [
-      { role: 'developer', content: PLANNER_RULES },
-      { role: 'user', content: brandContext },
-      { role: 'developer', content: frame.body },
-      ...task,
-    ];
+    const turns: PlanScriptTurn[] = task.filter(
+      (turn): turn is PlanScriptTurn =>
+        turn.role === 'user' || turn.role === 'assistant'
+    );
     let answer;
     const startedAt = Date.now();
-    const inputChars = jsonChars(messages);
+    const inputChars = jsonChars([
+      PLANNER_RULES,
+      brandContext,
+      frame.body,
+      ...turns,
+    ]);
     try {
-      answer = await this._muse.writePlanPart(
+      answer = await this._anthropic.writePlanPart(
         PLANNER_MODEL,
         frame.effort,
-        messages,
-        schema,
-        name,
-        `content-plan:${key}`
+        {
+          systemRules: PLANNER_RULES,
+          systemFrame: frame.body,
+          brandContext,
+          turns,
+        },
+        schema
       );
     } catch (error) {
       await this._aiCost?.record(
@@ -362,19 +381,20 @@ export class ContentPlanGenerator {
         { organizationId: orgId }
       );
       const status =
-        error instanceof OpenAI.APIError ? error.status : undefined;
+        error instanceof Anthropic.APIError ? error.status : undefined;
       if (status === 401 || status === 402 || status === 403) {
         this._logger.error(
-          `content plan: Meta key or billing refused status=${status}`
+          `content plan: Anthropic key or billing refused status=${status}`
         );
         throw new PlanNotConfigured();
       }
+      const reason = classifyScriptError(error);
       this._logger.warn(
-        `content plan: call failed key=${key} org=${orgId} status=${
+        `content plan: call failed key=${key} org=${orgId} reason=${reason} status=${
           status ?? 'none'
-        } error=${(error as Error)?.name ?? 'unknown'}`
+        } apiErrorType=${apiErrorTypeOf(error)} error=${(error as Error)?.name ?? 'unknown'}`
       );
-      throw new PlanAiFailed();
+      throw new PlanAiFailed(undefined, reason);
     }
     const { usage } = answer;
     await this._aiCost?.record(
@@ -383,7 +403,6 @@ export class ContentPlanGenerator {
       [
         llmUsage({
           model: PLANNER_MODEL,
-          // Meta's own counts; a count it left out (0) is estimated from the characters
           reported: {
             ...(usage.prompt ? { prompt_tokens: usage.prompt } : {}),
             ...(usage.completion ? { completion_tokens: usage.completion } : {}),
@@ -398,12 +417,16 @@ export class ContentPlanGenerator {
       { organizationId: orgId }
     );
     this._logger.log(
-      `content plan tokens key=${key} org=${orgId} prompt=${usage.prompt} cached=${usage.cached} completion=${usage.completion}`
+      `content plan tokens key=${key} org=${orgId} model=${PLANNER_MODEL} prompt=${usage.prompt} cached=${usage.cached} completion=${usage.completion}`
     );
     if (!answer.data) {
-      throw new PlanAiFailed();
+      const reason = classifyStopReason(answer.stopReason, answer.parseReason);
+      this._logger.warn(
+        `content plan: unusable answer key=${key} org=${orgId} model=${PLANNER_MODEL} reason=${reason} stopReason=${answer.stopReason ?? 'none'}`
+      );
+      throw new PlanAiFailed(undefined, reason);
     }
-    return { data: answer.data as z.infer<T>, text: answer.text, usage };
+    return { data: answer.data, text: answer.text, usage };
   }
 
   // One round of the setup interview: `chatRound` on the setup frame.
@@ -863,7 +886,7 @@ export class ContentPlanGenerator {
       this._logger.warn(
         `content plan: script call failed key=${key} org=${orgId} reason=${reason} status=${
           status ?? 'none'
-        } error=${(error as Error)?.name ?? 'unknown'}`
+        } apiErrorType=${apiErrorTypeOf(error)} error=${(error as Error)?.name ?? 'unknown'}`
       );
       throw new PlanAiFailed(undefined, reason);
     }

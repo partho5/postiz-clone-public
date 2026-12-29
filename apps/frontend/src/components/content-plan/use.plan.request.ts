@@ -11,7 +11,11 @@ import { useIdempotencyKey } from '@gitroom/frontend/components/layout/use.idemp
 import { CONTENT_PLAN_KEY } from '@gitroom/frontend/components/content-plan/use.content.plan';
 import { CURRENT_WEEK_KEY } from '@gitroom/frontend/components/content-plan/use.plan.current.week';
 import { UPCOMING_KEY } from '@gitroom/frontend/components/content-plan/use.plan.upcoming';
-import { PlanView } from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
+import { planFailureMessage } from '@gitroom/frontend/components/content-plan/plan.parts';
+import {
+  PlanView,
+  isPlanFailureReason,
+} from '@gitroom/nestjs-libraries/dtos/content-plan/content.plan.schema';
 
 // The conflicts that mean the page showed an old plan: the plan, the week and the coming weeks are read again.
 const STALE_CODES = [
@@ -46,7 +50,7 @@ export const usePlanRequest = () => {
 
   // The friendly line for an answer that is not OK.
   const failure = useCallback(
-    (status: number, code: string | undefined) => {
+    (status: number, code: string | undefined, reason?: unknown) => {
       if (status === 429) {
         return t('plan_error_throttled', 'Busy, try again in a minute');
       }
@@ -80,9 +84,11 @@ export const usePlanRequest = () => {
         case 'INVALID_PLAN':
           return t('plan_error_invalid', 'Some of the text is empty or too long');
         case 'PLAN_NOT_AVAILABLE':
-          return t(
-            'plan_error_not_available',
-            'The content plan is not available right now'
+          return planFailureMessage(t, 'not_configured');
+        case 'PLAN_AI_FAILED':
+          return planFailureMessage(
+            t,
+            isPlanFailureReason(reason) ? reason : undefined
           );
         default:
           return t('plan_error_failed', 'That did not work. Please try again.');
@@ -112,10 +118,12 @@ export const usePlanRequest = () => {
           idempotency.reset();
         }
         if (!response.ok) {
-          const code = (await response.json().catch(() => ({})))?.code as
-            | string
-            | undefined;
-          show(failure(response.status, code), 'warning');
+          const errorBody = (await response.json().catch(() => ({}))) as {
+            code?: string;
+            reason?: unknown;
+          };
+          const code = errorBody?.code;
+          show(failure(response.status, code, errorBody?.reason), 'warning');
           if (code && STALE_CODES.includes(code)) {
             await Promise.all(
               [CONTENT_PLAN_KEY, CURRENT_WEEK_KEY, UPCOMING_KEY].map((key) =>

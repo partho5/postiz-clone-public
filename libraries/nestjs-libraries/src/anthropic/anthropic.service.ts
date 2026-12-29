@@ -138,6 +138,118 @@ export class AnthropicService implements EditLlmClient {
     return !!process.env.ANTHROPIC_API_KEY?.trim();
   }
 
+  // Writes one structured content-plan decision part (Q&A round, proposal structure, roadmap ideas, or weekly outline)
+  // through Claude with `system` prompt caching (`cache_control: ephemeral`) and strictly one attempt (`maxRetries: 0`).
+  // Maps `minimal` effort to `low` (Claude has no `minimal`). Returns normalized metadata so the caller can classify
+  // refusals, cut-offs, and parse failures without logging user text.
+  async writePlanPart<T>(
+    model: string,
+    effort: 'minimal' | 'low' | 'medium' | 'high',
+    input: {
+      systemRules: string;
+      systemFrame: string;
+      brandContext: string;
+      turns: PlanScriptTurn[];
+    },
+    schema: z.ZodType<T>
+  ): Promise<{
+    data: T | null;
+    text: string;
+    usage: PlanScriptUsage;
+    stopReason: string | null;
+    refusalCategory: string | null;
+    parseReason?: string;
+  }> {
+    const mappedEffort: EditLlmEffort = effort === 'minimal' ? 'low' : effort;
+    const system: Anthropic.TextBlockParam[] = [
+      {
+        type: 'text',
+        text: input.systemRules,
+        cache_control: { type: 'ephemeral' },
+      },
+      {
+        type: 'text',
+        text: input.systemFrame,
+        cache_control: { type: 'ephemeral' },
+      },
+    ];
+    // Combine brand context with the first user turn so Anthropic always receives strictly alternating user/assistant turns.
+    const apiMessages: Anthropic.MessageParam[] = [];
+    let contextInserted = false;
+    for (const turn of input.turns) {
+      if (!contextInserted && turn.role === 'user') {
+        contextInserted = true;
+        apiMessages.push({
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: input.brandContext,
+              cache_control: { type: 'ephemeral' },
+            },
+            { type: 'text', text: turn.content },
+          ],
+        });
+      } else {
+        apiMessages.push({ role: turn.role, content: turn.content });
+      }
+    }
+    if (!contextInserted) {
+      apiMessages.unshift({
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: input.brandContext,
+            cache_control: { type: 'ephemeral' },
+          },
+        ],
+      });
+    }
+    const response = await this.client().messages.create(
+      {
+        model,
+        max_tokens: mappedEffort === 'high' ? SCRIPT_MAX_TOKENS : MAX_TOKENS,
+        thinking: { type: 'adaptive' },
+        output_config: { effort: mappedEffort, format: zodOutputFormat(schema) },
+        system,
+        messages: apiMessages,
+      },
+      {
+        timeout: SCRIPT_TIMEOUT_MS,
+        // Single attempt only: surface a clear message on failure so the user decides whether to retry.
+        maxRetries: 0,
+        headers: { 'anthropic-version': TEXT_API_VERSION },
+      }
+    );
+    const text = response.content
+      .map((block) => (block.type === 'text' ? block.text : ''))
+      .join('');
+    const cached = response.usage.cache_read_input_tokens ?? 0;
+    const written = response.usage.cache_creation_input_tokens ?? 0;
+    const stopReason = response.stop_reason ?? null;
+    const refusalCategory = response.stop_details?.category ?? null;
+    const parsed = readAnswer(stopReason, text, schema);
+    if (!parsed.data) {
+      const categoryTag = refusalCategory ? ` category=${refusalCategory}` : '';
+      this._logger.warn(
+        `A plan part answered without a usable result (${parsed.reason ?? 'unknown'}${categoryTag})`
+      );
+    }
+    return {
+      data: parsed.data,
+      text,
+      usage: {
+        prompt: response.usage.input_tokens + cached + written,
+        cached,
+        completion: response.usage.output_tokens,
+      },
+      stopReason,
+      refusalCategory,
+      ...(parsed.reason ? { parseReason: parsed.reason } : {}),
+    };
+  }
+
   // Writes one standalone content-plan video script as structured JSON with no system prompt wrapper: the first call
   // sends one `user` message, and revisions replay prior turns plus the owner's plain feedback. When `cachePrefix` is
   // provided and matches the start of turn 0, that prefix is marked with `cache_control: ephemeral` so Anthropic caches

@@ -319,47 +319,47 @@ export const planFailureMessage = (
     case 'refused':
       return t(
         'plan_instant_failed_refused',
-        "We can't write a script for this topic due to safety or policy guidelines. Please rephrase your idea and try again."
+        "This topic can't be processed because of safety or policy limits. Try rephrasing it with a safe, educational angle."
       );
     case 'timeout':
       return t(
         'plan_instant_failed_timeout',
-        'Writing took too long. Please try again.'
+        'The AI took too long to respond. Try again, or shorten your text.'
       );
     case 'rate_limited':
       return t(
         'plan_instant_failed_rate_limited',
-        'The AI writer is busy right now. Please wait a moment and try again.'
+        'Too many requests hit the AI at once. Wait about 30 seconds and try again.'
       );
     case 'overloaded':
       return t(
         'plan_instant_failed_overloaded',
-        'The AI writer is temporarily unavailable. Please try again in a minute.'
+        'The AI provider is temporarily overloaded or down. Wait a minute and try again.'
       );
     case 'cut_off':
       return t(
         'plan_instant_failed_cut_off',
-        'The script got cut off because it was too long. Try asking for fewer slides or a shorter idea, then try again.'
+        "The AI's answer got cut off before finishing. Ask for fewer slides or a shorter idea, then try again."
       );
     case 'invalid_output':
       return t(
         'plan_instant_failed_invalid_output',
-        'The AI returned an incomplete script. Please try again.'
+        "The AI returned an unusable format, so we couldn't load this step. Try again."
       );
     case 'network':
       return t(
         'plan_instant_failed_network',
-        'Could not reach the AI writer. Please try again.'
+        "Our server couldn't connect to the AI provider. Try again in a moment."
       );
     case 'not_configured':
       return t(
         'plan_instant_failed_not_configured',
-        'Script writing is temporarily unavailable. Please try again later.'
+        "The AI service isn't available right now (account or key issue). Please try later."
       );
     default:
       return t(
         'plan_instant_failed',
-        'Could not write the video right now. Please try again.'
+        'Something unexpected failed while contacting the AI. Please try again.'
       );
   }
 };

@@ -24,7 +24,7 @@ export * from './instant.prompts';
 export * from './video-set.prompts';
 export * from './script.prompts';
 
-export const PLANNER_MODEL = 'muse-spark-1.3';
+export const PLANNER_MODEL = 'claude-haiku-5-5';
 
 // Code names of the kinds of call; they are also the `prompt_cache_key` suffix and the key of the usage log line.
 export type PlannerPromptKey =

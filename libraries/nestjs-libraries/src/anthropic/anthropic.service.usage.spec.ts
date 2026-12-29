@@ -326,3 +326,85 @@ describe('content-plan: AnthropicService.writePlanScript', () => {
     expect(cutOff).toMatchObject({ data: null, stopReason: 'max_tokens', parseReason: 'max_tokens' });
   });
 });
+
+describe('content-plan: AnthropicService.writePlanPart', () => {
+  const prevKey = process.env.ANTHROPIC_API_KEY;
+  beforeEach(() => {
+    mockCreate.mockReset();
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+  });
+  afterAll(() => {
+    process.env.ANTHROPIC_API_KEY = prevKey;
+  });
+
+  it('uses system cache_control blocks, maps minimal effort to low, combines brandContext with first user turn, and uses maxRetries=0', async () => {
+    const { z } = await import('zod/v4');
+    const schema = z.object({ direction: z.string() });
+    mockCreate.mockResolvedValueOnce(response(JSON.stringify({ direction: 'Clear' })));
+
+    const out = await new AnthropicService().writePlanPart(
+      'claude-haiku-5-5',
+      'minimal',
+      {
+        systemRules: 'rules',
+        systemFrame: 'frame',
+        brandContext: 'brand',
+        turns: [
+          { role: 'user', content: 'idea' },
+          { role: 'assistant', content: '{"direction":"old"}' },
+          { role: 'user', content: 'answers' },
+        ],
+      },
+      schema
+    );
+
+    expect(out.data).toEqual({ direction: 'Clear' });
+    const [body, options] = mockCreate.mock.calls[0];
+    expect(options).toMatchObject({ maxRetries: 0 });
+    expect(body.output_config.effort).toBe('low');
+    expect(body.system).toEqual([
+      { type: 'text', text: 'rules', cache_control: { type: 'ephemeral' } },
+      { type: 'text', text: 'frame', cache_control: { type: 'ephemeral' } },
+    ]);
+    expect(body.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'brand', cache_control: { type: 'ephemeral' } },
+          { type: 'text', text: 'idea' },
+        ],
+      },
+      { role: 'assistant', content: '{"direction":"old"}' },
+      { role: 'user', content: 'answers' },
+    ]);
+  });
+
+  it('returns refusal metadata on Q&A safety refusal', async () => {
+    const { z } = await import('zod/v4');
+    mockCreate.mockResolvedValueOnce(
+      response('', {
+        stop_reason: 'refusal',
+        stop_details: { category: 'cyber', explanation: 'internal' },
+      })
+    );
+
+    const out = await new AnthropicService().writePlanPart(
+      'claude-haiku-5-5',
+      'low',
+      {
+        systemRules: 'rules',
+        systemFrame: 'frame',
+        brandContext: 'brand',
+        turns: [{ role: 'user', content: 'bad prompt' }],
+      },
+      z.object({ direction: z.string() })
+    );
+
+    expect(out).toMatchObject({
+      data: null,
+      stopReason: 'refusal',
+      refusalCategory: 'cyber',
+      parseReason: 'refusal',
+    });
+  });
+});

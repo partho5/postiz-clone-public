@@ -109,8 +109,8 @@ describe('content plan prompts', () => {
     }
   });
 
-  it('uses the Muse Spark 1.3 model and has the trust rules', () => {
-    expect(PLANNER_MODEL).toBe('muse-spark-1.3');
+  it('uses Claude Haiku 5.5 for planning and has the trust rules', () => {
+    expect(PLANNER_MODEL).toBe('claude-haiku-5-5');
     expect(PLANNER_RULES).toContain('Trust rules:');
   });
 

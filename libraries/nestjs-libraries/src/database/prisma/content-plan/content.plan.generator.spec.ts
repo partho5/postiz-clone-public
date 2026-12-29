@@ -1,7 +1,6 @@
-// Content plan generator: the AI calls of the content plan. Runs on a stubbed MuseChatService, so it needs no network,
-// key or database. Covers the message order and the cache key, the error mapping, the clamping of answers and the
-// shapes each public method returns.
-import OpenAI from 'openai';
+// Content plan generator: the AI calls of the content plan. Runs on a stubbed AnthropicService, so it needs no network,
+// key or database. Covers prompt caching structure, normalized failure reasons, clamping of answers and the shapes each
+// public method returns.
 import Anthropic from '@anthropic-ai/sdk';
 import {
   ContentPlanGenerator,
@@ -22,10 +21,7 @@ import {
 } from '@gitroom/nestjs-libraries/database/prisma/content-plan/prompts';
 import { AnthropicService } from '@gitroom/nestjs-libraries/anthropic/anthropic.service';
 import { brandContextMessage } from '@gitroom/nestjs-libraries/database/prisma/content-plan/content.plan.rules';
-import {
-  ChatTurn,
-  MuseChatService,
-} from '@gitroom/nestjs-libraries/muse/muse.chat.service';
+import { ChatTurn } from '@gitroom/nestjs-libraries/muse/muse.chat.service';
 import {
   LIMITS,
   PlanFacts,
@@ -51,7 +47,7 @@ const video = (title = 'A title', beats = [1, 2, 3, 4].map(beat)) => ({
   closingLine: 'Call us',
 });
 
-// A generator over stub Meta and Anthropic clients; `answer` is what writePlanPart / writePlanScript gives (or a function).
+// A generator over a stub Anthropic client; `answer` is what writePlanPart / writePlanScript gives (or a function).
 const build = (answer: unknown, configured = true, aiCost?: any) => {
   const writePlanPart = jest.fn();
   const writePlanScript = jest.fn();
@@ -63,20 +59,19 @@ const build = (answer: unknown, configured = true, aiCost?: any) => {
       data: answer,
       text: JSON.stringify(answer),
       usage: USAGE,
+      stopReason: 'end_turn',
+      refusalCategory: null,
     };
     writePlanPart.mockResolvedValue(resolved);
     writePlanScript.mockResolvedValue(resolved);
   }
-  const muse = {
-    configured: () => configured,
-    writePlanPart,
-  } as unknown as MuseChatService;
   const anthropic = {
     configured: () => configured,
+    writePlanPart,
     writePlanScript,
   } as unknown as AnthropicService;
   return {
-    generator: new ContentPlanGenerator(muse, aiCost, anthropic),
+    generator: new ContentPlanGenerator(aiCost, anthropic),
     writePlanPart,
     writePlanScript,
   };
@@ -114,11 +109,11 @@ const setupAnswer = (questions: unknown[] = [], direction = 'Direction') => ({
 });
 
 const messagesOf = (writePlanPart: jest.Mock) =>
-  writePlanPart.mock.calls[0][2] as ChatTurn[];
+  writePlanPart.mock.calls[0][2].turns as ChatTurn[];
 
 describe('ContentPlanGenerator', () => {
   describe('ask', () => {
-    it('sends rules, brand context, frame, then the task, with the prompt model, effort and cache key', async () => {
+    it('sends rules, frame, brand context and task to Claude with the planner model and effort', async () => {
       const { generator, writePlanPart } = build({ ideas: ['One idea'] });
       await generator.writeIdeas({
         ...context(),
@@ -132,43 +127,38 @@ describe('ContentPlanGenerator', () => {
           },
         ],
       });
-      const [model, effort, messages, , , cacheKey] = writePlanPart.mock.calls[0];
+      const [model, effort, input] = writePlanPart.mock.calls[0];
       expect(model).toBe(PLANNER_MODEL);
       expect(effort).toBe(PLANNER_PROMPTS['planner.frame.roadmap'].effort);
-      expect(cacheKey).toBe('content-plan:planner.frame.roadmap');
-      expect(messages).toEqual([
-        { role: 'developer', content: PLANNER_RULES },
-        {
-          role: 'user',
-          content: brandContextMessage({
-            name: 'Bakery',
-            locale: 'en',
-            facts: facts(),
-            direction: 'Teach, do not sell.',
-          }),
-        },
-        {
-          role: 'developer',
-          content: PLANNER_PROMPTS['planner.frame.roadmap'].body,
-        },
-        {
-          role: 'user',
-          content: JSON.stringify({
-            weeks: [
-              {
-                weekStart: '2026-11-22',
-                weekEnd: '2026-11-28',
-                clusterTitle: 'C',
-                problem: 'P',
-                previousIdeas: [],
-              },
-            ],
-          }),
-        },
-      ]);
+      expect(input).toEqual({
+        systemRules: PLANNER_RULES,
+        systemFrame: PLANNER_PROMPTS['planner.frame.roadmap'].body,
+        brandContext: brandContextMessage({
+          name: 'Bakery',
+          locale: 'en',
+          facts: facts(),
+          direction: 'Teach, do not sell.',
+        }),
+        turns: [
+          {
+            role: 'user',
+            content: JSON.stringify({
+              weeks: [
+                {
+                  weekStart: '2026-11-22',
+                  weekEnd: '2026-11-28',
+                  clusterTitle: 'C',
+                  problem: 'P',
+                  previousIdeas: [],
+                },
+              ],
+            }),
+          },
+        ],
+      });
     });
 
-    it('sends byte-identical rules and brand context for two calls of one brand', async () => {
+    it('sends byte-identical rules, frame and brand context for two calls of one brand', async () => {
       const { generator, writePlanPart } = build({ titles: ['A', 'B'] });
       const input = {
         ...context(),
@@ -180,11 +170,11 @@ describe('ContentPlanGenerator', () => {
       };
       await generator.writeOutline(input);
       await generator.writeOutline({ ...input, idea: 'Another idea' });
-      const [first, second] = writePlanPart.mock.calls.map((c) => c[2] as ChatTurn[]);
-      expect(second[0]).toEqual(first[0]);
-      expect(second[1]).toEqual(first[1]);
-      expect(second[2]).toEqual(first[2]);
-      expect(second[3]).not.toEqual(first[3]);
+      const [first, second] = writePlanPart.mock.calls.map((c) => c[2]);
+      expect(second.systemRules).toEqual(first.systemRules);
+      expect(second.systemFrame).toEqual(first.systemFrame);
+      expect(second.brandContext).toEqual(first.brandContext);
+      expect(second.turns).not.toEqual(first.turns);
     });
 
     it('appends the angle hints to the bodies of the outline, week and day frames', () => {
@@ -213,7 +203,7 @@ describe('ContentPlanGenerator', () => {
     it('maps a 401, 402 or 403 to PlanNotConfigured', async () => {
       for (const status of [401, 402, 403]) {
         const { generator } = build(() => {
-          throw new OpenAI.APIError(status, {}, 'refused', new Headers());
+          throw new Anthropic.APIError(status, undefined, 'refused', new Headers());
         });
         await expect(
           generator.setupRound({
@@ -226,17 +216,14 @@ describe('ContentPlanGenerator', () => {
       }
     });
 
-    it('maps a 500, a timeout and a null answer to PlanAiFailed', async () => {
-      const failures: (() => unknown)[] = [
-        () => {
-          throw new OpenAI.APIError(500, {}, 'boom', new Headers());
-        },
-        () => {
-          throw new Error('timeout');
-        },
-        () => ({ data: null, text: '', usage: USAGE }),
+    it('maps 500, timeout, refusal and null answer to PlanAiFailed with normalized reasons', async () => {
+      const cases: [() => unknown, string][] = [
+        [() => { throw new Anthropic.APIError(500, undefined, 'boom', new Headers()); }, 'overloaded'],
+        [() => { throw Object.assign(new Error('timeout'), { name: 'APIConnectionTimeoutError' }); }, 'timeout'],
+        [() => ({ data: null, text: '', usage: USAGE, stopReason: 'refusal', refusalCategory: 'cyber', parseReason: 'refusal' }), 'refused'],
+        [() => ({ data: null, text: '', usage: USAGE, stopReason: null, refusalCategory: null, parseReason: 'no stop reason' }), 'invalid_output'],
       ];
-      for (const failure of failures) {
+      for (const [failure, reason] of cases) {
         const { generator } = build(failure);
         await expect(
           generator.setupRound({
@@ -245,7 +232,7 @@ describe('ContentPlanGenerator', () => {
             turns: [],
             newUserTurn: '{}',
           })
-        ).rejects.toBeInstanceOf(PlanAiFailed);
+        ).rejects.toMatchObject({ name: 'PlanAiFailed', reason });
       }
     });
   });
@@ -272,9 +259,9 @@ describe('ContentPlanGenerator', () => {
       const { writePlanPart, result } = run(setupAnswer(), turns);
       await result;
       const messages = messagesOf(writePlanPart);
-      expect(messages.slice(3, 5)).toEqual(turns);
-      expect(messages[5]).toEqual({ role: 'user', content: '{"sourceText":"s"}' });
-      expect(messages).toHaveLength(6);
+      expect(messages.slice(0, 2)).toEqual(turns);
+      expect(messages[2]).toEqual({ role: 'user', content: '{"sourceText":"s"}' });
+      expect(messages).toHaveLength(3);
     });
 
     it('rewrites question and option ids and keeps the raw assistant text', async () => {
@@ -471,7 +458,7 @@ describe('ContentPlanGenerator', () => {
         angles: ['problem', 'story'],
         videosPerWeek: 2,
       });
-      expect(JSON.parse(messagesOf(writePlanPart)[3].content)).toEqual({
+      expect(JSON.parse(messagesOf(writePlanPart)[0].content)).toEqual({
         idea: 'I',
         clusterTitle: 'C',
         problem: 'P',
@@ -821,7 +808,7 @@ describe('ContentPlanGenerator.writeVideoSet: the slide count', () => {
       videosPerWeek: 1,
       excludeTitles: ['Used title'],
     });
-    expect(JSON.parse(messagesOf(outline.writePlanPart)[3].content).excludeTitles).toEqual([
+    expect(JSON.parse(messagesOf(outline.writePlanPart)[0].content).excludeTitles).toEqual([
       'Used title',
     ]);
 

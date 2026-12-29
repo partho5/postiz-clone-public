@@ -80,6 +80,7 @@ import {
   PlanCarryItem,
   PlanDayView,
   PlanFacts,
+  PlanFailureReason,
   PlanInstantIdeaView,
   PlanOutlineItem,
   PlanProposal,
@@ -159,9 +160,16 @@ export class PlanUnavailableException extends HttpException {
 
 // One AI call failed or answered something unusable.
 export class PlanAiFailedException extends HttpException {
-  // Answers 502 PLAN_AI_FAILED.
-  constructor() {
-    super({ statusCode: 502, code: 'PLAN_AI_FAILED' }, 502);
+  // Answers 502 PLAN_AI_FAILED with an optional normalized `reason`.
+  constructor(reason?: PlanFailureReason) {
+    super(
+      {
+        statusCode: 502,
+        code: 'PLAN_AI_FAILED',
+        ...(reason && reason !== 'failed' ? { reason } : {}),
+      },
+      502
+    );
   }
 }
 
@@ -1738,7 +1746,7 @@ export class ContentPlanService {
       return new PlanUnavailableException();
     }
     if (err instanceof PlanAiFailed) {
-      return new PlanAiFailedException();
+      return new PlanAiFailedException(err.reason);
     }
     return err;
   }
