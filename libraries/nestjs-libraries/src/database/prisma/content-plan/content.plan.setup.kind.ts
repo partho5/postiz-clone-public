@@ -112,7 +112,7 @@ export class PlanSetupSessionKind implements PlanSessionKind {
     const { organization: org } = session;
     const direction = session.summary;
     if (!direction) {
-      throw new PlanAiFailed('The plan has no direction');
+      throw new PlanAiFailed('The plan has no direction', 'invalid_output');
     }
     const { videosPerWeek } = this.optionsOf(session);
     const locale = org.locale ?? BRAND_DEFAULT_LOCALE;

@@ -440,10 +440,10 @@ export class ContentPlanSessionService {
   }
 
   // The failure path of a proposal or revise job: the session is free again, back where it was (asking, or proposed
-  // with the proposal it had), and the owner is told why it did not work.
+  // with the proposal it had), and the owner is told why it did not work. Closed sessions are left untouched.
   async sessionFailed(sessionId: string, reason?: PlanFailureReason) {
     const session = await this._sessionRepository.findWithOrganization(sessionId);
-    if (!session) {
+    if (!session || CLOSED.includes(session.status)) {
       return;
     }
     await this._sessionRepository.release(session.id, {
@@ -519,7 +519,7 @@ export class ContentPlanSessionService {
       (round) => {
         // a kind that asks one round must ask something, and that round is the last
         if (kind.singleRound && round.questions.length === 0) {
-          throw new PlanAiFailed('The first round holds no question');
+          throw new PlanAiFailed('The first round holds no question', 'invalid_output');
         }
         return this._sessionRepository.saveRound({
           sessionId: session.id,

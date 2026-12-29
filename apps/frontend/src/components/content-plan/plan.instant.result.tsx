@@ -70,7 +70,9 @@ export const PlanInstantResult: FC<{
         <PlanFailed
           text={planFailureMessage(t, failureReason)}
           onRetry={
-            canEdit && planFailureCanRetry(failureReason) ? onRetry : undefined
+            canEdit && planFailureCanRetry(failureReason)
+              ? onRetry ?? (() => setRevising(true))
+              : undefined
           }
           loading={busy}
         />

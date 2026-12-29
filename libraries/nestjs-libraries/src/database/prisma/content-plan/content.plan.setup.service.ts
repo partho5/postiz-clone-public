@@ -16,6 +16,7 @@ import {
   AnswerSetupSchema,
   ConfirmSchema,
   PLAN_SESSION_KIND,
+  PlanFailureReason,
   PlanView,
   ProposeSchema,
   ReviseSchema,
@@ -103,11 +104,11 @@ export class ContentPlanSetupService {
     }
   }
 
-  // The failure path of such a job: the plan's session is free again and the owner is told it did not work.
-  async proposalFailed(planId: string) {
+  // The failure path of such a job: the plan's session is free again and the owner is told why it did not work.
+  async proposalFailed(planId: string, reason?: PlanFailureReason) {
     const session = await this.openSessionOfPlan(planId);
     if (session) {
-      await this._contentPlanSessionService.sessionFailed(session.id);
+      await this._contentPlanSessionService.sessionFailed(session.id, reason);
     }
   }
 

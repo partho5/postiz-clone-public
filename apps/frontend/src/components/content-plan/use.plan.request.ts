@@ -28,6 +28,8 @@ const STALE_CODES = [
   'DAY_LOCKED',
   'WEEK_NOT_FOUND',
   'DAY_NOT_FOUND',
+  'SESSION_CLOSED',
+  'SESSION_NOT_FOUND',
 ];
 
 // Where the answer of a call goes. By default the answer is a PlanView written to the cached plan. A route that answers
@@ -51,6 +53,15 @@ export const usePlanRequest = () => {
   // The friendly line for an answer that is not OK.
   const failure = useCallback(
     (status: number, code: string | undefined, reason?: unknown) => {
+      if (code === 'PLAN_AI_FAILED') {
+        return planFailureMessage(
+          t,
+          isPlanFailureReason(reason) ? reason : undefined
+        );
+      }
+      if (code === 'PLAN_NOT_AVAILABLE') {
+        return planFailureMessage(t, 'not_configured');
+      }
       if (status === 429) {
         return t('plan_error_throttled', 'Busy, try again in a minute');
       }
@@ -61,6 +72,16 @@ export const usePlanRequest = () => {
         case 'PROPOSAL_STALE':
         case 'PLAN_EXISTS':
         case 'PLAN_NOT_ACTIVE':
+        case 'WEEK_LOCKED':
+          return code === 'WEEK_LOCKED'
+            ? t(
+                'plan_error_week_locked',
+                'That week has started or is being written, so it cannot be changed now.'
+              )
+            : t(
+                'plan_error_stale',
+                'The plan changed in the meantime. It has been refreshed.'
+              );
         case 'WEEK_NOT_FOUND':
         case 'DAY_NOT_FOUND':
         case 'SESSION_CLOSED':
@@ -68,11 +89,6 @@ export const usePlanRequest = () => {
           return t(
             'plan_error_stale',
             'The plan changed in the meantime. It has been refreshed.'
-          );
-        case 'WEEK_LOCKED':
-          return t(
-            'plan_error_week_locked',
-            'That week has started or is being written, so it cannot be changed now.'
           );
         case 'DAY_LOCKED':
           return t(
@@ -83,13 +99,6 @@ export const usePlanRequest = () => {
           return t('plan_error_admin', 'Only admins can change the plan');
         case 'INVALID_PLAN':
           return t('plan_error_invalid', 'Some of the text is empty or too long');
-        case 'PLAN_NOT_AVAILABLE':
-          return planFailureMessage(t, 'not_configured');
-        case 'PLAN_AI_FAILED':
-          return planFailureMessage(
-            t,
-            isPlanFailureReason(reason) ? reason : undefined
-          );
         default:
           return t('plan_error_failed', 'That did not work. Please try again.');
       }

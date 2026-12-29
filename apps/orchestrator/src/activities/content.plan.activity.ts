@@ -81,7 +81,7 @@ export class ContentPlanActivity {
     switch (kind) {
       case 'proposal':
       case 'revise':
-        return this._contentPlanSetupService.proposalFailed(id);
+        return this._contentPlanSetupService.proposalFailed(id, safeReason);
       case 'week':
         return this._contentPlanService.weekFailed(id);
       case 'days':

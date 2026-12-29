@@ -902,12 +902,12 @@ describe('ContentPlanSessionService failure path', () => {
     expect(ctx.repository.sessions[0].notice).toBeNull();
   });
 
-  it('does not bring a discarded session back, and ignores a session that is gone', async () => {
+  it('does not bring a discarded session back, leaves its notice untouched, and ignores a session that is gone', async () => {
     const ctx = await withRound(build());
     await ctx.service.propose(org(), 'session-1', { summary: 's' });
     await ctx.service.discard(org(), 'session-1');
-    await ctx.service.sessionFailed('session-1');
-    expect(ctx.repository.sessions[0]).toMatchObject({ status: 'DISCARDED', busy: null });
+    await ctx.service.sessionFailed('session-1', 'timeout');
+    expect(ctx.repository.sessions[0]).toMatchObject({ status: 'DISCARDED', busy: null, notice: null });
     await expect(ctx.service.sessionFailed('nope')).resolves.toBeUndefined();
   });
 

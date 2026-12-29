@@ -13,6 +13,7 @@ import {
   PlanFailed,
   PlanGrowingText,
   PlanThinking,
+  planFailureMessage,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import { PlanRoundForm } from '@gitroom/frontend/components/content-plan/plan.round.form';
 import { PlanStepNav } from '@gitroom/frontend/components/content-plan/plan.steps';
@@ -252,12 +253,7 @@ export const PlanRoundStep: FC<{
       extrasChanged={videosPerWeek !== (chosen ?? plan.videosPerWeek)}
       failure={
         session.notice === 'proposal_failed' && isLatest ? (
-          <PlanFailed
-            text={t(
-              'plan_proposal_failed',
-              'The plan could not be written. Please try again.'
-            )}
-          />
+          <PlanFailed text={planFailureMessage(t, session.noticeReason)} />
         ) : null
       }
       extras={

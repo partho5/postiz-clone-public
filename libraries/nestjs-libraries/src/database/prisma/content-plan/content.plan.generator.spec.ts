@@ -968,4 +968,18 @@ describe('ContentPlanGenerator: normalized script failure reasons', () => {
       reason: 'invalid_output',
     });
   });
+
+  it('maps HTTP 400 context-length error to cut_off', async () => {
+    const ctxErr = new Anthropic.APIError(
+      400,
+      { type: 'error', error: { type: 'invalid_request_error', message: 'prompt is too long' } },
+      'prompt is too long',
+      new Headers()
+    );
+    const { generator } = build(() => Promise.reject(ctxErr));
+    await expect(generator.writeVideoSet(input())).rejects.toMatchObject({
+      name: 'PlanAiFailed',
+      reason: 'cut_off',
+    });
+  });
 });

@@ -278,10 +278,19 @@ const PlanInstantModal: FC<{
         failure={
           failed ? (
             <PlanFailed
-              text={planFailureMessage(t, failureReason)}
+              text={
+                live.notice === 'proposal_failed'
+                  ? planFailureMessage(t, failureReason)
+                  : t(
+                      'plan_instant_auto_failed',
+                      'Could not start writing automatically. Click below to try again.'
+                    )
+              }
               loading={busy}
               onRetry={
-                live.canEdit && planFailureCanRetry(failureReason)
+                live.canEdit &&
+                (live.notice !== 'proposal_failed' ||
+                  planFailureCanRetry(failureReason))
                   ? () => propose(item.summary)
                   : undefined
               }

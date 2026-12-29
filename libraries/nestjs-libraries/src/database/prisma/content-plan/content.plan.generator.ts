@@ -105,6 +105,14 @@ const classifyScriptError = (error: unknown): PlanFailureReason => {
     if (error.status === 429) {
       return 'rate_limited';
     }
+    if (error.status === 400) {
+      const body = (error as { error?: { error?: { message?: unknown } } }).error;
+      const msg = `${error.message ?? ''} ${typeof body?.error?.message === 'string' ? body.error.message : ''}`;
+      if (/prompt is too long|context length|max_tokens|too many tokens/i.test(msg)) {
+        return 'cut_off';
+      }
+      return 'failed';
+    }
     if (
       error.status === 500 ||
       error.status === 502 ||
@@ -454,7 +462,7 @@ export class ContentPlanGenerator {
     );
     const direction = cut(data.direction, LIMITS.direction);
     if (!direction) {
-      throw new PlanAiFailed();
+      throw new PlanAiFailed(undefined, 'invalid_output');
     }
     const questions: PlanQuestion[] = [];
     for (const question of data.questions) {
@@ -554,7 +562,7 @@ export class ContentPlanGenerator {
       themes.length < MIN_THEMES ||
       themes.some((theme) => !clusters.some((c) => c.themeRef === theme.ref))
     ) {
-      throw new PlanAiFailed();
+      throw new PlanAiFailed(undefined, 'invalid_output');
     }
     return {
       facts: this.cleanFacts(data.facts),
@@ -635,11 +643,11 @@ export class ContentPlanGenerator {
       'plan_ideas'
     );
     if (data.ideas.length !== input.weeks.length) {
-      throw new PlanAiFailed();
+      throw new PlanAiFailed(undefined, 'invalid_output');
     }
     const ideas = data.ideas.map((idea) => cut(idea, LIMITS.idea));
     if (ideas.some((idea) => !idea)) {
-      throw new PlanAiFailed();
+      throw new PlanAiFailed(undefined, 'invalid_output');
     }
     return { ideas, usage };
   }
@@ -678,11 +686,11 @@ export class ContentPlanGenerator {
       'plan_outline'
     );
     if (data.titles.length !== input.angles.length) {
-      throw new PlanAiFailed();
+      throw new PlanAiFailed(undefined, 'invalid_output');
     }
     const titles = data.titles.map((title) => cut(title, LIMITS.title));
     if (titles.some((title) => !title)) {
-      throw new PlanAiFailed();
+      throw new PlanAiFailed(undefined, 'invalid_output');
     }
     return { titles, usage };
   }
@@ -699,7 +707,7 @@ export class ContentPlanGenerator {
         : input.brief?.trim() || input.idea;
     const brief = cut(baseBrief, LIMITS.brief);
     if (!brief) {
-      throw new PlanAiFailed();
+      throw new PlanAiFailed(undefined, 'invalid_output');
     }
     const days: PlanDayDraft[] = new Array(input.slots.length);
     const totalUsage: PlanUsage = { prompt: 0, cached: 0, completion: 0 };
@@ -868,6 +876,10 @@ export class ContentPlanGenerator {
         { cachePrefix: SCRIPT_USER_PROMPT_PREFIX, signal }
       );
     } catch (error) {
+      // Sibling call aborted after another slot in the same batch hit PlanNotConfigured: don't log a fake timeout or cost row.
+      if (signal?.aborted) {
+        throw new PlanNotConfigured();
+      }
       await this._aiCost?.record(
         'content_plan',
         key,

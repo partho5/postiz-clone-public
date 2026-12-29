@@ -15,6 +15,8 @@ import {
   PlanSection,
   PlanThinking,
   PlanVoiceTextarea,
+  planFailureCanRetry,
+  planFailureMessage,
   planWeekRange,
 } from '@gitroom/frontend/components/content-plan/plan.parts';
 import { CONTENT_PLAN_KEY } from '@gitroom/frontend/components/content-plan/use.content.plan';
@@ -242,13 +244,10 @@ export const PlanPreview: FC<{
         {working && !revising && <PlanThinking kind="proposal" />}
         {failed && !working && (
           <PlanFailed
-            text={t(
-              'plan_proposal_failed',
-              'The plan could not be written. Please try again.'
-            )}
+            text={planFailureMessage(t, session.noticeReason)}
             loading={pending}
             onRetry={
-              canEdit
+              canEdit && planFailureCanRetry(session.noticeReason)
                 ? feedback.trim()
                   ? revise
                   : () => setAsking(true)

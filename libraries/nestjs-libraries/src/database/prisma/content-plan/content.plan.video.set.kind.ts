@@ -105,7 +105,7 @@ export class VideoSetSessionKind implements PlanSessionKind {
       throw new PlanNotFoundException();
     }
     if (!session.summary) {
-      throw new PlanAiFailed('The session has no summary');
+      throw new PlanAiFailed('The session has no summary', 'invalid_output');
     }
     const options = session.options as unknown as PlanVideoSetOptions;
     const rounds = feedback ? [] : await this._sessionRepository.rounds(session.id);

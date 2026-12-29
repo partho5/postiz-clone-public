@@ -986,7 +986,7 @@ export class ContentPlanService {
     const first = fromDate && fromDate > next ? fromDate : next;
     const clusters = await this._contentPlanRepository.activeClusters(plan.id);
     if (!clusters.length) {
-      throw new PlanAiFailed('The plan has no cluster');
+      throw new PlanAiFailed('The plan has no cluster', 'invalid_output');
     }
     const rotation = clusters.map((cluster) => cluster.id);
     const rows: { id: string; clusterId: string; weekStart: string }[] = [];
@@ -1373,7 +1373,7 @@ export class ContentPlanService {
   writeContext(plan: PlanWithOrganization): PlanWriteContext {
     const facts = plan.facts as unknown as PlanFacts | null;
     if (!facts || !plan.direction) {
-      throw new PlanAiFailed('The plan is not confirmed');
+      throw new PlanAiFailed('The plan is not confirmed', 'invalid_output');
     }
     return {
       orgId: plan.organizationId,

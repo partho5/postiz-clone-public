@@ -161,37 +161,55 @@ export class AnthropicService implements EditLlmClient {
     parseReason?: string;
   }> {
     const mappedEffort: EditLlmEffort = effort === 'minimal' ? 'low' : effort;
-    const system: Anthropic.TextBlockParam[] = [
-      {
-        type: 'text',
-        text: input.systemRules,
-        cache_control: { type: 'ephemeral' },
-      },
-      {
-        type: 'text',
-        text: input.systemFrame,
-        cache_control: { type: 'ephemeral' },
-      },
-    ];
-    // Combine brand context with the first user turn so Anthropic always receives strictly alternating user/assistant turns.
+    const system: Anthropic.TextBlockParam[] = [input.systemRules, input.systemFrame]
+      .filter((text) => text.trim().length > 0)
+      .map((text) => ({
+        type: 'text' as const,
+        text,
+        cache_control: { type: 'ephemeral' as const },
+      }));
+    const hasBrandContext = input.brandContext.trim().length > 0;
+    // Combine brand context with the first user turn and merge any adjacent same-role turns (skipping empty blocks)
+    // so Anthropic never receives an empty `cache_control` block or consecutive same-role messages.
     const apiMessages: Anthropic.MessageParam[] = [];
-    let contextInserted = false;
+    const pushText = (role: 'user' | 'assistant', blocks: Anthropic.TextBlockParam[]) => {
+      if (!blocks.length) {
+        return;
+      }
+      const prev = apiMessages[apiMessages.length - 1];
+      if (prev && prev.role === role) {
+        const prevBlocks: Anthropic.TextBlockParam[] =
+          typeof prev.content === 'string'
+            ? [{ type: 'text', text: prev.content }]
+            : (prev.content as Anthropic.TextBlockParam[]);
+        prev.content = [...prevBlocks, ...blocks];
+        return;
+      }
+      apiMessages.push({
+        role,
+        content:
+          blocks.length === 1 && !blocks[0].cache_control
+            ? blocks[0].text
+            : blocks,
+      });
+    };
+    let contextInserted = !hasBrandContext;
     for (const turn of input.turns) {
+      if (!turn.content.trim().length) {
+        continue;
+      }
       if (!contextInserted && turn.role === 'user') {
         contextInserted = true;
-        apiMessages.push({
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: input.brandContext,
-              cache_control: { type: 'ephemeral' },
-            },
-            { type: 'text', text: turn.content },
-          ],
-        });
+        pushText('user', [
+          {
+            type: 'text',
+            text: input.brandContext,
+            cache_control: { type: 'ephemeral' },
+          },
+          { type: 'text', text: turn.content },
+        ]);
       } else {
-        apiMessages.push({ role: turn.role, content: turn.content });
+        pushText(turn.role, [{ type: 'text', text: turn.content }]);
       }
     }
     if (!contextInserted) {
@@ -209,10 +227,11 @@ export class AnthropicService implements EditLlmClient {
     const response = await this.client().messages.create(
       {
         model,
-        max_tokens: mappedEffort === 'high' ? SCRIPT_MAX_TOKENS : MAX_TOKENS,
+        // Adaptive thinking shares max_tokens with the JSON answer; give medium and high effort full headroom.
+        max_tokens: mappedEffort === 'low' ? MAX_TOKENS : SCRIPT_MAX_TOKENS,
         thinking: { type: 'adaptive' },
         output_config: { effort: mappedEffort, format: zodOutputFormat(schema) },
-        system,
+        ...(system.length ? { system } : {}),
         messages: apiMessages,
       },
       {

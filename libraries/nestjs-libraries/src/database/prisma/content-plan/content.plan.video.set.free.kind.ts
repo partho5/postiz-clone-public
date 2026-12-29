@@ -85,7 +85,7 @@ export class VideoSetFreeSessionKind implements PlanSessionKind {
     feedback: string | null
   ): Promise<SessionProposalDraft> {
     if (!session.summary) {
-      throw new PlanAiFailed('The session has no summary');
+      throw new PlanAiFailed('The session has no summary', 'invalid_output');
     }
     const options = session.options as unknown as PlanVideoSetFreeOptions;
     const rounds = feedback ? [] : await this._sessionRepository.rounds(session.id);

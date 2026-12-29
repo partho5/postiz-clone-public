@@ -3,6 +3,7 @@
 import {
   ApplicationFailure,
   CancellationScope,
+  TimeoutFailure,
   proxyActivities,
 } from '@temporalio/workflow';
 import { ContentPlanActivity } from '@gitroom/orchestrator/activities/content.plan.activity';
@@ -45,6 +46,9 @@ const { contentPlanJobFailed } = proxyActivities<ContentPlanActivity>({
 
 const failureReasonOf = (err: unknown): PlanFailureReason | undefined => {
   const cause = (err as { cause?: unknown } | null)?.cause;
+  if (cause instanceof TimeoutFailure || err instanceof TimeoutFailure) {
+    return 'timeout';
+  }
   const candidate =
     cause instanceof ApplicationFailure
       ? cause.type

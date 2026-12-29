@@ -407,4 +407,40 @@ describe('content-plan: AnthropicService.writePlanPart', () => {
       parseReason: 'refusal',
     });
   });
+
+  it('omits empty text blocks, merges adjacent same-role turns, and uses 32k max_tokens for medium effort', async () => {
+    const { z } = await import('zod/v4');
+    mockCreate.mockResolvedValueOnce(response(JSON.stringify({ direction: 'ok' })));
+
+    await new AnthropicService().writePlanPart(
+      'claude-haiku-5-5',
+      'medium',
+      {
+        systemRules: '   ',
+        systemFrame: 'frame',
+        brandContext: '',
+        turns: [
+          { role: 'user', content: 'first' },
+          { role: 'user', content: 'second' },
+          { role: 'assistant', content: '' },
+        ],
+      },
+      z.object({ direction: z.string() })
+    );
+
+    const [body] = mockCreate.mock.calls[0];
+    expect(body.max_tokens).toBe(32000);
+    expect(body.system).toEqual([
+      { type: 'text', text: 'frame', cache_control: { type: 'ephemeral' } },
+    ]);
+    expect(body.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'first' },
+          { type: 'text', text: 'second' },
+        ],
+      },
+    ]);
+  });
 });
