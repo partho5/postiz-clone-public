@@ -33,6 +33,7 @@ export type TraceStep =
   | 'plan_request'
   | 'text'
   | 'effects'
+  | 'html_animation'
   | 'broll'
   | 'variation'
   | 'pictures'

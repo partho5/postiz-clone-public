@@ -8,6 +8,13 @@ import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/pris
 // A hit marks the file as used at most this often, so reading a file does not write a row every time.
 const TOUCH_AFTER_MS = 5 * 60 * 1000;
 
+const HTML_ANIMATION_KIND = 'html_animation';
+
+// Rows not used since `cutoff` (a row never used counts by its creation).
+const unusedBefore = (cutoff: Date): Prisma.AiEditAssetWhereInput => ({
+  OR: [{ lastUsedAt: { lt: cutoff } }, { lastUsedAt: null, createdAt: { lt: cutoff } }],
+});
+
 // A cached file as the resolver reads it.
 export interface AiEditAssetRow {
   id: string;
@@ -79,12 +86,43 @@ export class AiEditAssetsRepository {
     }
   }
 
-  // The files not used since `cutoff` (a row never used counts by its creation), at most `take` of them.
-  async findUnusedSince(cutoff: Date, take: number): Promise<AiEditAssetRow[]> {
-    return this._asset.model.aiEditAsset.findMany({
-      where: {
-        OR: [{ lastUsedAt: { lt: cutoff } }, { lastUsedAt: null, createdAt: { lt: cutoff } }],
+  // Creates or updates a cached asset keyed by `(provider, providerId)` without throwing on conflicts.
+  async upsert(data: NewAiEditAsset): Promise<AiEditAssetRow> {
+    const lastUsedAt = data.lastUsedAt ?? new Date();
+    return this._asset.model.aiEditAsset.upsert({
+      where: { provider_providerId: { provider: data.provider, providerId: data.providerId } },
+      create: { ...data, lastUsedAt },
+      update: {
+        kind: data.kind,
+        objectKey: data.objectKey,
+        ...(data.nativeDurationMs !== undefined ? { nativeDurationMs: data.nativeDurationMs } : {}),
+        ...(data.width !== undefined ? { width: data.width } : {}),
+        ...(data.height !== undefined ? { height: data.height } : {}),
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.slug !== undefined ? { slug: data.slug } : {}),
+        ...(data.price !== undefined ? { price: data.price } : {}),
+        ...(data.query !== undefined ? { query: data.query } : {}),
+        ...(data.colorCodes !== undefined ? { colorCodes: data.colorCodes } : {}),
+        ...(data.meta !== undefined ? { meta: data.meta } : {}),
+        ...(data.source !== undefined ? { source: data.source } : {}),
+        lastUsedAt,
       },
+    });
+  }
+
+  // The files not used since `cutoff` (a row never used counts by its creation), at most `take` of them.
+  // When `htmlAnimCutoff` is given, `html_animation` rows are measured against it instead of `cutoff`.
+  async findUnusedSince(cutoff: Date, take: number, htmlAnimCutoff?: Date): Promise<AiEditAssetRow[]> {
+    const where: Prisma.AiEditAssetWhereInput = htmlAnimCutoff
+      ? {
+          OR: [
+            { kind: HTML_ANIMATION_KIND, ...unusedBefore(htmlAnimCutoff) },
+            { kind: { not: HTML_ANIMATION_KIND }, ...unusedBefore(cutoff) },
+          ],
+        }
+      : unusedBefore(cutoff);
+    return this._asset.model.aiEditAsset.findMany({
+      where,
       orderBy: { createdAt: 'asc' },
       take,
     });

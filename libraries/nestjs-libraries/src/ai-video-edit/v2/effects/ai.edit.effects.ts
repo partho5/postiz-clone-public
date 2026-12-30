@@ -9,12 +9,19 @@ import { EFFECT_FIRST_FREE_S, PICTURES_MAX_PER_MIN, PICTURES_WINDOW_S } from '..
 import { ActivityRow, activityRows, activityText } from '../plan/ai.edit.abridge';
 import { EventLogFile } from '../plan/ai.edit.plan.inputs';
 import { TimeMap, TimeMapCut } from '../plan/ai.edit.timemap';
-import { PY_SPACE, SubtitleWord, norm, transcript } from '../plan/ai.edit.transcript';
+import { LEAD_S, PY_SPACE, SubtitleWord, findAnchor, norm, spokenWords, transcript } from '../plan/ai.edit.transcript';
 import { AnswerError, answerJson } from '../py/answer';
-import { formatFixed, formatG, reprFloat } from '../py/format';
+import { formatFixed, formatG, pyRound, reprFloat } from '../py/format';
 import { CONTENT, EffectRegistry, collectionMenu, lookGroupsText, stillStretches, stillText } from '../registry/ai.edit.registry';
 import { EC_ACTIVITY_HEAD, EC_MENU_SEED } from '../registry/ai.edit.registry.constants';
-import { SECTION_HEAD, effectsPrompt, effectsRules } from './ai.edit.effects.prompts';
+import {
+  SECTION_HEAD,
+  effectsOutputEffectId,
+  effectsPrompt,
+  effectsRules,
+  htmlAnimationOutputFields,
+  htmlAnimationPromptBlock,
+} from './ai.edit.effects.prompts';
 import { PICTURE_GUIDE_EXP, SECTION_HEAD_EXP, effectsPromptExp, effectsRulesExp } from './ai.edit.effects.prompts.exp';
 import { CandidatesLog } from '../trace/ai.edit.candidates';
 
@@ -27,11 +34,18 @@ const PAIRS_OK = [
 ]; // may share a moment
 const pairOk = (a: unknown, b: unknown) => PAIRS_OK.some(([x, y]) => (a === x && b === y) || (a === y && b === x));
 
+// HTML canvas animation bounds (separate from CONTENT / isContent, which remain strictly icon | animated_clip).
+export const HTML_ANIMATION_ID = 'html_animation';
+export const HTML_ANIMATION_MIN_S = 2.0;
+export const HTML_ANIMATION_MAX_S = 5.0;
+
 // One effect of an answer: the fields the sim reads; the model's other fields are kept as they came.
 export interface EffectItem {
   effect_id?: unknown;
   start?: unknown;
   end?: unknown;
+  duration_s?: number;
+  creative_direction?: string;
   script_reference?: unknown;
   anchor?: unknown;
   visual?: unknown;
@@ -43,6 +57,9 @@ type Timed = EffectItem & { start: number; end: number };
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const timed = (e: EffectItem): e is Timed => isNum(e.start) && isNum(e.end);
 const isContent = (eid: unknown): boolean => typeof eid === 'string' && Object.prototype.hasOwnProperty.call(CONTENT, eid);
+const isHtmlAnimation = (eid: unknown): boolean => eid === HTML_ANIMATION_ID;
+const activityOverlap = (activity: readonly ActivityRow[], start: number, end: number): ActivityRow | undefined =>
+  activity.find(([x, y]) => start < y + 0.01 && x - 0.01 < end);
 
 // How the candidates log (diagnosis trace, TSD-04) names one effect of an answer, and the fields it shows of it (as written by the model). The effects
 // trace carries no word of the transcript (no script_reference, anchor, visual or reason), only ids, times and reason codes.
@@ -76,6 +93,10 @@ export interface EffectsInput {
   moodToText: boolean;
   // Temporary experiment flag (AI_EDIT_EXP_MEDIA_PROMPT=1): uses `ai.edit.effects.prompts.exp.ts`.
   expMediaPrompt?: boolean;
+  // Experimental flag (AI_EDIT_EXP_EFFECTS_LINE_ID=1): ask for `line_id` instead of echoing `script_reference`.
+  lineIdOnly?: boolean;
+  // Heavy + switch + capability gate: include §3C html_animation instructions (defaults to registry.allowed.has('html_animation')).
+  htmlAnimation?: boolean;
 }
 
 // The facts the prompt, the merge and the check share (sim: run.py ACTIVITY, NO_PICTURE, ALLOWED).
@@ -84,6 +105,9 @@ export interface EffectsContext {
   activity: ActivityRow[];
   // [a, b] seconds where no picture may start (empty without pictures)
   noPicture: Array<[number, number]>;
+  // Optional video duration (s) and trimmed words for html_animation anchor snapping & end clamping.
+  durationS?: number;
+  words?: SubtitleWord[];
 }
 
 // sim: run.py:no_picture_windows: the times (s, on the video's own timeline) where no picture may start, from the recorder's logs. [] when the
@@ -183,6 +207,14 @@ export interface EffectsPrompts {
   // The speaker-moment spans in the Clef prompt; K7: whether it carried a KNOWN MOOD section.
   spans: Array<[number, number]>;
   mood: boolean;
+  // Metadata used by optional experimental flags (AI_EDIT_EXP_EFFECTS_CLEF_TARGETED / AI_EDIT_EXP_EFFECTS_LINE_ID).
+  menu?: string;
+  pics?: string;
+  noPicture?: string;
+  moodText?: string;
+  momentLines?: string[];
+  transcriptText?: string;
+  htmlAnimation?: boolean;
 }
 
 // sim: run.py:effects_prompt, main (the prompt, the speaker moments and the mood section). At Basic (no pictures in the registry) the picture
@@ -191,6 +223,7 @@ export const buildEffectsPrompts = (input: EffectsInput): EffectsPrompts => {
   const { registry } = input;
   const exp = input.expMediaPrompt === true;
   const pictures = registry.allowed.has('icon');
+  const htmlAnimation = input.htmlAnimation ?? registry.allowed.has(HTML_ANIMATION_ID);
   const activity = activityRows(input.eventlog);
   const layout = layoutOf(input.eventlog, input.words);
   const noPicture = pictures ? noPictureOf(layout) : [];
@@ -203,8 +236,11 @@ export const buildEffectsPrompts = (input: EffectsInput): EffectsPrompts => {
     .join('\n\n');
   const makeRules = exp && pictures ? effectsRulesExp : effectsRules;
   const makePrompt = exp && pictures ? effectsPromptExp : effectsPrompt;
+  const menu = collectionMenu(registry, EC_MENU_SEED);
+  const transcriptText = transcript(input.words);
+  const noPictureTextValue = noPictureText(noPicture);
   const plain = makePrompt({
-    menu: collectionMenu(registry, EC_MENU_SEED),
+    menu,
     rules: makeRules({
       limit: formatG(limitS),
       first: formatG(EFFECT_FIRST_FREE_S),
@@ -213,26 +249,130 @@ export const buildEffectsPrompts = (input: EffectsInput): EffectsPrompts => {
       pwin: formatG(PICTURES_WINDOW_S),
       pictures,
     }),
-    transcript: transcript(input.words),
+    transcript: transcriptText,
     activityHead: EC_ACTIVITY_HEAD,
     activity: activityText(activity),
     durationS: formatFixed(durationS, 1),
     stillText: stillText(stretches, limitS),
     pictures,
     pics,
-    noPicture: noPictureText(noPicture),
+    noPicture: noPictureTextValue,
+    lineIdOnly: input.lineIdOnly === true,
+    htmlAnimation,
   });
   const moments = momentRows(input.clef);
   const mood = pictures ? knownMoodSection('icon or animated clip', input.clef, input.moodToText) : '';
   return {
-    context: { registry, activity, noPicture },
+    context: { registry, activity, noPicture, durationS, words: spokenWords(input.words) },
     durationS,
     stretches,
     plain,
     clef: moments.lines.length || mood ? clefPrompt(plain, moments.lines, mood, EC_ACTIVITY_HEAD, exp && pictures ? SECTION_HEAD_EXP : SECTION_HEAD) : null,
     spans: moments.spans,
     mood: !!mood,
+    menu,
+    pics,
+    noPicture: noPictureTextValue,
+    moodText: mood,
+    momentLines: moments.lines,
+    transcriptText,
+    htmlAnimation,
   };
+};
+
+// Experimental (AI_EDIT_EXP_PROMPT_CACHE=1): the static prefix before the per-video transcript block.
+export const effectsCachePrefix = (prompt: string): string | undefined => {
+  const marker = '\nTRANSCRIPT (times in seconds):\n';
+  const idx = prompt.indexOf(marker);
+  return idx > 0 ? prompt.slice(0, idx) : undefined;
+};
+
+// Experimental (AI_EDIT_EXP_EFFECTS_LINE_ID=1): hydrate `script_reference` from `line_id` ("s12") using the prompt's transcript lines.
+export const hydrateEffectLineIds = (items: EffectItem[], transcriptText: string): EffectItem[] => {
+  const byId = new Map<string, string>();
+  for (const line of transcriptText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const m = trimmed.match(/^(s\d+)\s+\[[\d.]+-[\d.]+\]:/);
+    if (m) {
+      byId.set(m[1], trimmed);
+    }
+  }
+  return items.map((item) => {
+    if (typeof item.script_reference === 'string' && item.script_reference.trim().length > 0) {
+      return item;
+    }
+    const rawId = typeof item.line_id === 'string' ? item.line_id.trim() : '';
+    const full = byId.get(rawId);
+    if (!full) {
+      return item;
+    }
+    return { ...item, script_reference: full };
+  });
+};
+
+// Experimental (AI_EDIT_EXP_EFFECTS_CLEF_TARGETED=1): compact second-pass prompt that only checks SPEAKER MOMENTS (and mood-driven
+// pictures when `moodText` is present) against the already-chosen `plain` timestamps, instead of re-planning the whole video.
+export const buildTargetedClefPrompt = (
+  built: EffectsPrompts,
+  plain: EffectItem[],
+  opts: { lineIdOnly?: boolean; expMediaPrompt?: boolean; htmlAnimation?: boolean } = {}
+): string => {
+  const pictures = !!built.mood && built.context.registry.allowed.has('icon');
+  const htmlAnimation = opts.htmlAnimation ?? built.htmlAnimation === true;
+  const lines = (built.transcriptText ?? '').split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const relevantLines = pictures
+    ? lines
+    : lines.filter((line) => {
+        const m = line.match(/\[([\d.]+)-([\d.]+)\]/);
+        if (!m) return false;
+        const a = Number.parseFloat(m[1]);
+        const b = Number.parseFloat(m[2]);
+        return built.spans.some(([sa, sb]) => a <= sb + 1.0 && b >= sa - 1.0);
+      });
+  const planned = plain
+    .filter((e): e is Timed => timed(e))
+    .map((e) => `- ${formatG(e.start)}-${formatG(e.end)} s: ${String(e.effect_id ?? '')}`)
+    .join('\n') || '- none';
+  const refField = opts.lineIdOnly
+    ? `    "line_id": "<the transcript line id it belongs to, e.g. s12>",`
+    : `    "script_reference": "<the full transcript line it belongs to, copied as is>",`;
+  const effectId = effectsOutputEffectId(pictures, htmlAnimation);
+  const visual = pictures
+    ? `    "visual": "<icon or animated_clip: 2 to 4 plain English search words naming the picture; otherwise null>",\n`
+    : '';
+  const htmlFields = htmlAnimationOutputFields(htmlAnimation);
+  const picturesBlock = pictures
+    ? `\nPICTURES (only when the known mood fits, outside ACTIVITY and NO PICTURE):\n${built.pics ?? ''}\n\nNO PICTURE:\n${built.noPicture ?? '- none'}\n`
+    : '';
+  const htmlBlock = htmlAnimation ? `\n${htmlAnimationPromptBlock(opts.lineIdOnly === true)}\n` : '';
+  const moodBlock = built.moodText ? `\n${built.moodText}\n` : '';
+  const momentHead = opts.expMediaPrompt ? SECTION_HEAD_EXP : SECTION_HEAD;
+  const momentsBlock = built.momentLines?.length ? `\n${momentHead}\n${built.momentLines.join('\n')}\n` : '';
+  return `You are reviewing an already-planned short video edit to suggest ONLY additional effects aligned with SPEAKER MOMENTS (or mood-driven pictures if listed below).
+Do NOT re-plan the whole video. Do NOT repeat any effect starting within 1.0 s of an ALREADY PLANNED item (unless f_step_aside/f_dodge paired with v_spotlight). Return {"effects": []} if nothing worth adding exists.
+
+${built.menu ?? ''}
+${picturesBlock}${htmlBlock}${moodBlock}${momentsBlock}
+ALREADY PLANNED (keep these; do not duplicate):
+${planned}
+
+ACTIVITY (avoid non-facecam overlaps):
+${activityText(built.context.activity)}
+
+RELEVANT TRANSCRIPT LINES (times in seconds):
+${relevantLines.join('\n') || '- none'}
+
+OUTPUT FORMAT (JSON only):
+{"effects": [
+  {
+${refField}
+    "effect_id": "${effectId}",
+    "anchor": "<the word or 2-3 words in that line where it should appear, copied letter for letter from the line>",
+    "start": 5.2,
+    "end": 6.0,
+${visual}${htmlFields}    "reason": "<one short line>"
+  }
+]}`.trim();
 };
 
 // The effects of a level without pictures (Basic, or the `pictures` switch off) carry no picture: a model that names one anyway is not followed
@@ -252,6 +392,126 @@ export const dropPictures = (effects: EffectItem[], log?: CandidatesLog): Effect
     }
     return keep;
   });
+
+// Safety filter: drops html_animation items when the html_animation gate is off (mirrors dropPictures).
+export const dropHtmlAnimations = (effects: EffectItem[], log?: CandidatesLog): EffectItem[] =>
+  effects.filter((e, index) => {
+    const keep = !isHtmlAnimation(e.effect_id);
+    if (!keep) {
+      log?.add(() => ({
+        point: 'effect_check',
+        subject: effectSubject(e, { index: index + 1 }),
+        picked: null,
+        candidates: [{ id: effectTag(e), ok: false, reason: 'html_animation_disabled' }],
+        note: 'html_animation is disabled for this edit',
+      }));
+    }
+    return keep;
+  });
+
+type HtmlAnimCheck =
+  | { ok: true; item: Timed & { duration_s: number; creative_direction: string } }
+  | { ok: false; code: string; why: string; detail?: { [key: string]: unknown } };
+
+// Validates and normalizes one html_animation item. Never logs creative_direction or script text.
+// Enforces only: registry allowed, numeric duration_s > 0 clamped to [2.0, 5.0], non-empty creative_direction,
+// anchor snapping when words resolve, end synced to start + duration_s (clamped to video duration, drop if < 2.0),
+// and active ACTIVITY guard (NOT top-band NO PICTURE).
+const normalizeHtmlAnimation = (e: EffectItem, ctx: EffectsContext): HtmlAnimCheck => {
+  if (!ctx.registry.allowed.has(HTML_ANIMATION_ID)) {
+    return { ok: false, code: 'not_allowed', why: 'html_animation is not allowed' };
+  }
+  if (typeof e.duration_s !== 'number' || !Number.isFinite(e.duration_s) || e.duration_s <= 0) {
+    return { ok: false, code: 'html_animation_bad_duration', why: 'html_animation: missing or non-positive numeric duration_s' };
+  }
+  const creativeDirection = typeof e.creative_direction === 'string' ? e.creative_direction.trim() : '';
+  if (!creativeDirection) {
+    return { ok: false, code: 'html_animation_empty_direction', why: 'html_animation: empty creative_direction' };
+  }
+  if (!isNum(e.start) || e.start < 0) {
+    return { ok: false, code: 'bad_times', why: 'html_animation: bad start time' };
+  }
+  let durationS = pyRound(Math.min(HTML_ANIMATION_MAX_S, Math.max(HTML_ANIMATION_MIN_S, e.duration_s)), 2);
+  let start = e.start;
+  if (ctx.words?.length && typeof e.anchor === 'string') {
+    const idx = findAnchor(e.anchor, start, ctx.words);
+    if (idx !== null) {
+      start = Math.max(0, ctx.words[idx].startMs / 1000 - LEAD_S);
+    }
+  }
+  start = pyRound(Math.max(0, start), 2);
+  let end = pyRound(start + durationS, 2);
+  if (isNum(ctx.durationS) && ctx.durationS > 0 && end > ctx.durationS) {
+    end = pyRound(ctx.durationS, 2);
+    durationS = pyRound(end - start, 2);
+    if (durationS < HTML_ANIMATION_MIN_S) {
+      return {
+        ok: false,
+        code: 'html_animation_too_short_at_end',
+        why: `html_animation: only ${formatFixed(durationS, 2)} s remain before video end`,
+        detail: { remaining_s: durationS, min_s: HTML_ANIMATION_MIN_S },
+      };
+    }
+  }
+  const busy = activityOverlap(ctx.activity, start, end);
+  if (busy) {
+    return {
+      ok: false,
+      code: 'html_animation_on_activity',
+      why: `overlaps the activity ${formatG(busy[0])}-${formatG(busy[1])} (${busy[2]})`,
+      detail: { activity_start: busy[0], activity_end: busy[1], activity: busy[2] },
+    };
+  }
+  return {
+    ok: true,
+    item: { ...e, start, end, duration_s: durationS, creative_direction: creativeDirection },
+  };
+};
+
+// Normalizes, ACTIVITY-guards, and removes overlapping html_animation items (sorted by start; keeps earlier item on overlap).
+// Leaves non-html_animation items untouched; returns the input reference directly when no html_animation items exist.
+export const sanitizeHtmlAnimations = (effects: EffectItem[], ctx: EffectsContext, log?: CandidatesLog): EffectItem[] => {
+  if (!effects.some((e) => isHtmlAnimation(e.effect_id))) {
+    return effects;
+  }
+  const drop = (e: EffectItem, index: number, code: string, why: string, detail: { [key: string]: unknown } = {}) => {
+    log?.add(() => ({
+      point: 'effect_check',
+      subject: effectSubject(e, { index: index + 1 }),
+      picked: null,
+      candidates: [{ id: effectTag(e), ok: false, reason: code, detail }],
+      note: why,
+    }));
+  };
+  const nonHtml: EffectItem[] = [];
+  const candidates: Array<{ index: number; item: Timed & { duration_s: number; creative_direction: string } }> = [];
+  effects.forEach((e, index) => {
+    if (!isHtmlAnimation(e.effect_id)) {
+      nonHtml.push(e);
+      return;
+    }
+    const checked = normalizeHtmlAnimation(e, ctx);
+    if (!('item' in checked)) {
+      drop(e, index, checked.code, checked.why, checked.detail);
+      return;
+    }
+    candidates.push({ index, item: checked.item });
+  });
+  candidates.sort((x, y) => x.item.start - y.item.start || x.index - y.index);
+  const keptHtml: Array<Timed & { duration_s: number; creative_direction: string }> = [];
+  for (const c of candidates) {
+    const overlap = keptHtml.find((prev) => c.item.start < prev.end && prev.start < c.item.end);
+    if (overlap) {
+      drop(c.item, c.index, 'html_animation_overlap', 'overlaps another html_animation', {
+        other_start: overlap.start,
+        other_end: overlap.end,
+      });
+      continue;
+    }
+    keptHtml.push(c.item);
+  }
+  return [...nonHtml, ...keptHtml].sort((x, y) => (isNum(x.start) ? x.start : 0) - (isNum(y.start) ? y.start : 0));
+};
 
 // ---- the answers ----
 
@@ -349,16 +609,20 @@ export const mergeEffects = (
 ): { merged: EffectItem[]; log: string[]; info: EffectsMergeInfo } => {
   const { allowed, layers } = ctx.registry;
   const facecam = layers.get('facecam');
-  const out: EffectItem[] = [...plain];
-  const log = plain.map(
+  const plainBase =
+    allowed.has(HTML_ANIMATION_ID) && plain.some((x) => isHtmlAnimation(x.effect_id))
+      ? sanitizeHtmlAnimations(plain, ctx, candidates)
+      : plain;
+  const out: EffectItem[] = [...plainBase];
+  const log = plainBase.map(
     (e) => `plain   keep ${py(e.effect_id)} ${py(e.start)}-${py(e.end)}` + (e.visual ? ` (${py(e.visual)})` : '')
   );
   const info: EffectsMergeInfo = { added: [], skipped: [] };
   candidates?.add(() => ({
     point: 'effect_merge',
-    subject: { source: 'plain', items: plain.length },
+    subject: { source: 'plain', items: plainBase.length },
     picked: null,
-    candidates: plain.map((e) => ({ id: effectTag(e), ok: true, detail: effectSubject(e) })),
+    candidates: plainBase.map((e) => ({ id: effectTag(e), ok: true, detail: effectSubject(e) })),
     note: 'the plain answer is the base and stays whole',
   }));
   // one row per Clef item (`index`: its place in the Clef answer, from 1)
@@ -385,34 +649,49 @@ export const mergeEffects = (
       row(e, index, false, 'picture_only_from_plain', {}, 'pictures come only from the plain answer (the Clef prompt carried no KNOWN MOOD)');
       continue; // pictures come only from the plain answer
     }
-    if (typeof eid !== 'string' || !allowed.has(eid) || !timed(e) || e.end < e.start) {
-      skip(e, 'not an allowed effect or bad times', index, typeof eid !== 'string' || !allowed.has(eid) ? 'not_allowed' : 'bad_times');
+    if (typeof eid !== 'string' || !allowed.has(eid)) {
+      skip(e, 'not an allowed effect or bad times', index, 'not_allowed');
+      continue;
+    }
+    const htmlAnim = isHtmlAnimation(eid);
+    let candidate: EffectItem = e;
+    if (htmlAnim) {
+      const checked = normalizeHtmlAnimation(e, ctx);
+      if (!('item' in checked)) {
+        skip(e, checked.why, index, checked.code, checked.detail ?? {});
+        continue;
+      }
+      candidate = checked.item;
+    } else if (!timed(e) || e.end < e.start) {
+      skip(e, 'not an allowed effect or bad times', index, 'bad_times');
       continue;
     }
     const picture = isContent(eid);
     if (picture) {
-      const line = transcriptLine(e.script_reference, transcriptText);
+      const line = transcriptLine(candidate.script_reference, transcriptText);
       if (line === null) {
-        skip(e, 'picture: its script_reference is not a transcript line', index, 'picture_reference_not_in_transcript');
+        skip(candidate, 'picture: its script_reference is not a transcript line', index, 'picture_reference_not_in_transcript');
         continue;
       }
-      if (!anchorInLine(e.anchor, line)) {
-        skip(e, 'picture: its anchor is not in that line', index, 'picture_anchor_not_in_line');
+      if (!anchorInLine(candidate.anchor, line)) {
+        skip(candidate, 'picture: its anchor is not in that line', index, 'picture_anchor_not_in_line');
         continue;
       }
-      if (!e.visual) {
-        skip(e, 'picture: no visual', index, 'picture_no_visual');
+      if (!candidate.visual) {
+        skip(candidate, 'picture: no visual', index, 'picture_no_visual');
         continue;
       }
-    } else if (!spans.some(([a, b]) => a - MOMENT_MARGIN_S <= e.start && e.start <= b + MOMENT_MARGIN_S)) {
-      skip(e, `starts outside every speaker-moment span (+-${formatG(MOMENT_MARGIN_S)} s)`, index, 'outside_speaker_moment', { margin_s: MOMENT_MARGIN_S, spans: spans.length });
+    } else if (!spans.some(([a, b]) => a - MOMENT_MARGIN_S <= (candidate.start as number) && (candidate.start as number) <= b + MOMENT_MARGIN_S)) {
+      skip(candidate, `starts outside every speaker-moment span (+-${formatG(MOMENT_MARGIN_S)} s)`, index, 'outside_speaker_moment', { margin_s: MOMENT_MARGIN_S, spans: spans.length });
       continue;
     }
-    const twin = plain.find((x): x is Timed => x.effect_id === eid && timed(x) && Math.abs(x.start - e.start) < TOGETHER_S);
+    const a = candidate.start as number;
+    const b = candidate.end as number;
+    const twin = plainBase.find((x): x is Timed => x.effect_id === eid && timed(x) && Math.abs(x.start - a) < TOGETHER_S);
     if (twin) {
       skip(
-        e,
-        twin.start !== e.start || twin.end !== e.end ? `the plain answer has ${eid} at ${py(twin.start)}-${py(twin.end)} (kept)` : `the plain answer has the same ${eid}`,
+        candidate,
+        twin.start !== a || twin.end !== b ? `the plain answer has ${eid} at ${py(twin.start)}-${py(twin.end)} (kept)` : `the plain answer has the same ${eid}`,
         index,
         'plain_has_it',
         { plain_start: twin.start, plain_end: twin.end }
@@ -420,11 +699,9 @@ export const mergeEffects = (
       continue;
     }
     const { maxPerVideo: cap, gapS: gap } = allowed.get(eid)!;
-    const a = e.start;
-    const b = e.end;
     const near = out.find((x): x is Timed => timed(x) && Math.abs(x.start - a) < TOGETHER_S && !pairOk(x.effect_id, eid));
     const same = out.filter((x): x is Timed => x.effect_id === eid && timed(x));
-    const busy = ctx.activity.find(([x, y]) => a < y + 0.01 && x - 0.01 < b);
+    const busy = activityOverlap(ctx.activity, a, b);
     const isFacecam = !!facecam && facecam.has(eid);
     let why: string | null = null;
     // the candidates log's reason code and numbers for `why` (diagnosis trace only)
@@ -438,7 +715,7 @@ export const mergeEffects = (
       why = `${eid} is at its cap of ${cap}`;
       code = 'at_cap';
       detail = { cap, used: same.length };
-    } else if (same.some((x) => a - x.end < gap - 0.01 && x.start - b < gap - 0.01)) {
+    } else if (!htmlAnim && same.some((x) => a - x.end < gap - 0.01 && x.start - b < gap - 0.01)) {
       why = `closer than ${formatG(gap)} s to another ${eid}`;
       code = 'cooldown';
       detail = { gap_s: gap };
@@ -446,6 +723,12 @@ export const mergeEffects = (
       why = `overlaps the activity ${formatG(busy[0])}-${formatG(busy[1])} (${busy[2]})`;
       code = 'on_activity';
       detail = { activity_start: busy[0], activity_end: busy[1], activity: busy[2] };
+    } else if (htmlAnim) {
+      const htmlAnims = out.filter((x): x is Timed => isHtmlAnimation(x.effect_id) && timed(x));
+      if (htmlAnims.some((x) => a < x.end && x.start < b)) {
+        why = 'overlaps another html_animation';
+        code = 'html_animation_overlap';
+      }
     } else if (picture) {
       // K7: the picture checks of check()
       const { minS: lo, maxS: hi } = allowed.get(eid)!;
@@ -468,16 +751,16 @@ export const mergeEffects = (
       }
     }
     if (why) {
-      skip(e, why, index, code, detail);
+      skip(candidate, why, index, code, detail);
       continue;
     }
-    out.push(e);
+    out.push(candidate);
     const reason = picture
       ? 'a picture with its reason in the transcript (the prompt carried a KNOWN MOOD), nothing like it in the plain answer'
       : 'at a speaker moment, nothing like it in the plain answer';
     info.added.push({ effect_id: eid, start: a, end: b, why: reason });
     log.push(`clef    add  ${eid} ${py(a)}-${py(b)}: ${reason}`);
-    row(e, index, true, undefined, { picture }, reason);
+    row(candidate, index, true, undefined, { picture }, reason);
   }
   out.sort((x, y) => (isNum(x.start) ? x.start : 0) - (isNum(y.start) ? y.start : 0));
   return { merged: out, log, info };
@@ -500,6 +783,7 @@ export const checkEffects = (effects: EffectItem[] | null, ctx: EffectsContext, 
   const { allowed } = ctx.registry;
   const problems: string[] = [];
   const shown: Array<[number, number, number]> = [];
+  const shownHtml: Array<[number, number, number]> = [];
   effects.forEach((e, index) => {
     const n = index + 1;
     const eid = e.effect_id;
@@ -519,6 +803,33 @@ export const checkEffects = (effects: EffectItem[] | null, ctx: EffectsContext, 
     const { minS: lo, maxS: hi } = allowed.get(eid)!;
     if (!(lo - 0.05 <= b - a && b - a <= hi + 0.05)) {
       flag(`${tag}: lasts ${formatFixed(b - a, 2)} s, allowed ${formatG(lo)}-${formatG(hi)} s`, 'length', { length_s: b - a, min_s: lo, max_s: hi });
+    }
+    if (eid === 'tr_cube_rotate') {
+      const nearSlide = ctx.activity.some(
+        ([x, , what]) => String(what).trim().toLowerCase() === 'slide change' && x - 0.35 <= a && a <= x + 0.15
+      );
+      if (!nearSlide) {
+        flag(`${tag}: tr_cube_rotate is only allowed on a slide change`, 'cube_requires_slide_change');
+      }
+    }
+    if (isHtmlAnimation(eid)) {
+      if (typeof e.duration_s !== 'number' || !Number.isFinite(e.duration_s) || e.duration_s <= 0) {
+        flag(`${tag}: missing or non-positive numeric duration_s`, 'html_animation_bad_duration');
+      }
+      if (typeof e.creative_direction !== 'string' || !e.creative_direction.trim()) {
+        flag(`${tag}: empty creative_direction`, 'html_animation_empty_direction');
+      }
+      for (const [x, y, what] of ctx.activity) {
+        if (a < y + 0.01 && x - 0.01 < b) {
+          flag(`${tag}: overlaps activity ${formatG(x)}-${formatG(y)} (${what})`, 'html_animation_on_activity', { activity_start: x, activity_end: y, activity: what });
+        }
+      }
+      for (const [x, y, other] of shownHtml) {
+        if (a < y && x < b) {
+          flag(`${tag}: overlaps #${other}`, 'html_animation_overlap', { other });
+        }
+      }
+      shownHtml.push([a, b, n]);
     }
     if (isContent(eid)) {
       if (!e.visual) {
@@ -570,7 +881,7 @@ export const checkEffects = (effects: EffectItem[] | null, ctx: EffectsContext, 
     }
     same.slice(1).forEach((y, k) => {
       const x = same[k];
-      if (y.start - x.end < gap - 0.01) {
+      if (!isHtmlAnimation(eid) && y.start - x.end < gap - 0.01) {
         problem(problems, `${eid}: ${py(x.end)} -> ${py(y.start)} is closer than ${formatG(gap)} s apart`, () => ({ effect_id: eid, start: y.start }), effectTag(y), 'cooldown', {
           previous_end: x.end,
           gap_s: gap,

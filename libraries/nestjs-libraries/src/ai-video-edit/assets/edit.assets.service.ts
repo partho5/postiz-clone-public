@@ -19,11 +19,39 @@ import {
   AiEditAssetsRepository,
 } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.edit.assets.repository';
 import { R2, R2_BUCKET } from '@gitroom/nestjs-libraries/upload/r2.uploader';
-import { FileInfo, assetKey, assetRetentionDays, mp4Info, pngInfo, soundAssets } from './edit.asset.files';
+import {
+  FileInfo,
+  MAX_HTML_BYTES,
+  assetKey,
+  assetRetentionDays,
+  htmlAnimRetentionDays,
+  mp4Info,
+  pngInfo,
+  soundAssets,
+} from './edit.asset.files';
+import { hashHtml, htmlAnimAssetId } from '@gitroom/nestjs-libraries/ai-video-edit/v2/html-animation/ai.edit.html.animation';
 import { AssetKind, IconscoutClient, IconscoutHit } from './iconscout.client';
 
 // The provider the cache rows name.
 const PROVIDER = 'iconscout';
+const HTML_ANIM_PROVIDER = 'canvas-anim';
+const HTML_ANIM_CONTENT_TYPE = 'text/html; charset=utf-8';
+const HTML_ANIM_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+
+export interface SaveHtmlAnimationInput {
+  html: string;
+  hash32?: string;
+  durationMs: number;
+  width: number;
+  height: number;
+}
+
+export interface SavedHtmlAnimation {
+  assetId: string;
+  url: string;
+  key: string;
+  bytes: number;
+}
 
 // The queries answered lately, to the provider id they ended in (per process; the rows are the shared cache): a repeat
 // of a query makes no IconScout call at all. Bounded, the oldest forgotten first.
@@ -39,7 +67,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 3000;
 
 // The kind of file each asset kind must be served as (the family of its content type).
-const CONTENT_FAMILY: Record<PlanAsset['kind'], string> = { video: 'video/', icon: 'image/', sound: 'audio/' };
+const CONTENT_FAMILY: Record<PlanAsset['kind'], string> = {
+  video: 'video/',
+  icon: 'image/',
+  sound: 'audio/',
+  html_animation: 'text/',
+};
 
 // What the resolver gives the planner: the icon per slot id, the sound ids the plan may use and every entry the plan
 // may name (the plan keeps those it uses).
@@ -318,16 +351,65 @@ export class EditAssetsService {
     });
   }
 
-  // Deletes the cached files not used for AI_EDIT_ASSET_RETENTION_DAYS days: the object from R2 first, then its row, so a
-  // failed delete leaves the row to try again the next day and never an object nothing names. Answers how many went.
-  // Never throws.
+  // Uploads a validated HTML canvas animation to R2 first, then upserts its shared cache row under
+  // `@@unique([provider, providerId])`. Content-addressed by `hash32`, so re-uploads and concurrent duplicates are safe.
+  async saveHtmlAnimation(input: SaveHtmlAnimationInput): Promise<SavedHtmlAnimation> {
+    const body = Buffer.from(input.html, 'utf8');
+    const bytes = body.byteLength;
+    if (bytes === 0 || bytes > MAX_HTML_BYTES) {
+      throw new Error(`HTML animation size ${bytes} bytes is outside 1..${MAX_HTML_BYTES}`);
+    }
+    const hash32 = input.hash32 ?? hashHtml(input.html);
+    const key = assetKey(HTML_ANIM_PROVIDER, hash32, 'html');
+    if (!key) {
+      throw new Error('Invalid HTML animation hash');
+    }
+    await R2.send(
+      new PutObjectCommand({
+        Bucket: R2_BUCKET,
+        Key: key,
+        Body: body,
+        ContentType: HTML_ANIM_CONTENT_TYPE,
+        CacheControl: HTML_ANIM_CACHE_CONTROL,
+      })
+    );
+    await this._assets.upsert({
+      provider: HTML_ANIM_PROVIDER,
+      providerId: hash32,
+      kind: 'html_animation',
+      objectKey: key,
+      nativeDurationMs: input.durationMs,
+      width: input.width,
+      height: input.height,
+      source: 'muse',
+      meta: {
+        contentType: HTML_ANIM_CONTENT_TYPE,
+        bytes,
+      },
+      lastUsedAt: new Date(),
+    });
+    return {
+      assetId: htmlAnimAssetId(hash32),
+      url: mediaUrl(key),
+      key,
+      bytes,
+    };
+  }
+
+  // Deletes the cached files not used past their retention (AI_EDIT_HTML_ANIM_RETENTION_DAYS, default 7, for
+  // `html_animation`; AI_EDIT_ASSET_RETENTION_DAYS, default 30, for all other kinds): the object from R2 first, then its
+  // row, so a failed delete leaves the row to try again the next day and never an object nothing names. Answers how many
+  // went. Never throws.
   async purgeUnused(now: Date = new Date()): Promise<{ purged: number; failed: number }> {
     const cutoff = new Date(now.getTime() - assetRetentionDays(process.env.AI_EDIT_ASSET_RETENTION_DAYS) * DAY_MS);
+    const htmlAnimCutoff = new Date(
+      now.getTime() - htmlAnimRetentionDays(process.env.AI_EDIT_HTML_ANIM_RETENTION_DAYS) * DAY_MS
+    );
     let purged = 0;
     let failed = 0;
     try {
       for (let batch = 0; batch < PURGE_MAX_BATCHES; batch++) {
-        const rows = await this._assets.findUnusedSince(cutoff, PURGE_BATCH);
+        const rows = await this._assets.findUnusedSince(cutoff, PURGE_BATCH, htmlAnimCutoff);
         const gone: string[] = [];
         for (const row of rows) {
           try {

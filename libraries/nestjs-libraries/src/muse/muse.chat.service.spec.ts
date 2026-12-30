@@ -2,9 +2,12 @@
 import OpenAI from 'openai';
 import { z } from 'zod';
 import {
+  MUSE_CHAT_DEFAULT_MODEL,
   MUSE_CHAT_MAX_COMPLETION_TOKENS,
+  MUSE_CHAT_TEXT_MAX_COMPLETION_TOKENS,
   MUSE_CHAT_TIMEOUT_MS,
   MuseChatService,
+  MuseEmptyContentError,
 } from '@gitroom/nestjs-libraries/muse/muse.chat.service';
 
 const Answer = z.object({ direction: z.string() });
@@ -33,14 +36,16 @@ const answerOf = (cached = 0) => ({
 describe('MuseChatService', () => {
   const realKey = process.env.META_MUSE_API_KEY;
   let parse: jest.Mock;
+  let create: jest.Mock;
   let service: MuseChatService;
 
   beforeEach(() => {
     parse = jest.fn().mockResolvedValue(answerOf(80));
+    create = jest.fn();
     service = new MuseChatService();
     jest
       .spyOn(service as any, 'client')
-      .mockReturnValue({ chat: { completions: { parse } } });
+      .mockReturnValue({ chat: { completions: { parse, create } } });
   });
 
   afterEach(() => {
@@ -246,6 +251,235 @@ describe('MuseChatService', () => {
       await expect(service.directEdit('m', 'high', EDIT_MESSAGES, usage)).rejects.toBeInstanceOf(OpenAI.APIError);
 
       expect(usage.map((u) => u.ok)).toEqual([true, false]);
+    });
+  });
+
+  describe('askText', () => {
+    const textAnswer = (
+      content: string | null,
+      extra: {
+        finish_reason?: string | null;
+        refusal?: string | null;
+        reasoning_tokens?: number;
+        completion_tokens?: number;
+      } = {}
+    ) => ({
+      model: 'muse-ember-1.1-0001',
+      choices: [
+        {
+          finish_reason: extra.finish_reason ?? 'stop',
+          message: {
+            content,
+            ...(extra.refusal !== undefined ? { refusal: extra.refusal } : {}),
+          },
+        },
+      ],
+      usage: {
+        prompt_tokens: 400,
+        completion_tokens: extra.completion_tokens ?? 120,
+        prompt_tokens_details: { cached_tokens: 256 },
+        ...(extra.reasoning_tokens !== undefined
+          ? {
+              completion_tokens_details: {
+                reasoning_tokens: extra.reasoning_tokens,
+              },
+            }
+          : {}),
+      },
+    });
+
+    it('calls chat.completions.create with defaults, returns raw text and records usage', async () => {
+      create.mockResolvedValue(textAnswer('plain answer'));
+      const usage: any[] = [];
+
+      const result = await service.askText({ prompt: 'alpha prompt' }, usage);
+
+      expect(result).toBe('plain answer');
+      expect(parse).not.toHaveBeenCalled();
+      const [body, options] = create.mock.calls[0];
+      expect(body).toEqual({
+        model: MUSE_CHAT_DEFAULT_MODEL,
+        max_completion_tokens: MUSE_CHAT_TEXT_MAX_COMPLETION_TOKENS,
+        messages: [{ role: 'user', content: 'alpha prompt' }],
+        prompt_cache_retention: '24h',
+      });
+      expect(body).not.toHaveProperty('reasoning_effort');
+      expect(body).not.toHaveProperty('response_format');
+      expect(options).toEqual({ timeout: 120_000, maxRetries: 1 });
+      expect(usage).toHaveLength(1);
+      expect(usage[0]).toMatchObject({
+        model: 'muse-ember-1.1-0001',
+        input_tokens: 400,
+        output_tokens: 120,
+        cached_tokens: 256,
+        estimated: false,
+        ok: true,
+      });
+    });
+
+    it('sends optional model, system as developer, and effort without requiring usage', async () => {
+      create.mockResolvedValue(textAnswer('ok'));
+
+      await expect(
+        service.askText({
+          model: 'custom-model',
+          system: 'rule text',
+          prompt: 'user text',
+          effort: 'high',
+        })
+      ).resolves.toBe('ok');
+
+      const [body] = create.mock.calls[0];
+      expect(body).toEqual({
+        model: 'custom-model',
+        reasoning_effort: 'high',
+        max_completion_tokens: 64_000,
+        messages: [
+          { role: 'developer', content: 'rule text' },
+          { role: 'user', content: 'user text' },
+        ],
+        prompt_cache_retention: '24h',
+      });
+    });
+
+    it('omits blank system prompt and falls back to default model for blank model', async () => {
+      create.mockResolvedValue(textAnswer('done'));
+
+      await service.askText({ model: '   ', system: '  ', prompt: 'hello' });
+
+      const [body] = create.mock.calls[0];
+      expect(body.model).toBe('muse-ember-1.1');
+      expect(body.messages).toEqual([{ role: 'user', content: 'hello' }]);
+    });
+
+    it('throws MuseEmptyContentError with safe metadata on reasoning exhaustion and records reported usage', async () => {
+      create.mockResolvedValue(
+        textAnswer('', {
+          finish_reason: 'length',
+          completion_tokens: 16_000,
+          reasoning_tokens: 16_000,
+        })
+      );
+      const usage: any[] = [];
+
+      let caught: unknown;
+      try {
+        await service.askText({ prompt: 'secret-prompt-marker' }, usage);
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(MuseEmptyContentError);
+      const message = (caught as Error).message;
+      expect(message).toContain('finish_reason=length');
+      expect(message).toContain('completion_tokens=16000');
+      expect(message).toContain('reasoning_tokens=16000');
+      expect(message).toContain('reasoning exhaustion');
+      expect(message).not.toContain('secret-prompt-marker');
+      expect(usage).toHaveLength(1);
+      expect(usage[0]).toMatchObject({
+        model: 'muse-ember-1.1-0001',
+        input_tokens: 400,
+        output_tokens: 16_000,
+        cached_tokens: 256,
+        estimated: false,
+        ok: false,
+      });
+    });
+
+    it('throws MuseEmptyContentError on null or whitespace-only content', async () => {
+      create.mockResolvedValueOnce(textAnswer(null));
+      await expect(service.askText({ prompt: 'x' })).rejects.toBeInstanceOf(
+        MuseEmptyContentError
+      );
+
+      create.mockResolvedValueOnce(textAnswer('   \n\t  '));
+      await expect(service.askText({ prompt: 'x' })).rejects.toBeInstanceOf(
+        MuseEmptyContentError
+      );
+    });
+
+    it('throws on refusal without exposing refusal text or prompt and records reported usage', async () => {
+      create.mockResolvedValue(
+        textAnswer('', { refusal: 'secret-refusal-marker' })
+      );
+      const usage: any[] = [];
+
+      await expect(
+        service.askText({ prompt: 'secret-prompt-marker' }, usage)
+      ).rejects.toThrow('Muse chat request refused');
+      expect(usage).toHaveLength(1);
+      expect(usage[0]).toMatchObject({
+        model: 'muse-ember-1.1-0001',
+        input_tokens: 400,
+        output_tokens: 120,
+        estimated: false,
+        ok: false,
+      });
+    });
+
+    it('pushes estimated failed usage and rethrows when create fails', async () => {
+      create.mockRejectedValue(
+        new OpenAI.APIError(500, { message: 'down' }, 'down', new Headers())
+      );
+      const usage: any[] = [];
+
+      await expect(
+        service.askText({ prompt: 'x' }, usage)
+      ).rejects.toBeInstanceOf(OpenAI.APIError);
+      expect(usage).toHaveLength(1);
+      expect(usage[0]).toMatchObject({
+        model: MUSE_CHAT_DEFAULT_MODEL,
+        estimated: true,
+        output_tokens: 0,
+        ok: false,
+      });
+    });
+
+    it('retries once without prompt_cache_retention when a 400 names it, and later calls omit it', async () => {
+      await new Promise<void>((resolve, reject) => {
+        jest.isolateModules(() => {
+          const IsolatedOpenAI = require('openai').default as typeof OpenAI;
+          const {
+            MuseChatService: IsolatedMuseChatService,
+          } = require('@gitroom/nestjs-libraries/muse/muse.chat.service') as {
+            MuseChatService: typeof MuseChatService;
+          };
+          const isolatedService = new IsolatedMuseChatService();
+          const isolatedCreate = jest
+            .fn()
+            .mockRejectedValueOnce(
+              new IsolatedOpenAI.APIError(
+                400,
+                { message: 'Unknown parameter: prompt_cache_retention' },
+                'Unknown parameter: prompt_cache_retention',
+                new Headers()
+              )
+            )
+            .mockResolvedValue(textAnswer('recovered'));
+          jest
+            .spyOn(isolatedService as any, 'client')
+            .mockReturnValue({ chat: { completions: { create: isolatedCreate } } });
+
+          (async () => {
+            expect(await isolatedService.askText({ prompt: 'first' })).toBe(
+              'recovered'
+            );
+            expect(isolatedCreate).toHaveBeenCalledTimes(2);
+            expect(isolatedCreate.mock.calls[0][0].prompt_cache_retention).toBe(
+              '24h'
+            );
+            expect(isolatedCreate.mock.calls[1][0]).not.toHaveProperty(
+              'prompt_cache_retention'
+            );
+
+            await isolatedService.askText({ prompt: 'second' });
+            expect(isolatedCreate.mock.calls[2][0]).not.toHaveProperty(
+              'prompt_cache_retention'
+            );
+          })().then(resolve, reject);
+        });
+      });
     });
   });
 

@@ -182,6 +182,9 @@ export const optionsFor = (item: Pick<VariationItem, 'kind' | 'effect_id'>, text
   if (item.kind === 'icon' || item.kind === 'animated_clip') {
     return { size: Object.keys(SIZE_INTENT), entry_ms: { range: entryRange('i_scale_pop') } };
   }
+  if (item.effect_id === 'html_animation') {
+    return {};
+  }
   const e = reg(item.effect_id);
   const skip = new Set([...CODE_OWNED, ...(CODE_OWNED_BY_EFFECT[e.id] ?? [])]);
   const out: Options = {};
@@ -315,6 +318,15 @@ export const coreItems = (input: CoreInput, notes: string[], log?: CandidatesLog
       }));
       return;
     }
+    if (e.effect_id === 'html_animation') {
+      log?.add(() => ({
+        point: 'variation_core',
+        subject: { id: `e${n + 1}`, effect_id: e.effect_id, start: e.start, end: e.end },
+        picked: null,
+        candidates: [{ id: `e${n + 1}`, ok: false, reason: 'code_owned' }],
+      }));
+      return;
+    }
     items.push({
       id: `e${n + 1}`,
       kind: e.effect_id === 'icon' || e.effect_id === 'animated_clip' ? e.effect_id : 'effect',
@@ -357,8 +369,9 @@ export const groupOf = (item: VariationItem): string => (item.kind === 'text' ? 
 // sim: run-variation.py:build_prompt: the prompt the sim sends, from the decided items and every item's options.
 export const buildVariationPrompt = (items: VariationItem[], allOpts: Map<string, Options>, text: TextOptions): string => {
   const lookList = text.looks.map((k) => `- ${k}: ${lookWords(textStyle(k))}`).join('\n');
+  const shown = items.filter((i) => i.effect_id !== 'html_animation');
   const groups = new Map<string, Options>();
-  for (const i of items) {
+  for (const i of shown) {
     const group = groupOf(i);
     if (!groups.has(group)) {
       groups.set(group, allOpts.get(i.id)!);
@@ -376,7 +389,7 @@ export const buildVariationPrompt = (items: VariationItem[], allOpts: Map<string
       return `- ${g}${known ? ` (${modelText(known.describe ?? '')})` : ''}\n    ${optionsText(o) || 'nothing to choose'}${sizes}`;
     })
     .join('\n');
-  return variationPrompt(lookList, optionList, items.map((i) => `${describe(i)}   [options: ${groupOf(i)}]`).join('\n'));
+  return variationPrompt(lookList, optionList, shown.map((i) => `${describe(i)}   [options: ${groupOf(i)}]`).join('\n'));
 };
 
 // sim: run-variation.py:_number: the model's value as a finite number, or null. A string that parses as a finite number ("1.2", " 0.85 ") counts as
@@ -479,6 +492,10 @@ export const parseChoices = (answer: string): Map<string, { [name: string]: unkn
 // TSD-04): a `variation_core` row per item left out (`not_in_contract`); it changes nothing.
 export const knownItems = (items: VariationItem[], log?: CandidatesLog): VariationItem[] =>
   items.filter((i) => {
+    if (i.effect_id === 'html_animation') {
+      log?.add(() => ({ point: 'variation_core', subject: itemSubject(i), picked: null, candidates: [{ id: i.id, ok: false, reason: 'code_owned' }] }));
+      return false;
+    }
     const keep = i.kind !== 'effect' || contractEffects().has(i.effect_id);
     if (!keep) {
       log?.add(() => ({ point: 'variation_core', subject: itemSubject(i), picked: null, candidates: [{ id: i.id, ok: false, reason: 'not_in_contract' }] }));
@@ -496,6 +513,9 @@ export const applyChoices = (
   log?: CandidatesLog
 ): VariationItem[] => {
   for (const i of items) {
+    if (i.effect_id === 'html_animation') {
+      continue;
+    }
     const c = choices.get(i.id) ?? {};
     if (!Object.keys(c).length) {
       notes.push(`${i.id}: no choice given, defaults kept`);

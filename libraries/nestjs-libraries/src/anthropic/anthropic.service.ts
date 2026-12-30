@@ -50,6 +50,10 @@ export interface EditTextRequest {
   prompt: string;
   images?: { label: string; url: string }[];
   timeoutMs: number;
+  // Optional static prefix of `prompt` to mark with Anthropic ephemeral prompt caching.
+  cachePrefix?: string;
+  // Optional flag to disable adaptive thinking (for simple enum/index calls).
+  disableThinking?: boolean;
 }
 
 // The answer of a call as the schema's shape: only a finished answer that is valid JSON of that shape is an answer. A
@@ -424,23 +428,34 @@ export class AnthropicService implements EditLlmClient {
   async askText(request: EditTextRequest, usage?: LlmUsage[]): Promise<string> {
     const startedAt = Date.now();
     const inputChars = request.prompt.length + (request.images ?? []).reduce((sum, image) => sum + image.label.length, 0);
+    const cachePrefix = request.cachePrefix && request.prompt.startsWith(request.cachePrefix) ? request.cachePrefix : undefined;
+    const promptBlocks = cachePrefix
+      ? [
+          { type: 'text' as const, text: cachePrefix, cache_control: { type: 'ephemeral' as const } },
+          ...(request.prompt.length > cachePrefix.length
+            ? [{ type: 'text' as const, text: request.prompt.slice(cachePrefix.length) }]
+            : []),
+        ]
+      : [{ type: 'text' as const, text: request.prompt }];
     const content = request.images?.length
       ? [
           ...request.images.flatMap((image) => [
             { type: 'text' as const, text: image.label },
             { type: 'image' as const, source: { type: 'url' as const, url: image.url } },
           ]),
-          { type: 'text' as const, text: request.prompt },
+          ...promptBlocks,
         ]
-      : request.prompt;
+      : cachePrefix
+        ? promptBlocks
+        : request.prompt;
     let recorded = false;
     try {
       const response = await this.client().messages.create(
         {
           model: request.model,
           max_tokens: TEXT_MAX_TOKENS,
-          thinking: { type: 'adaptive' },
-          output_config: { effort: request.effort },
+          thinking: request.disableThinking ? { type: 'disabled' as const } : { type: 'adaptive' as const },
+          ...(request.disableThinking ? {} : { output_config: { effort: request.effort } }),
           messages: [{ role: 'user', content }],
         },
         { timeout: request.timeoutMs, maxRetries: 1, headers: { 'anthropic-version': TEXT_API_VERSION } }

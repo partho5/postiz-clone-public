@@ -95,8 +95,13 @@ export interface ScoredChunk extends BrollChunk {
 }
 
 // sim: broll.py:chunks. Consecutive whole sentences inside the middle (from the hook's end to the payoff's start), 8-12 s each, each ending at a
-// sentence end. A middle under MIDDLE_MIN_MS: none.
-export const chunks = (words: SubtitleWord[], durMs: number): BrollChunk[] => {
+// sentence end. A middle under MIDDLE_MIN_MS: none. When `excludedMs` is provided, candidate chunks overlapping any half-open [start_ms, end_ms)
+// excluded window (e.g. `html_animation`) are omitted; omitted/empty leaves output unchanged.
+export const chunks = (
+  words: SubtitleWord[],
+  durMs: number,
+  excludedMs?: ReadonlyArray<readonly [number, number]>
+): BrollChunk[] => {
   const lo = Math.trunc(BROLL_START_GUARD_S * 1000);
   const hi = durMs - Math.trunc(BROLL_END_GUARD_S * 1000);
   if (hi - lo < MIDDLE_MIN_MS) {
@@ -129,7 +134,23 @@ export const chunks = (words: SubtitleWord[], durMs: number): BrollChunk[] => {
       groups.push(cur);
     }
   }
-  return groups.map((g, k) => ({ id: `c${k + 1}`, start_ms: g[0][0], end_ms: g[g.length - 1][1], first: g[0][2], last: g[g.length - 1][3] }));
+  const built = groups.map((g, k) => ({
+    id: `c${k + 1}`,
+    start_ms: g[0][0],
+    end_ms: g[g.length - 1][1],
+    first: g[0][2],
+    last: g[g.length - 1][3],
+  }));
+  if (!excludedMs?.length) {
+    return built;
+  }
+  const active = excludedMs.filter(
+    ([exStart, exEnd]) => Number.isFinite(exStart) && Number.isFinite(exEnd) && exStart < exEnd
+  );
+  if (!active.length) {
+    return built;
+  }
+  return built.filter((c) => !active.some(([exStart, exEnd]) => c.start_ms < exEnd && exStart < c.end_ms));
 };
 
 // sim: broll.py:broll_max. The most clips: 2 per minute, rounded half up, at least 1 (owner 2026-12-15; was 1 up to a minute, then

@@ -363,6 +363,52 @@ export const checkLayout = (input: LayoutGateInput): GateReport => {
       );
     }
   }
+  // HTML canvas animations: valid contract duration, matching html_animation asset, and no overlap with b_roll or other html_animation items.
+  const htmlAnims = items.filter((i) => i.effect === 'html_animation');
+  const htmlAnimContract = CONTRACT_MIRROR.effects.find((e) => e.id === 'html_animation');
+  const htmlAnimMinMs = htmlAnimContract?.min_duration_ms ?? 2000;
+  const htmlAnimMaxMs = htmlAnimContract?.max_duration_ms ?? 5000;
+  for (const it of htmlAnims) {
+    const [a, b] = [it.start_ms, it.end_ms];
+    const bad: string[] = [];
+    const durationMs = b - a;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || durationMs <= 0) {
+      bad.push(
+        Number.isFinite(durationMs)
+          ? `invalid duration ${formatG(durationMs / 1000)} s (end_ms must be greater than start_ms)`
+          : 'invalid duration (start_ms and end_ms must be finite numbers)'
+      );
+    } else if (!(htmlAnimMinMs - 1e-6 <= durationMs && durationMs <= htmlAnimMaxMs + 1e-6)) {
+      bad.push(
+        `it is ${formatG(durationMs / 1000)} s long, outside ${formatG(htmlAnimMinMs / 1000)}-${formatG(htmlAnimMaxMs / 1000)} s`
+      );
+    }
+    for (const x of items) {
+      if (
+        x !== it &&
+        (x.effect === 'b_roll' || x.effect === 'html_animation') &&
+        a < b &&
+        x.start_ms < x.end_ms &&
+        x.start_ms < b &&
+        a < x.end_ms
+      ) {
+        bad.push(`it overlaps ${x.id} ${x.effect} ${formatFixed(x.start_ms / 1000, 2)}-${formatFixed(x.end_ms / 1000, 2)} s`);
+      }
+    }
+    const rawAsset = ((it.params ?? {}) as Entry).asset;
+    const asset = typeof rawAsset === 'string' ? rawAsset : '';
+    if (!asset.trim() || !(plan.assets ?? []).some((x) => x.id === asset && x.kind === 'html_animation')) {
+      bad.push(`its asset ${reprStr(asset)} is not an html_animation entry of the plan's assets`);
+    }
+    if (bad.length) {
+      fails.push(`${it.id}: FAIL html_animation ${formatFixed(a / 1000, 2)}-${formatFixed(b / 1000, 2)} s: ${bad.join('; ')}`);
+      lines.push(fails[fails.length - 1]);
+    } else {
+      lines.push(
+        `ok   ${it.id} html_animation ${formatFixed(a / 1000, 2)}-${formatFixed(b / 1000, 2)} s: valid duration; clear of b_roll and other html_animation; asset ${asset} present`
+      );
+    }
+  }
   // EC1: the idle stretches are a REPORT only; a move counts its first 2 s (as the prompt says); the answer to a gap is the prompt
   const punch = ((plan.structure.cut_punch ?? []) as Array<{ t_ms: number }>).map((k) => k.t_ms);
   const idle = idleStretches(lay, items, punch, input.stillLimitS, 2.0);

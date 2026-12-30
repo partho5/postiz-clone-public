@@ -2,10 +2,10 @@
 // the waits for the phone; each step here is one activity: it reads the phone's stored hand-overs, does the server's work, writes
 // the rows the poll answers from, and traces what it did under its stage name (Q30). A step that cannot do its work for a reason retrying cannot
 // change fails without a retry: the edit fails and the credits are given back (Q15).
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ApplicationFailure } from '@temporalio/common';
-import { AiEditProgress, PHONE_TASK_RESULT, PhoneTaskKind, soundFlowOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/stages/ai.edit.stages';
+import { AiEditProgress, PHONE_TASK_RESULT, PhoneTaskKind, htmlAnimationEnabled, soundFlowOf } from '@gitroom/nestjs-libraries/ai-video-edit/v2/stages/ai.edit.stages';
 import { EditRequest, EditWord } from '@gitroom/nestjs-libraries/ai-video-edit/contract/edit.contract';
 import { ClefOmniClient } from '@gitroom/nestjs-libraries/ai-video-edit/clef.omni.client';
 import { PexelsClient } from '@gitroom/nestjs-libraries/ai-video-edit/assets/pexels.client';
@@ -17,12 +17,18 @@ import { activityRows } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/ai
 import { TextOverlay, buildTextPrompt, parseOverlays } from '@gitroom/nestjs-libraries/ai-video-edit/v2/text/ai.edit.text';
 import {
   EffectItem,
+  HTML_ANIMATION_ID,
   buildEffectsPrompts,
+  buildTargetedClefPrompt,
   checkEffects,
+  dropHtmlAnimations,
   dropPictures,
+  effectsCachePrefix,
+  hydrateEffectLineIds,
   mergeEffects,
   parseEffects,
   parsePlainEffects,
+  sanitizeHtmlAnimations,
 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/effects/ai.edit.effects';
 import {
   MIDDLE_MIN_MS,
@@ -51,7 +57,23 @@ import {
   prepareVariation,
   variationOf,
 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/variation/ai.edit.variation';
-import { formatG } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/format';
+import { formatG, pyRound } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/format';
+import {
+  HTML_ANIM_DEFAULT_FADE_MS,
+  HTML_ANIM_FPS,
+  HTML_ANIM_HEIGHT,
+  HTML_ANIM_MAX_DURATION_S,
+  HTML_ANIM_MIN_DURATION_S,
+  HTML_ANIM_WIDTH,
+  buildHtmlAnimationPrompt,
+  extractHtml,
+  hashHtml,
+  htmlAnimationJobs,
+  validateAnimationHtml,
+} from '@gitroom/nestjs-libraries/ai-video-edit/v2/html-animation/ai.edit.html.animation';
+import { PlacedHtmlAnimation } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/build/ai.edit.build.html';
+import { EditAssetsService } from '@gitroom/nestjs-libraries/ai-video-edit/assets/edit.assets.service';
+import { MUSE_CHAT_DEFAULT_MODEL, MuseEmptyContentError } from '@gitroom/nestjs-libraries/muse/muse.chat.service';
 import { PyRandom } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/random';
 import { ClefLogRow, DroppedMoment, PlaceContext, SoundPlanItem, drawingWindows, effectCap, parseMoments, pickEffects, placeMoments, soundVisuals, speechSpans, visualLines } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound';
 import { MusicOpening, SkippedMusicCandidate, chooseOpening, musicShortlist, parseMusic } from '@gitroom/nestjs-libraries/ai-video-edit/v2/sound/ai.edit.sound.music';
@@ -97,6 +119,44 @@ import {
 // How long one try of a model call may take (sim: common.py:post, 300 s). The SDK tries twice and the activity has 12 minutes.
 const MODEL_CALL_TIMEOUT_MS = 300 * 1000;
 
+export const HTML_ANIM_CONCURRENCY = 3;
+const HTML_ANIM_MIN_MS = pyRound(HTML_ANIM_MIN_DURATION_S * 1000);
+const HTML_ANIM_MAX_MS = pyRound(HTML_ANIM_MAX_DURATION_S * 1000);
+
+export interface HtmlAnimationPlanSummary {
+  animations: PlacedHtmlAnimation[];
+  requested: number;
+  placed: number;
+  retried: number;
+  dropped: number;
+}
+
+const mapWithConcurrency = async <T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>
+): Promise<PromiseSettledResult<R>[]> => {
+  if (!items.length) {
+    return [];
+  }
+  const results = new Array<PromiseSettledResult<R>>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const idx = next++;
+      try {
+        results[idx] = { status: 'fulfilled', value: await fn(items[idx], idx) };
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason };
+      }
+    }
+  };
+  await Promise.allSettled(
+    Array.from({ length: Math.min(Math.max(1, concurrency), items.length) }, () => worker())
+  );
+  return results;
+};
+
 // Statuses after which an edit is not failed again.
 const FINAL = ['READY', 'NO_SPEECH', 'FAILED'];
 
@@ -106,9 +166,9 @@ export interface AiEditPhoneAsk {
   items: unknown[];
 }
 
-// The effect fields that carry spoken or model-written text (the transcript line, the anchor word, the reason). The effects trace keeps no
-// transcript words (TSD-06), so its lists carry every other field (id, times, visual, params) without these.
-const EFFECT_WORD_FIELDS = new Set(['script_reference', 'anchor', 'reason']);
+// The effect fields that carry spoken or model-written text (the transcript line, the anchor word, the reason, creative_direction). The effects trace keeps no
+// transcript words or creative direction (TSD-06), so its lists carry every other field (id, times, visual, params) without these.
+const EFFECT_WORD_FIELDS = new Set(['script_reference', 'anchor', 'reason', 'creative_direction']);
 export const withoutWords = (items: EffectItem[]) =>
   items.map((item) => Object.fromEntries(Object.entries(item ?? {}).filter(([key]) => !EFFECT_WORD_FIELDS.has(key))));
 
@@ -135,7 +195,8 @@ export class AiVideoEditFlowService {
     private _pexels: PexelsClient,
     private _pictures: AiVideoEditPicturesService,
     // the AI cost ledger (TCL-02): the Clef calls of the profile write their cost rows
-    private _aiCost?: AiCostService
+    private _aiCost?: AiCostService,
+    @Optional() private _assets?: EditAssetsService
   ) {}
 
   // Step 0: gets the words as today and, when the server transcribed the audio (no caption was named), answers them as `words`
@@ -260,23 +321,41 @@ export class AiVideoEditFlowService {
       if (!own.length) {
         return decide('clef_off', { reason_code: 'video_too_short', source_duration_s: dur });
       }
-      const jobs = ws.map(([t0, t1], k) => ({
-        state: windowState(words, t0, t1),
-        video: async () => {
-          const upload = await this._edits.upload(edit.organizationId, request.windows[k].upload_id);
-          if (!upload || upload.purpose !== MOBILE_UPLOAD_PURPOSE_EDIT_PROXY || upload.status !== 'completed') {
-            throw new Error('The window clip is not an upload of this edit');
-          }
-          return readObject(upload.objectKey);
-        },
-      }));
+      // Experimental (AI_EDIT_EXP_CLEF_EVEN=1): skip odd overlapping windows (~50% lower Clef cost) without changing the phone app.
+      const expClefEven = process.env.AI_EDIT_EXP_CLEF_EVEN === '1';
+      const chosenIndices =
+        expClefEven && ws.length > 2
+          ? (() => {
+              const idxs = ws.map((_, k) => k).filter((k) => k % 2 === 0);
+              const lastIdx = ws.length - 1;
+              if (idxs[idxs.length - 1] !== lastIdx && ws[lastIdx][1] - ws[idxs[idxs.length - 1]][1] >= 1.0) {
+                idxs.push(lastIdx);
+              }
+              return idxs;
+            })()
+          : ws.map((_, k) => k);
+      const runWs = chosenIndices.map((k) => ws[k]);
+      const jobs = chosenIndices.map((k) => {
+        const [t0, t1] = ws[k];
+        return {
+          state: windowState(words, t0, t1),
+          video: async () => {
+            const upload = await this._edits.upload(edit.organizationId, request.windows[k].upload_id);
+            if (!upload || upload.purpose !== MOBILE_UPLOAD_PURPOSE_EDIT_PROXY || upload.status !== 'completed') {
+              throw new Error('The window clip is not an upload of this edit');
+            }
+            return readObject(upload.objectKey);
+          },
+        };
+      });
       const questions = clefWindowQuestions();
       await this.trace(edit, {
         step: 'clef_profile',
         kind: 'input',
         payload: {
           source_duration_s: dur,
-          windows: ws.length,
+          windows: runWs.length,
+          ...(expClefEven ? { exp_clef_even: true, source_windows: ws.length } : {}),
           windows_as_sim: own.length === ws.length && own.every((w, k) => Math.abs(w[0] - ws[k][0]) < 0.0015 && Math.abs(w[1] - ws[k][1]) < 0.0015),
           questions: Object.keys(questions).length,
           states: jobs.map((job) => job.state),
@@ -298,7 +377,7 @@ export class AiVideoEditFlowService {
         kind: 'output',
         durationMs: Date.now() - started,
         ok: answered > 0,
-        payload: { windows: ws.length, answered, ...stats, answers },
+        payload: { windows: runWs.length, ...(expClefEven ? { exp_clef_even: true } : {}), answered, ...stats, answers },
       });
       if (!answered) {
         return decide('clef_off', { reason_code: 'no_window_answered' });
@@ -306,7 +385,7 @@ export class AiVideoEditFlowService {
       // diagnosis trace (TSD-05): every window of every question, a peak or why not, with the numbers (no words); trace only. The rows ride on the
       // `clef_profile` decision row (a separate row would change the step's trace rows)
       const candidatesLog = new CandidatesLog();
-      const profile = buildClefProfile(ws, answers, dur, undefined, candidatesLog);
+      const profile = buildClefProfile(runWs, answers, dur, undefined, candidatesLog);
       await this._stages.put({
         editId,
         stage: 'clef_profile',
@@ -314,7 +393,13 @@ export class AiVideoEditFlowService {
         request: { task_id: taskId },
         answer: profile as unknown as Prisma.InputJsonValue,
       });
-      await decide('clef_profile', { video_mood: profile.video_mood.label, voice_energy: profile.voice_energy, families_on: profile.families_on, rows: candidatesLog.rows });
+      await decide('clef_profile', {
+        video_mood: profile.video_mood.label,
+        voice_energy: profile.voice_energy,
+        families_on: profile.families_on,
+        ...(expClefEven ? { exp_clef_even: true, windows_run: runWs.length, windows_source: ws.length } : {}),
+        rows: candidatesLog.rows,
+      });
     });
   }
 
@@ -440,7 +525,13 @@ export class AiVideoEditFlowService {
       } catch {
         throw ApplicationFailure.nonRetryable('The level of the edit is not known', 'ai_edit_level_unknown');
       }
+      const htmlAnimation =
+        htmlAnimationEnabled({ level: edit.level, switches: request.switches, capabilities: request.capabilities }) &&
+        registry.allowed.has(HTML_ANIMATION_ID);
       const expMediaPrompt = process.env.AI_EDIT_EXP_MEDIA_PROMPT === '1';
+      const expLineId = process.env.AI_EDIT_EXP_EFFECTS_LINE_ID === '1';
+      const expClefTargeted = process.env.AI_EDIT_EXP_EFFECTS_CLEF_TARGETED === '1';
+      const expPromptCache = process.env.AI_EDIT_EXP_PROMPT_CACHE === '1';
       const built = buildEffectsPrompts({
         registry,
         words: inputs.sub.words,
@@ -450,22 +541,63 @@ export class AiVideoEditFlowService {
         clef: inputs.clef,
         moodToText: request.switches?.clef_mood_to_text !== false,
         expMediaPrompt,
+        lineIdOnly: expLineId,
+        htmlAnimation,
       });
+      const transcriptText = built.transcriptText ?? transcript(inputs.sub.words);
+      const cachePrefix = expPromptCache ? effectsCachePrefix(built.plain) : undefined;
       // side by side as the sim does; a failure of the Clef call never fails the step. Both at effort low (owner 2026-12-15: low
       // gave the same edit as high for a fraction of the thinking; at high a call could spend its whole 64k budget and answer nothing)
-      const plainCall = this._model.ask(edit, { step: 'effects', call: 'effects', effort: 'low', prompt: built.plain, timeoutMs: MODEL_CALL_TIMEOUT_MS, accept: parsePlainEffects });
-      const clefCall = built.clef
-        ? this._model
-            .ask(edit, { step: 'effects', call: 'effects_clef', effort: 'low', prompt: built.clef, timeoutMs: MODEL_CALL_TIMEOUT_MS })
-            .then((text): string | null => text, (): string | null => null)
-        : Promise.resolve(null);
-      const plain = parsePlainEffects(await plainCall);
-      const clefAnswer = await clefCall;
-      const clefItems = clefAnswer === null ? null : parseEffects(clefAnswer);
+      const plainCall = this._model.ask(edit, {
+        step: 'effects',
+        call: 'effects',
+        effort: 'low',
+        prompt: built.plain,
+        ...(cachePrefix ? { cachePrefix } : {}),
+        timeoutMs: MODEL_CALL_TIMEOUT_MS,
+        accept: parsePlainEffects,
+      });
+      let plain: EffectItem[];
+      let clefAnswer: string | null;
+      if (expClefTargeted && built.clef) {
+        plain = parsePlainEffects(await plainCall);
+        if (expLineId) {
+          plain = hydrateEffectLineIds(plain, transcriptText);
+        }
+        const targetedPrompt = buildTargetedClefPrompt(built, plain, { lineIdOnly: expLineId, expMediaPrompt, htmlAnimation });
+        clefAnswer = await this._model
+          .ask(edit, { step: 'effects', call: 'effects_clef', effort: 'low', prompt: targetedPrompt, timeoutMs: MODEL_CALL_TIMEOUT_MS })
+          .then((text): string | null => text, (): string | null => null);
+      } else {
+        const clefCall = built.clef
+          ? this._model
+              .ask(edit, {
+                step: 'effects',
+                call: 'effects_clef',
+                effort: 'low',
+                prompt: built.clef,
+                ...(cachePrefix ? { cachePrefix } : {}),
+                timeoutMs: MODEL_CALL_TIMEOUT_MS,
+              })
+              .then((text): string | null => text, (): string | null => null)
+          : Promise.resolve(null);
+        plain = parsePlainEffects(await plainCall);
+        if (expLineId) {
+          plain = hydrateEffectLineIds(plain, transcriptText);
+        }
+        clefAnswer = await clefCall;
+      }
+      const rawClefItems = clefAnswer === null ? null : parseEffects(clefAnswer);
+      const clefItems = rawClefItems && expLineId ? hydrateEffectLineIds(rawClefItems, transcriptText) : rawClefItems;
       // diagnosis trace (TSD-04): every Clef item merged or skipped, every picture dropped, every problem found, with its reason; trace only
       const candidatesLog = new CandidatesLog();
-      const merged = clefItems ? mergeEffects(plain, clefItems, built.spans, built.context, built.mood, transcript(inputs.sub.words), candidatesLog) : null;
-      const kept = registry.allowed.has('icon') ? (merged?.merged ?? plain) : dropPictures(merged?.merged ?? plain, candidatesLog);
+      const merged = clefItems ? mergeEffects(plain, clefItems, built.spans, built.context, built.mood, transcriptText, candidatesLog) : null;
+      const withPictures = registry.allowed.has('icon') ? (merged?.merged ?? plain) : dropPictures(merged?.merged ?? plain, candidatesLog);
+      const kept = htmlAnimation
+        ? merged
+          ? withPictures
+          : sanitizeHtmlAnimations(withPictures, built.context, candidatesLog)
+        : dropHtmlAnimations(withPictures, candidatesLog);
       const problems = checkEffects(kept, built.context, candidatesLog);
       await this._stages.put({
         editId,
@@ -481,12 +613,15 @@ export class AiVideoEditFlowService {
           decision: 'effects',
           level: edit.level,
           exp_media_prompt: expMediaPrompt,
+          ...(expLineId ? { exp_effects_line_id: true } : {}),
+          ...(expClefTargeted ? { exp_effects_clef_targeted: true } : {}),
+          ...(expPromptCache ? { exp_prompt_cache: true } : {}),
           plain: plain.length,
           clef_call: !built.clef ? 'none' : clefAnswer === null ? 'failed' : clefItems ? 'merged' : 'bad_shape',
           added: merged?.info.added.length ?? 0,
           skipped: merged?.info.skipped.length ?? 0,
           effects: kept.length,
-          pictures_dropped: (merged?.merged ?? plain).length - kept.length,
+          pictures_dropped: (merged?.merged ?? plain).length - withPictures.length,
           problems,
           // diagnosis trace (TSD-06): the effects kept, the Clef merge (added and skipped, with why) and the plain answer, without their spoken text
           effects_list: withoutWords(kept),
@@ -495,6 +630,278 @@ export class AiVideoEditFlowService {
         },
       });
       await this.trace(edit, { step: 'effects', kind: 'decision', payload: { decision: 'candidates', rows: candidatesLog.rows } });
+    });
+  }
+
+  // Step 12b (Heavy, `html_animations` + capability `html_animation`): generates self-contained HTML canvas animations from
+  // `plan_effects` via Muse Ember with bounded concurrency (3), 1 retry on empty/invalid output or `MuseEmptyContentError`,
+  // R2 upload + conflict-safe `AiEditAsset` upsert, and per-slot failure isolation so one bad slot never fails the edit.
+  // Never traces customer scripts, `creative_direction`, or generated HTML.
+  planHtmlAnimations(editId: string): Promise<HtmlAnimationPlanSummary> {
+    return this.run(editId, 'html_animation', async () => {
+      const edit = await this.job(editId);
+      const existing = (await this._stages.find(editId, 'plan_html_animations', ''))?.answer as unknown as
+        | Partial<HtmlAnimationPlanSummary>
+        | null
+        | undefined;
+      if (existing && Array.isArray(existing.animations)) {
+        return {
+          animations: existing.animations,
+          requested: typeof existing.requested === 'number' ? existing.requested : existing.animations.length,
+          placed: typeof existing.placed === 'number' ? existing.placed : existing.animations.length,
+          retried: typeof existing.retried === 'number' ? existing.retried : 0,
+          dropped: typeof existing.dropped === 'number' ? existing.dropped : 0,
+        };
+      }
+
+      const empty: HtmlAnimationPlanSummary = { animations: [], requested: 0, placed: 0, retried: 0, dropped: 0 };
+      const keep = async (summary: HtmlAnimationPlanSummary, decision: string, payload?: object) => {
+        await this._stages.put({
+          editId,
+          stage: 'plan_html_animations',
+          taskId: '',
+          request: {},
+          answer: summary as unknown as Prisma.InputJsonValue,
+        });
+        await this.trace(edit, {
+          step: 'html_animation',
+          kind: 'decision',
+          payload: {
+            decision,
+            requested: summary.requested,
+            placed: summary.placed,
+            retried: summary.retried,
+            dropped: summary.dropped,
+            ...payload,
+          },
+        });
+        return summary;
+      };
+
+      const request = edit.request as unknown as EditRequest | null | undefined;
+      if (
+        !htmlAnimationEnabled({
+          level: edit.level,
+          switches: request?.switches,
+          capabilities: request?.capabilities,
+        })
+      ) {
+        return keep(empty, 'html_animations_off', { reason_code: 'disabled' });
+      }
+
+      const inputs = planInputsOf((await this._stages.find(editId, 'plan_inputs', ''))?.answer);
+      if (!inputs) {
+        throw ApplicationFailure.nonRetryable('The plan inputs are missing', 'ai_edit_plan_inputs_missing');
+      }
+      const effects = ((await this._stages.find(editId, 'plan_effects', ''))?.answer as { effects?: EffectItem[] } | null | undefined)?.effects;
+      const outputMs = inputs.output_ms;
+      const jobs = htmlAnimationJobs(effects, outputMs / 1000);
+      if (!jobs.length) {
+        return keep(empty, 'html_animations_none', { reason_code: 'no_jobs' });
+      }
+      if (!this._assets) {
+        return keep(
+          { animations: [], requested: jobs.length, placed: 0, retried: 0, dropped: jobs.length },
+          'html_animations_skipped',
+          { reason_code: 'assets_service_unavailable' }
+        );
+      }
+
+      const assets = this._assets;
+      type SlotTrace = {
+        slot_index: number;
+        retried: boolean;
+        outcome: 'placed' | 'dropped';
+        reason_code?: string;
+        error_class?: string;
+        asset_id?: string;
+        hash?: string;
+        start_ms?: number;
+        end_ms?: number;
+      };
+      type SlotResult =
+        | { ok: true; retried: boolean; placed: PlacedHtmlAnimation; slot: SlotTrace }
+        | { ok: false; retried: boolean; slot: SlotTrace };
+
+      const settled = await mapWithConcurrency(jobs, HTML_ANIM_CONCURRENCY, async (job, idx): Promise<SlotResult> => {
+        const startMs = pyRound(job.start * 1000);
+        const nextStartMs = idx + 1 < jobs.length ? pyRound(jobs[idx + 1].start * 1000) : undefined;
+        let endMs = pyRound(job.end * 1000);
+        if (endMs - startMs < HTML_ANIM_MIN_MS) {
+          endMs = startMs + HTML_ANIM_MIN_MS;
+        } else if (endMs - startMs > HTML_ANIM_MAX_MS) {
+          endMs = startMs + HTML_ANIM_MAX_MS;
+        }
+        const windowMs = endMs - startMs;
+        if (
+          startMs < 0 ||
+          windowMs < HTML_ANIM_MIN_MS ||
+          windowMs > HTML_ANIM_MAX_MS ||
+          endMs > outputMs ||
+          (nextStartMs !== undefined && endMs > nextStartMs)
+        ) {
+          return {
+            ok: false,
+            retried: false,
+            slot: { slot_index: job.index, retried: false, outcome: 'dropped', reason_code: 'invalid_rounded_window' },
+          };
+        }
+
+        const prompt = buildHtmlAnimationPrompt({
+          creativeDirection: job.creative_direction,
+          durationSec: job.duration_s,
+          width: HTML_ANIM_WIDTH,
+          height: HTML_ANIM_HEIGHT,
+          fps: HTML_ANIM_FPS,
+        });
+
+        const tryGenerate = async (
+          call: 'html_animation' | 'html_animation_retry',
+          userPrompt: string
+        ): Promise<{ ok: boolean; html?: string; retryable?: boolean; reason?: string; errorClass?: string }> => {
+          let answer: string;
+          try {
+            answer = await this._model.ask(edit, {
+              step: 'html_animation',
+              call,
+              provider: 'meta',
+              model: MUSE_CHAT_DEFAULT_MODEL,
+              effort: 'medium',
+              system: prompt.system,
+              prompt: userPrompt,
+              timeoutMs: MODEL_CALL_TIMEOUT_MS,
+            });
+          } catch (err) {
+            const errorClass = (err as Error)?.name ?? 'Error';
+            if (err instanceof MuseEmptyContentError) {
+              return { ok: false, retryable: true, reason: 'empty_content', errorClass };
+            }
+            return { ok: false, retryable: false, reason: 'model_error', errorClass };
+          }
+          const html = extractHtml(answer);
+          if (!html) {
+            return { ok: false, retryable: true, reason: 'empty_html' };
+          }
+          const check = validateAnimationHtml(html);
+          if (!check.ok) {
+            return { ok: false, retryable: true, reason: (check as { ok: false; reason: string }).reason };
+          }
+          return { ok: true, html };
+        };
+
+        let retried = false;
+        let gen = await tryGenerate('html_animation', prompt.user);
+        if (!gen.ok && gen.retryable) {
+          retried = true;
+          const retryPrompt = `${prompt.user}\n\nYour previous output failed validation (${gen.reason}). Fix that error and output ONLY the complete valid HTML5 document.`;
+          gen = await tryGenerate('html_animation_retry', retryPrompt);
+        }
+        if (!gen.ok || !gen.html) {
+          return {
+            ok: false,
+            retried,
+            slot: {
+              slot_index: job.index,
+              retried,
+              outcome: 'dropped',
+              reason_code: gen.reason ?? 'empty_html',
+              ...(gen.errorClass ? { error_class: gen.errorClass } : {}),
+            },
+          };
+        }
+
+        const hash32 = hashHtml(gen.html);
+        const nativeDurationMs = Math.min(HTML_ANIM_MAX_MS, Math.max(HTML_ANIM_MIN_MS, pyRound(job.duration_s * 1000)));
+        let saved: { assetId: string; url: string };
+        try {
+          saved = await assets.saveHtmlAnimation({
+            html: gen.html,
+            hash32,
+            durationMs: nativeDurationMs,
+            width: HTML_ANIM_WIDTH,
+            height: HTML_ANIM_HEIGHT,
+          });
+        } catch (err) {
+          return {
+            ok: false,
+            retried,
+            slot: {
+              slot_index: job.index,
+              retried,
+              outcome: 'dropped',
+              reason_code: 'storage_failed',
+              error_class: (err as Error)?.name ?? 'Error',
+              hash: hash32,
+            },
+          };
+        }
+
+        return {
+          ok: true,
+          retried,
+          placed: {
+            assetId: saved.assetId,
+            url: saved.url,
+            start_ms: startMs,
+            end_ms: endMs,
+            native_duration_ms: nativeDurationMs,
+            width: HTML_ANIM_WIDTH,
+            height: HTML_ANIM_HEIGHT,
+            fade_ms: HTML_ANIM_DEFAULT_FADE_MS,
+            reason: 'html_animation',
+          },
+          slot: {
+            slot_index: job.index,
+            retried,
+            outcome: 'placed',
+            asset_id: saved.assetId,
+            hash: hash32,
+            start_ms: startMs,
+            end_ms: endMs,
+          },
+        };
+      });
+
+      const animations: PlacedHtmlAnimation[] = [];
+      const slots: SlotTrace[] = [];
+      let retriedCount = 0;
+      let droppedCount = 0;
+      for (let i = 0; i < settled.length; i++) {
+        const res = settled[i];
+        if (res.status === 'fulfilled') {
+          if (res.value.retried) {
+            retriedCount += 1;
+          }
+          slots.push(res.value.slot);
+          if (res.value.ok) {
+            animations.push(res.value.placed);
+          } else {
+            droppedCount += 1;
+          }
+        } else {
+          droppedCount += 1;
+          slots.push({
+            slot_index: jobs[i].index,
+            retried: false,
+            outcome: 'dropped',
+            reason_code: 'unexpected_error',
+            error_class: (res.reason as Error)?.name ?? 'Error',
+          });
+        }
+      }
+      animations.sort((a, b) => a.start_ms - b.start_ms || a.end_ms - b.end_ms);
+
+      return keep(
+        {
+          animations,
+          requested: jobs.length,
+          placed: animations.length,
+          retried: retriedCount,
+          dropped: droppedCount,
+        },
+        'html_animations',
+        { slots }
+      );
     });
   }
 
@@ -521,12 +928,33 @@ export class AiVideoEditFlowService {
         return keep('broll_off', { reason_code: 'not_configured' });
       }
       const words = spokenWords(inputs.sub.words);
-      const rows = brollChunks(words, inputs.output_ms);
+      const request = edit.request as unknown as EditRequest | null | undefined;
+      const htmlAnimation = htmlAnimationEnabled({
+        level: edit.level,
+        switches: request?.switches,
+        capabilities: request?.capabilities,
+      });
+      const excludedMs: Array<[number, number]> = [];
+      if (htmlAnimation) {
+        const effects = ((await this._stages.find(editId, 'plan_effects', ''))?.answer as { effects?: EffectItem[] } | null | undefined)?.effects;
+        for (const job of htmlAnimationJobs(effects, inputs.output_ms / 1000)) {
+          excludedMs.push([pyRound(job.start * 1000), pyRound(job.end * 1000)]);
+        }
+      }
+      const rawRows = brollChunks(words, inputs.output_ms);
+      const rows = excludedMs.length ? brollChunks(words, inputs.output_ms, excludedMs) : rawRows;
+      const excludedCount = rawRows.length - rows.length;
       if (!rows.length) {
+        const excludedAll = rawRows.length > 0 && excludedCount > 0;
         state.log.push(
-          `the middle (${formatG(BROLL_START_GUARD_S)} s to ${formatG(inputs.output_ms / 1000 - BROLL_END_GUARD_S)} s) is shorter than ${formatG(MIDDLE_MIN_MS / 1000)} s or holds no whole sentence: no chunks, no model call`
+          excludedAll
+            ? `all ${rawRows.length} candidate chunks overlap html_animation windows (${excludedMs.length}): no chunks, no model call`
+            : `the middle (${formatG(BROLL_START_GUARD_S)} s to ${formatG(inputs.output_ms / 1000 - BROLL_END_GUARD_S)} s) is shorter than ${formatG(MIDDLE_MIN_MS / 1000)} s or holds no whole sentence: no chunks, no model call`
         );
-        return keep('broll_none', { reason_code: 'no_chunks' });
+        return keep('broll_none', {
+          reason_code: excludedAll ? 'excluded_by_html_animation' : 'no_chunks',
+          ...(excludedMs.length ? { html_animation_excluded_count: excludedCount } : {}),
+        });
       }
       const layout = layoutOf(inputs.eventlog, words);
       if (!layout) {
@@ -550,6 +978,7 @@ export class AiVideoEditFlowService {
       Object.assign(state, parseBroll(answer, rows, words, sentenceSpans(words), state.max, { allowAboveThreshold: expMediaPrompt }));
       await keep('broll_choices', {
         exp_media_prompt: expMediaPrompt,
+        ...(excludedMs.length ? { html_animation_excluded_count: excludedCount } : {}),
         chunks: state.chunks.length,
         needing: state.chunks.filter((c) => c.needs_broll).length,
         choices: state.choices.length,
@@ -699,11 +1128,23 @@ export class AiVideoEditFlowService {
       const registry = this.registryOf(edit);
       // no pictures row (Basic, or the pictures are off): no picture has an asset; no B-roll row: no clip
       const pictures = picturesStateOf((await this._stages.find(editId, 'plan_pictures', ''))?.answer);
+      const rawHtmlAnimations = htmlAnimationEnabled({
+        level: edit.level,
+        switches: request.switches,
+        capabilities: request.capabilities,
+      })
+        ? ((await this._stages.find(editId, 'plan_html_animations', ''))?.answer as { animations?: unknown } | null | undefined)?.animations
+        : undefined;
+      const htmlAnimations = Array.isArray(rawHtmlAnimations) ? (rawHtmlAnimations as PlacedHtmlAnimation[]) : [];
       // diagnosis trace (TSD-04): the switches, guards, texts, layout, code variations, B-roll and picture-priority passes of the kept build; trace only
       const candidatesLog = new CandidatesLog();
+      const buildInput = buildInputOf(inputs, variation, request.switches, registry.ecOn, {}, candidatesLog);
+      if (htmlAnimations.length) {
+        buildInput.htmlAnimations = htmlAnimations;
+      }
       const built = buildWithPicturePriority(
         {
-          input: buildInputOf(inputs, variation, request.switches, registry.ecOn, {}, candidatesLog),
+          input: buildInput,
           assetFor: pictures ? assetForOf(pictures) : () => false,
           measureOf: pictures ? measuredPictureOf(pictures) : () => null,
           broll: brollStateOf((await this._stages.find(editId, 'plan_broll', ''))?.answer),

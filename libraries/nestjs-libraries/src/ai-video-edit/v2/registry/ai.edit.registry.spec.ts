@@ -177,6 +177,68 @@ describe('registry: still limits and still text (Q27)', () => {
   });
 });
 
+describe('registry: html_animation gate', () => {
+  it('allows html_animation only for heavy when switch is not false and phone declares the capability', () => {
+    const withDefaultSwitch = buildRegistry({
+      level: 'heavy',
+      capabilities: { effects: ['html_animation'] },
+    });
+    expect(withDefaultSwitch.allowed.get('html_animation')).toEqual({
+      describe: '',
+      minS: 2,
+      maxS: 5,
+      maxPerVideo: 18,
+      gapS: 0,
+    });
+    expect(withDefaultSwitch.rows.map((e) => e.id)).not.toContain('html_animation');
+
+    const withSwitchOn = buildRegistry({
+      level: 'heavy',
+      switches: { html_animations: true },
+      capabilities: { effects: ['i_scale_pop', 'html_animation'] },
+    });
+    expect(withSwitchOn.allowed.has('html_animation')).toBe(true);
+  });
+
+  it('excludes html_animation for basic, standard, switch off, or missing capability', () => {
+    expect(
+      buildRegistry({
+        level: 'basic',
+        switches: { html_animations: true },
+        capabilities: { effects: ['html_animation'] },
+      }).allowed.has('html_animation')
+    ).toBe(false);
+    expect(
+      buildRegistry({
+        level: 'standard',
+        switches: { html_animations: true },
+        capabilities: { effects: ['html_animation'] },
+      }).allowed.has('html_animation')
+    ).toBe(false);
+    expect(
+      buildRegistry({
+        level: 'heavy',
+        switches: { html_animations: false },
+        capabilities: { effects: ['html_animation'] },
+      }).allowed.has('html_animation')
+    ).toBe(false);
+    expect(buildRegistry({ level: 'heavy' }).allowed.has('html_animation')).toBe(false);
+    expect(buildRegistry({ level: 'heavy', capabilities: null }).allowed.has('html_animation')).toBe(false);
+    expect(buildRegistry({ level: 'heavy', capabilities: { effects: null } }).allowed.has('html_animation')).toBe(false);
+    expect(buildRegistry({ level: 'heavy', capabilities: { effects: [] } }).allowed.has('html_animation')).toBe(false);
+    expect(buildRegistry({ level: 'heavy', capabilities: { effects: ['i_scale_pop'] } }).allowed.has('html_animation')).toBe(
+      false
+    );
+    expect(
+      buildRegistry({
+        level: 'heavy',
+        switches: { html_animations: false, ec_effects: ['html_animation'] },
+        capabilities: { effects: ['html_animation'] },
+      }).allowed.has('html_animation')
+    ).toBe(false);
+  });
+});
+
 describe('registry: model_text and sections', () => {
   it('modelText equals the sim', () => {
     for (const [text, want] of vectors.model_text) expect(modelText(text)).toBe(want);

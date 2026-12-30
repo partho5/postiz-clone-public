@@ -6,7 +6,7 @@
 import { CONTRACT_MIRROR, ContractEffect } from '../data/contract.mirror';
 import { formatFixed, formatG } from '../py/format';
 import { PyRandom } from '../py/random';
-import { AiEditFlowInput, flowOf } from '../stages/ai.edit.stages';
+import { AiEditFlowInput, flowOf, htmlAnimationEnabled } from '../stages/ai.edit.stages';
 import {
   EC_DEFAULT_ON,
   EC_GROUP_LABELS,
@@ -131,6 +131,10 @@ export const buildRegistry = (input: RegistryInput): EffectRegistry => {
   const head = ['facecam', 'transition', 'video'];
   for (const layer of [...head, ...[...layers.keys()].filter((l) => !head.includes(l))]) {
     for (const [id, limits] of layers.get(layer) ?? []) allowed.set(id, limits);
+  }
+  const htmlAnimation = ENTRIES.get('html_animation');
+  if (htmlAnimation && htmlAnimationEnabled({ level: input.level, switches: input.switches, capabilities: input.capabilities })) {
+    allowed.set('html_animation', limitsOf(htmlAnimation, smoothZoom));
   }
 
   return { level: input.level, stillLimitS, smoothZoom, ecOn, rows, layers, allowed };

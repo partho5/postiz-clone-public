@@ -34,7 +34,12 @@ jest.mock(
 );
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/credits/ai/ai.charging.service',
-  () => ({ AiChargingService: class {} })
+  () => ({
+    AiChargingService: class {},
+    editCreditsKey: (editId: string) => `ai:edit:${editId}`,
+    editChargeKey: (edit: { id: string; creditKey: string | null }) =>
+      edit.creditKey ?? `ai:edit:${edit.id}`,
+  })
 );
 // the trace service is a stub; its pure settings readers are the real ones (TSD-01: the create row carries them)
 jest.mock(
@@ -425,6 +430,63 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(created).toEqual(expect.objectContaining({ id: 'edit-1', status: 'PENDING' }));
       expect(h.repo.edits[0]).toMatchObject({ level, proxyUploadIds: [] });
       expect(h.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV201');
+    });
+
+    it('routes to aiVideoEditWorkflowV202 only when v2, heavy, html_animations is not false, and capabilities.effects includes html_animation', async () => {
+      const withHtmlCap = {
+        ...REQUEST.capabilities,
+        effects: [...REQUEST.capabilities.effects, 'html_animation'],
+      };
+
+      const v202Default = build();
+      await create(v202Default, {
+        level: 'heavy',
+        request: { ...REQUEST, flow: 'v2', capabilities: withHtmlCap },
+      });
+      expect(v202Default.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV202');
+
+      const v202ExplicitOn = build();
+      await create(v202ExplicitOn, {
+        level: 'heavy',
+        request: { ...REQUEST, flow: 'v2', switches: { html_animations: true }, capabilities: withHtmlCap },
+      });
+      expect(v202ExplicitOn.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV202');
+
+      const basic = build();
+      await create(basic, {
+        level: 'basic',
+        request: { ...REQUEST, flow: 'v2', switches: { html_animations: true }, capabilities: withHtmlCap },
+      });
+      expect(basic.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV201');
+
+      const standard = build();
+      await create(standard, {
+        level: 'standard',
+        request: { ...REQUEST, flow: 'v2', switches: { html_animations: true }, capabilities: withHtmlCap },
+      });
+      expect(standard.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV201');
+
+      const switchOff = build();
+      await create(switchOff, {
+        level: 'heavy',
+        request: { ...REQUEST, flow: 'v2', switches: { html_animations: false }, capabilities: withHtmlCap },
+      });
+      expect(switchOff.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV201');
+
+      const missingCap = build();
+      await create(missingCap, {
+        level: 'heavy',
+        request: { ...REQUEST, flow: 'v2', switches: { html_animations: true }, capabilities: REQUEST.capabilities },
+      });
+      expect(missingCap.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV201');
+
+      const v1 = build();
+      await create(v1, {
+        level: 'heavy',
+        proxyUploadIds: [PROXY],
+        request: { ...REQUEST, switches: { html_animations: true }, capabilities: withHtmlCap },
+      });
+      expect(v1.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV101');
     });
 
     it('ignores the proxy pieces a flow v2 request names, even an unfinished one, and traces how many', async () => {

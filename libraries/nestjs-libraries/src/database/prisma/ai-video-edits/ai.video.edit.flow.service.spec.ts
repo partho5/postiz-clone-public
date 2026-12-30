@@ -1,6 +1,8 @@
 // TS2-02 (ai.video-editing, flow v2): the steps of the v2 workflow. In-memory stage rows, a fake edit repository, a fake service of
 // today's steps and a recording trace; needs no database, no Nest and no Temporal.
-import { AiVideoEditFlowService, withoutWords } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.flow.service';
+import { AiVideoEditFlowService, HTML_ANIM_CONCURRENCY, withoutWords } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.flow.service';
+import { hashHtml, htmlAnimAssetId } from '@gitroom/nestjs-libraries/ai-video-edit/v2/html-animation/ai.edit.html.animation';
+import { MUSE_CHAT_DEFAULT_MODEL, MuseEmptyContentError } from '@gitroom/nestjs-libraries/muse/muse.chat.service';
 import { traceRow } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.video.edit.trace.service';
 import { PexelsError } from '@gitroom/nestjs-libraries/ai-video-edit/assets/pexels.client';
 import { CLEF_BANK } from '@gitroom/nestjs-libraries/ai-video-edit/v2/data/clef.bank';
@@ -73,6 +75,10 @@ const build = (
     answerFor?: (call: string) => string | Error;
     // Pexels: the videos by query ('error' = a failed request); `configured` false = no key
     pexels?: { configured?: boolean; videos?: { [query: string]: any[] | 'error' } };
+    // optional EditAssetsService stub for `planHtmlAnimations` (null omits the optional constructor arg)
+    assets?: { saveHtmlAnimation: jest.Mock } | null;
+    // custom `model.ask` implementation when concurrency/async timing needs to be controlled
+    askImpl?: (edit: unknown, call: any) => Promise<string>;
   } = {}
 ) => {
   const rows: Row[] = [];
@@ -123,6 +129,9 @@ const build = (
   // the model call: answers `over.answer` (or fails with it), and applies the step's `accept` as the real one does
   const model = {
     ask: jest.fn(async (_edit: unknown, call: { call: string; prompt: string; accept?: (text: string) => void }) => {
+      if (over.askImpl) {
+        return over.askImpl(_edit, call);
+      }
       const answer = over.answerFor ? over.answerFor(call.call) : (over.answer ?? '');
       if (answer instanceof Error) {
         throw answer;
@@ -143,8 +152,33 @@ const build = (
   };
   // the picture rounds are the pictures service's (its own spec); here only that the step hands over to it
   const pictures = { round: jest.fn(async (_editId: string, _round: number, _answered?: string) => ({ ask: null as null | { kind: string; items: unknown[] } })) };
-  const service = new AiVideoEditFlowService(stages as any, edits as any, steps as any, trace as any, clef as any, model as any, pexels as any, pictures as any);
-  return { service, stages, rows, edit, edits, steps, trace, clef, model, pexels, pictures };
+  const assets =
+    over.assets === null
+      ? undefined
+      : (over.assets ?? {
+          saveHtmlAnimation: jest.fn(async (input: { html: string; hash32?: string }) => {
+            const hash32 = input.hash32 ?? hashHtml(input.html);
+            return {
+              assetId: htmlAnimAssetId(hash32),
+              url: `https://media.test/ai-edit/assets/canvas-anim/${hash32}.html`,
+              key: `ai-edit/assets/canvas-anim/${hash32}.html`,
+              bytes: Buffer.byteLength(input.html, 'utf8'),
+            };
+          }),
+        });
+  const service = new AiVideoEditFlowService(
+    stages as any,
+    edits as any,
+    steps as any,
+    trace as any,
+    clef as any,
+    model as any,
+    pexels as any,
+    pictures as any,
+    undefined,
+    assets as any
+  );
+  return { service, stages, rows, edit, edits, steps, trace, clef, model, pexels, pictures, assets };
 };
 
 const traced = (h: ReturnType<typeof build>) => h.trace.record.mock.calls.map((c: any[]) => c[1]);
@@ -730,6 +764,68 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       expect(effectsRow(h)!.answer).toEqual({ effects: f.merged, clef_merge: f.merge_info, problems: f.check_merged });
     });
 
+    it('withoutWords strips creative_direction alongside script_reference, anchor, and reason', () => {
+      const stripped = withoutWords([
+        {
+          effect_id: 'html_animation',
+          start: 4,
+          end: 7,
+          duration_s: 3,
+          script_reference: 's1 [4-7]: Put your phone away.',
+          anchor: 'phone away',
+          reason: 'illustrates bedtime habit',
+          creative_direction: 'A person places their phone on a nightstand.',
+        },
+      ]);
+      expect(stripped).toEqual([{ effect_id: 'html_animation', start: 4, end: 7, duration_s: 3 }]);
+    });
+
+    it('threads htmlAnimation gate in planEffects, strips creative_direction from traces, and drops html_animation when disabled', async () => {
+      const secretDirection = 'Unique bedtime scene marker';
+      const answer = JSON.stringify({
+        effects: [
+          {
+            script_reference: 'x',
+            effect_id: 'html_animation',
+            anchor: 'x',
+            start: 4,
+            end: 5.5,
+            duration_s: 1.5,
+            creative_direction: secretDirection,
+            reason: 'illustrates habit',
+          },
+          { script_reference: 'x', effect_id: 'tr_whip', anchor: 'x', start: 9, end: 9.2, visual: null },
+        ],
+      });
+
+      const on = build({
+        level: 'heavy',
+        request: { activity_map: [], facecam_track: [], switches: { html_animations: true }, capabilities: { effects: ['html_animation', 'tr_whip'] } },
+        answer,
+      });
+      withInputs(on, 'newest', false);
+      await on.service.planEffects(EDIT);
+      expect(on.model.ask.mock.calls[0][1].prompt).toContain('HTML CANVAS ANIMATIONS');
+      const onEffects = (effectsRow(on)!.answer as any).effects;
+      expect(onEffects).toHaveLength(2);
+      expect(onEffects[0]).toMatchObject({ effect_id: 'html_animation', start: 4, end: 6, duration_s: 2, creative_direction: secretDirection });
+      expect(JSON.stringify(traced(on))).not.toContain(secretDirection);
+
+      const off = build({
+        level: 'heavy',
+        request: { activity_map: [], facecam_track: [], switches: { html_animations: false }, capabilities: { effects: ['html_animation', 'tr_whip'] } },
+        answer,
+      });
+      withInputs(off, 'newest', false);
+      await off.service.planEffects(EDIT);
+      expect(off.model.ask.mock.calls[0][1].prompt).not.toContain('HTML CANVAS ANIMATIONS');
+      expect((effectsRow(off)!.answer as any).effects.map((e: any) => e.effect_id)).toEqual(['tr_whip']);
+      expect(traced(off)).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ decision: 'effects', pictures_dropped: 0 }) }));
+      const offCandidates = traced(off).find((t: any) => t.payload?.decision === 'candidates')?.payload?.rows ?? [];
+      expect(offCandidates.some((r: any) => r.candidates?.[0]?.reason === 'html_animation_disabled')).toBe(true);
+      expect(JSON.stringify(traced(off))).not.toContain(secretDirection);
+    });
+
     it('traces the candidates of the merge and the check (TSD-04): one row per Clef item and per problem; the stage row carries none', async () => {
       const f = effectsFixture('reference');
       const h = build({ answerFor: answersOf('reference') });
@@ -856,6 +952,143 @@ describe('ai.video-editing flow v2: workflow steps', () => {
 
         expect(h.model.ask).toHaveBeenCalledTimes(1);
         await expect(build().service.planBrollCall(EDIT)).rejects.toMatchObject({ nonRetryable: true, type: 'ai_edit_plan_inputs_missing' });
+      });
+
+      it('excludes candidate chunks overlapping plan_effects html_animation windows when the gate is ON', async () => {
+        const f = brollFixture('reference');
+        const target = f.chunks[1];
+        const secretDirection = 'SECRET_CREATIVE_DIRECTION_DO_NOT_TRACE';
+        const h = build({
+          level: 'heavy',
+          request: { activity_map: [], facecam_track: [], capabilities: { effects: ['html_animation'] } },
+          answer: '{"chunks": [], "choices": []}',
+        });
+        withInputs(h, 'reference');
+        h.rows.push({
+          editId: EDIT,
+          stage: 'plan_effects',
+          taskId: '',
+          request: {},
+          answer: {
+            effects: [
+              {
+                effect_id: 'html_animation',
+                start: (target.start_ms + 500) / 1000,
+                end: (target.start_ms + 3000) / 1000,
+                duration_s: 2.5,
+                creative_direction: secretDirection,
+              },
+            ],
+          },
+        });
+
+        await h.service.planBrollCall(EDIT);
+
+        expect(h.model.ask).toHaveBeenCalledTimes(1);
+        const sentPrompt = h.model.ask.mock.calls[0][1].prompt as string;
+        expect(sentPrompt).not.toContain(`\n${target.id} [`);
+        expect(sentPrompt).toContain(`\n${f.chunks[0].id} [`);
+        expect(sentPrompt).not.toContain(secretDirection);
+        expect(brollRow(h)!.answer.chunks.map((c: any) => c.id)).toEqual(
+          f.chunks.filter((c: any) => c.id !== target.id).map((c: any) => c.id)
+        );
+        expect(traced(h)).toContainEqual(
+          expect.objectContaining({
+            step: 'broll',
+            kind: 'decision',
+            payload: expect.objectContaining({ decision: 'broll_choices', html_animation_excluded_count: 1 }),
+          })
+        );
+        expect(JSON.stringify(traced(h))).not.toContain(secretDirection);
+      });
+
+      it('ignores plan_effects html_animation items when the gate is OFF and skips reading plan_effects', async () => {
+        const f = brollFixture('reference');
+        const target = f.chunks[1];
+        const h = build({
+          level: 'heavy',
+          request: { activity_map: [], facecam_track: [], switches: { html_animations: false }, capabilities: { effects: ['html_animation'] } },
+          answer: loadReplayRun('reference').replayAnswer('broll'),
+        });
+        withInputs(h, 'reference');
+        h.rows.push({
+          editId: EDIT,
+          stage: 'plan_effects',
+          taskId: '',
+          request: {},
+          answer: {
+            effects: [
+              {
+                effect_id: 'html_animation',
+                start: (target.start_ms + 500) / 1000,
+                end: (target.start_ms + 3000) / 1000,
+                duration_s: 2.5,
+                creative_direction: 'bar chart',
+              },
+            ],
+          },
+        });
+
+        await h.service.planBrollCall(EDIT);
+
+        expect(h.stages.find.mock.calls.some((c: any[]) => c[1] === 'plan_effects')).toBe(false);
+        expect(h.model.ask.mock.calls[0][1].prompt).toBe(f.prompt);
+        expect(brollRow(h)!.answer.chunks.map((c: any) => c.id)).toEqual(f.chunks.map((c: any) => c.id));
+      });
+
+      it('keeps all chunks when the gate is ON but plan_effects is absent', async () => {
+        const f = brollFixture('reference');
+        const h = build({
+          level: 'heavy',
+          request: { activity_map: [], facecam_track: [], capabilities: { effects: ['html_animation'] } },
+          answer: loadReplayRun('reference').replayAnswer('broll'),
+        });
+        withInputs(h, 'reference');
+
+        await h.service.planBrollCall(EDIT);
+
+        expect(h.model.ask.mock.calls[0][1].prompt).toBe(f.prompt);
+        expect(brollRow(h)!.answer.chunks.map((c: any) => c.id)).toEqual(f.chunks.map((c: any) => c.id));
+      });
+
+      it('skips the model call with excluded_by_html_animation when every candidate chunk overlaps html_animation', async () => {
+        const f = brollFixture('reference');
+        const h = build({
+          level: 'heavy',
+          request: { activity_map: [], facecam_track: [], capabilities: { effects: ['html_animation'] } },
+        });
+        withInputs(h, 'reference');
+        h.rows.push({
+          editId: EDIT,
+          stage: 'plan_effects',
+          taskId: '',
+          request: {},
+          answer: {
+            effects: f.chunks.map((c: any, idx: number) => ({
+              effect_id: 'html_animation',
+              start: (c.start_ms + 100) / 1000,
+              end: (c.start_ms + 2100) / 1000,
+              duration_s: 2,
+              creative_direction: `anim ${idx}`,
+            })),
+          },
+        });
+
+        await h.service.planBrollCall(EDIT);
+
+        expect(h.model.ask).not.toHaveBeenCalled();
+        expect(brollRow(h)!.answer).toMatchObject({ chunks: [], choices: [] });
+        expect(traced(h)).toContainEqual(
+          expect.objectContaining({
+            step: 'broll',
+            kind: 'decision',
+            payload: expect.objectContaining({
+              decision: 'broll_none',
+              reason_code: 'excluded_by_html_animation',
+              html_animation_excluded_count: f.chunks.length,
+            }),
+          })
+        );
       });
     });
 
@@ -1305,6 +1538,354 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       withRows(odd, 'newest');
       await expect(odd.service.planBuild(EDIT)).rejects.toMatchObject({ nonRetryable: true, type: 'ai_edit_level_unknown' });
       expect(buildRow(odd)).toBeUndefined();
+    });
+
+    it('reads plan_html_animations in planBuild when gate is on, tolerates missing row, and skips DB read when gate is off', async () => {
+      const htmlAnim = {
+        assetId: 'ha_0123456789abcdef0123456789abcdef',
+        url: 'https://media.test/ai-edit/assets/canvas-anim/0123456789abcdef0123456789abcdef.html',
+        start_ms: 0,
+        end_ms: 2500,
+        native_duration_ms: 2500,
+        width: 1280,
+        height: 720,
+        fade_ms: 150,
+        reason: 'html_animation',
+      };
+      const gateOnRequest = {
+        activity_map: [],
+        facecam_track: [],
+        switches: { html_animations: true },
+        capabilities: { effects: ['html_animation'] },
+      };
+
+      const withAnim = build({ level: 'heavy', request: gateOnRequest });
+      withRows(withAnim, 'reference');
+      withAnim.rows.push({
+        editId: EDIT,
+        stage: 'plan_html_animations',
+        taskId: '',
+        request: {},
+        answer: { animations: [htmlAnim], requested: 1, placed: 1, retried: 0, dropped: 0 },
+      });
+      await withAnim.service.planBuild(EDIT);
+      const builtPlan = (buildRow(withAnim)!.answer as any).plan;
+      expect(builtPlan.items).toContainEqual(
+        expect.objectContaining({
+          effect: 'html_animation',
+          start_ms: 0,
+          end_ms: 2500,
+          params: expect.objectContaining({ asset: htmlAnim.assetId, clip_in_ms: 0, fade_ms: 150 }),
+          reason: 'html_animation',
+        })
+      );
+      expect(builtPlan.assets).toContainEqual({
+        id: htmlAnim.assetId,
+        url: htmlAnim.url,
+        kind: 'html_animation',
+        native_duration_ms: 2500,
+        width: 1280,
+        height: 720,
+      });
+
+      const baseline = build({ level: 'heavy' });
+      withRows(baseline, 'reference');
+      await baseline.service.planBuild(EDIT);
+      const baselinePlan = (buildRow(baseline)!.answer as any).plan;
+
+      const missingRow = build({ level: 'heavy', request: gateOnRequest });
+      withRows(missingRow, 'reference');
+      await missingRow.service.planBuild(EDIT);
+      expect(missingRow.stages.find).toHaveBeenCalledWith(EDIT, 'plan_html_animations', '');
+      expect((buildRow(missingRow)!.answer as any).plan).toEqual(baselinePlan);
+
+      const gateOff = build({
+        level: 'heavy',
+        request: { activity_map: [], facecam_track: [], switches: { html_animations: false }, capabilities: { effects: ['html_animation'] } },
+      });
+      withRows(gateOff, 'reference');
+      gateOff.rows.push({
+        editId: EDIT,
+        stage: 'plan_html_animations',
+        taskId: '',
+        request: {},
+        answer: { animations: [htmlAnim], requested: 1, placed: 1, retried: 0, dropped: 0 },
+      });
+      await gateOff.service.planBuild(EDIT);
+      expect(gateOff.stages.find).not.toHaveBeenCalledWith(EDIT, 'plan_html_animations', '');
+      expect((buildRow(gateOff)!.answer as any).plan).toEqual(baselinePlan);
+    });
+  });
+
+  describe('planHtmlAnimations', () => {
+    const validHtml = (marker = 'box') => `<!doctype html>
+<html>
+<head><meta charset="utf-8"><style>body{margin:0;overflow:hidden;background:#0f172a;}</style></head>
+<body>
+<canvas id="stage" width="1280" height="720"></canvas>
+<script>
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+const tag = ${JSON.stringify(marker)};
+function renderFrame(t) {
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 1280, 720);
+}
+window.__ANIMATION__ = { canvas, width: 1280, height: 720, durationSec: 3, fps: 30, renderFrame };
+window.__ANIMATION__.renderFrame(0);
+if (!window.__MANUAL_RENDER__) {
+  requestAnimationFrame(() => window.__ANIMATION__.renderFrame(0));
+}
+</script>
+</body>
+</html>`;
+
+    const methodShorthandBugHtml = `<!doctype html>
+<html>
+<body>
+<canvas id="stage" width="1280" height="720"></canvas>
+<script>
+const canvas = document.getElementById('stage');
+window.__ANIMATION__ = {
+  canvas, width: 1280, height: 720, durationSec: 3, fps: 30,
+  renderFrame(t) {}
+};
+renderFrame(0);
+if (!window.__MANUAL_RENDER__) { requestAnimationFrame(() => renderFrame(1)); }
+</script>
+</body>
+</html>`;
+
+    const gateOnRequest = {
+      activity_map: [],
+      facecam_track: [],
+      switches: { html_animations: true },
+      capabilities: { effects: ['html_animation'] },
+    };
+
+    const seed = (h: ReturnType<typeof build>, effects: any[], outputMs = 60_000) => {
+      h.rows.push({
+        editId: EDIT,
+        stage: 'plan_inputs',
+        taskId: '',
+        request: {},
+        answer: { source_ms: outputMs, output_ms: outputMs, cuts: [], sub: { words: [], segments: [] }, eventlog: { video: { duration_ms: outputMs, width: 1080, height: 1920 }, activity_map: [], facecam_track: [] }, clef: null },
+      });
+      h.rows.push({ editId: EDIT, stage: 'plan_effects', taskId: '', request: {}, answer: { effects } });
+    };
+    const stageRow = (h: ReturnType<typeof build>) => h.rows.find((r) => r.stage === 'plan_html_animations');
+
+    it('returns stored summary without calling Muse when plan_html_animations already exists (idempotent)', async () => {
+      const h = build({ level: 'heavy', request: gateOnRequest });
+      const stored = {
+        animations: [{ assetId: 'ha_abc', url: 'https://media.test/ha_abc.html', start_ms: 1000, end_ms: 4000, native_duration_ms: 3000, width: 1280, height: 720, fade_ms: 150, reason: 'html_animation' }],
+        requested: 1,
+        placed: 1,
+        retried: 0,
+        dropped: 0,
+      };
+      h.rows.push({ editId: EDIT, stage: 'plan_html_animations', taskId: '', request: {}, answer: stored });
+
+      await expect(h.service.planHtmlAnimations(EDIT)).resolves.toEqual(stored);
+      expect(h.model.ask).not.toHaveBeenCalled();
+      expect(h.assets!.saveHtmlAnimation).not.toHaveBeenCalled();
+    });
+
+    it('skips Muse and persists empty summary when gate is off or there are no jobs', async () => {
+      for (const opts of [
+        { level: 'standard', request: gateOnRequest },
+        { level: 'heavy', request: { ...gateOnRequest, switches: { html_animations: false } } },
+        { level: 'heavy', request: { ...gateOnRequest, capabilities: { effects: ['tr_whip'] } } },
+      ]) {
+        const off = build(opts);
+        seed(off, [{ effect_id: 'html_animation', start: 2, duration_s: 3, creative_direction: 'SECRET_DIR_OFF' }]);
+        await expect(off.service.planHtmlAnimations(EDIT)).resolves.toEqual({ animations: [], requested: 0, placed: 0, retried: 0, dropped: 0 });
+        expect(off.model.ask).not.toHaveBeenCalled();
+        expect(stageRow(off)!.answer).toEqual({ animations: [], requested: 0, placed: 0, retried: 0, dropped: 0 });
+        expect(JSON.stringify(traced(off))).not.toContain('SECRET_DIR_OFF');
+      }
+
+      const noJobs = build({ level: 'heavy', request: gateOnRequest });
+      seed(noJobs, [{ effect_id: 'tr_whip', start: 2, duration_s: 0.3 }]);
+      await expect(noJobs.service.planHtmlAnimations(EDIT)).resolves.toEqual({ animations: [], requested: 0, placed: 0, retried: 0, dropped: 0 });
+      expect(noJobs.model.ask).not.toHaveBeenCalled();
+    });
+
+    it('runs jobs in parallel with bounded concurrency of 3 and passes Meta/AiCost metadata', async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const h = build({
+        level: 'heavy',
+        request: gateOnRequest,
+        askImpl: async (_edit, call) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((r) => setTimeout(r, 15));
+          inFlight -= 1;
+          return `\`\`\`html\n${validHtml(call.prompt.slice(-8))}\n\`\`\``;
+        },
+      });
+      seed(h, [
+        { effect_id: 'html_animation', start: 20, duration_s: 3, creative_direction: 'Scene E' },
+        { effect_id: 'html_animation', start: 2, duration_s: 3, creative_direction: 'Scene A' },
+        { effect_id: 'html_animation', start: 6, duration_s: 3, creative_direction: 'Scene B' },
+        { effect_id: 'html_animation', start: 11, duration_s: 3, creative_direction: 'Scene C' },
+        { effect_id: 'html_animation', start: 15, duration_s: 3, creative_direction: 'Scene D' },
+      ]);
+
+      const summary = await h.service.planHtmlAnimations(EDIT);
+
+      expect(HTML_ANIM_CONCURRENCY).toBe(3);
+      expect(maxInFlight).toBe(3);
+      expect(summary.requested).toBe(5);
+      expect(summary.placed).toBe(5);
+      expect(summary.retried).toBe(0);
+      expect(summary.dropped).toBe(0);
+      expect(summary.animations.map((a) => a.start_ms)).toEqual([2000, 6000, 11000, 15000, 20000]);
+      expect(h.model.ask).toHaveBeenCalledTimes(5);
+      for (const [, call] of h.model.ask.mock.calls) {
+        expect(call).toMatchObject({
+          step: 'html_animation',
+          call: 'html_animation',
+          provider: 'meta',
+          model: MUSE_CHAT_DEFAULT_MODEL,
+          effort: 'medium',
+          system: expect.stringContaining('window.__ANIMATION__'),
+          prompt: expect.stringContaining('Visual direction:'),
+        });
+      }
+      expect(h.assets!.saveHtmlAnimation).toHaveBeenCalledTimes(5);
+    });
+
+    it('retries once on method-shorthand ReferenceError bug and on MuseEmptyContentError, never leaking creative_direction', async () => {
+      const secretDir1 = 'UNIQUE_SECRET_DIRECTION_ALPHA_991';
+      const secretDir2 = 'UNIQUE_SECRET_DIRECTION_BETA_992';
+      const secretRef = 'UNIQUE_TRANSCRIPT_QUOTE_GAMMA_993';
+      let slot1Calls = 0;
+      let slot2Calls = 0;
+      const h = build({
+        level: 'heavy',
+        request: gateOnRequest,
+        askImpl: async (_edit, call) => {
+          if (call.prompt.includes(secretDir1)) {
+            slot1Calls += 1;
+            return slot1Calls === 1 ? methodShorthandBugHtml : validHtml('fixed-1');
+          }
+          slot2Calls += 1;
+          if (slot2Calls === 1) {
+            throw new MuseEmptyContentError('length', 16000, 16000);
+          }
+          return validHtml('fixed-2');
+        },
+      });
+      seed(h, [
+        { effect_id: 'html_animation', start: 2, duration_s: 3, creative_direction: secretDir1, script_reference: secretRef, reason: 'QUOTE_REASON_1' },
+        { effect_id: 'html_animation', start: 8, duration_s: 2.5, creative_direction: secretDir2, reason: 'QUOTE_REASON_2' },
+      ]);
+
+      const summary = await h.service.planHtmlAnimations(EDIT);
+
+      expect(summary).toMatchObject({ requested: 2, placed: 2, retried: 2, dropped: 0 });
+      const retryCalls = h.model.ask.mock.calls.map((c: any[]) => c[1]).filter((c: any) => c.call === 'html_animation_retry');
+      expect(retryCalls).toHaveLength(2);
+      expect(retryCalls[0].prompt).toContain('bare_render_frame_without_declaration');
+      expect(retryCalls[1].prompt).toContain('empty_content');
+      for (const anim of summary.animations) {
+        expect(anim.reason).toBe('html_animation');
+        expect(anim.end_ms - anim.start_ms).toBeGreaterThanOrEqual(2000);
+        expect(anim.end_ms - anim.start_ms).toBeLessThanOrEqual(5000);
+      }
+      const serialized = JSON.stringify({ summary, row: stageRow(h), traces: traced(h) });
+      for (const forbidden of [secretDir1, secretDir2, secretRef, 'QUOTE_REASON_1', 'QUOTE_REASON_2', '<!doctype html>']) {
+        expect(serialized).not.toContain(forbidden);
+      }
+    });
+
+    it('drops only failing slots (invalid twice, model error, R2 failure) without failing the edit', async () => {
+      const okHtml = validHtml('survivor');
+      const okHash = hashHtml(okHtml);
+      const h = build({
+        level: 'heavy',
+        request: gateOnRequest,
+        askImpl: async (_edit, call) => {
+          if (call.prompt.includes('BAD_TWICE')) return 'not html at all';
+          if (call.prompt.includes('MODEL_ERR')) throw Object.assign(new Error('rate limit'), { name: 'RateLimitError' });
+          if (call.prompt.includes('STORAGE_ERR')) return validHtml('storage-fail');
+          return okHtml;
+        },
+        assets: {
+          saveHtmlAnimation: jest.fn(async (input: { html: string; hash32?: string }) => {
+            if (input.html.includes('storage-fail')) {
+              throw Object.assign(new Error('R2 down'), { name: 'ServiceUnavailable' });
+            }
+            const hash32 = input.hash32 ?? hashHtml(input.html);
+            return {
+              assetId: htmlAnimAssetId(hash32),
+              url: `https://media.test/ai-edit/assets/canvas-anim/${hash32}.html`,
+              key: `ai-edit/assets/canvas-anim/${hash32}.html`,
+              bytes: Buffer.byteLength(input.html, 'utf8'),
+            };
+          }),
+        },
+      });
+      seed(h, [
+        { effect_id: 'html_animation', start: 2, duration_s: 3, creative_direction: 'BAD_TWICE' },
+        { effect_id: 'html_animation', start: 6, duration_s: 3, creative_direction: 'MODEL_ERR' },
+        { effect_id: 'html_animation', start: 10, duration_s: 3, creative_direction: 'STORAGE_ERR' },
+        { effect_id: 'html_animation', start: 14, duration_s: 3, creative_direction: 'OK_SLOT' },
+      ]);
+
+      const summary = await h.service.planHtmlAnimations(EDIT);
+
+      expect(summary).toMatchObject({ requested: 4, placed: 1, retried: 1, dropped: 3 });
+      expect(summary.animations.map((a) => [a.assetId, a.start_ms, a.end_ms])).toEqual([[htmlAnimAssetId(okHash), 14000, 17000]]);
+      const decision = decisionOf(h, 'html_animation', 'html_animations');
+      expect(decision.payload.slots).toEqual([
+        expect.objectContaining({ slot_index: 0, retried: true, outcome: 'dropped', reason_code: 'empty_html' }),
+        expect.objectContaining({ slot_index: 1, retried: false, outcome: 'dropped', reason_code: 'model_error', error_class: 'RateLimitError' }),
+        expect.objectContaining({ slot_index: 2, retried: false, outcome: 'dropped', reason_code: 'storage_failed', error_class: 'ServiceUnavailable' }),
+        expect.objectContaining({ slot_index: 3, retried: false, outcome: 'placed', asset_id: htmlAnimAssetId(okHash), hash: okHash }),
+      ]);
+    });
+
+    it('reuses identical assetId safely when two slots generate identical HTML (duplicate hash32 upsert)', async () => {
+      const sameHtml = validHtml('shared');
+      const sameHash = hashHtml(sameHtml);
+      const h = build({
+        level: 'heavy',
+        request: gateOnRequest,
+        askImpl: async () => sameHtml,
+      });
+      seed(h, [
+        { effect_id: 'html_animation', start: 2, duration_s: 3, creative_direction: 'First' },
+        { effect_id: 'html_animation', start: 8, duration_s: 3, creative_direction: 'Second' },
+      ]);
+
+      const summary = await h.service.planHtmlAnimations(EDIT);
+
+      expect(summary).toMatchObject({ requested: 2, placed: 2, retried: 0, dropped: 0 });
+      expect(summary.animations.map((a) => a.assetId)).toEqual([htmlAnimAssetId(sameHash), htmlAnimAssetId(sameHash)]);
+      expect(h.assets!.saveHtmlAnimation).toHaveBeenCalledTimes(2);
+    });
+
+    it('clamps rounded windows to [2000, 5000] and skips Muse when EditAssetsService is unavailable', async () => {
+      const rounded = build({ level: 'heavy', request: gateOnRequest, askImpl: async () => validHtml('round') });
+      seed(rounded, [
+        { effect_id: 'html_animation', start: 0.1006, duration_s: 2.0, creative_direction: 'Min edge' },
+        { effect_id: 'html_animation', start: 5.1004, duration_s: 5.0, creative_direction: 'Max edge' },
+      ], 20_000);
+      const roundSummary = await rounded.service.planHtmlAnimations(EDIT);
+      expect(roundSummary.placed).toBe(2);
+      for (const anim of roundSummary.animations) {
+        expect(anim.end_ms - anim.start_ms).toBeGreaterThanOrEqual(2000);
+        expect(anim.end_ms - anim.start_ms).toBeLessThanOrEqual(5000);
+      }
+
+      const noAssets = build({ level: 'heavy', request: gateOnRequest, assets: null });
+      seed(noAssets, [{ effect_id: 'html_animation', start: 2, duration_s: 3, creative_direction: 'Skipped' }]);
+      await expect(noAssets.service.planHtmlAnimations(EDIT)).resolves.toEqual({ animations: [], requested: 1, placed: 0, retried: 0, dropped: 1 });
+      expect(noAssets.model.ask).not.toHaveBeenCalled();
+      expect(decisionOf(noAssets, 'html_animation', 'html_animations_skipped').payload.reason_code).toBe('assets_service_unavailable');
     });
   });
 

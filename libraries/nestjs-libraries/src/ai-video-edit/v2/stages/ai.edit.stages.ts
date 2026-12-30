@@ -20,9 +20,9 @@ export type PhoneStage = (typeof PHONE_STAGES)[number];
 // The rows the server writes for the poll answer: `progress` {stage}, `phone_task` {kind, items} (its task id is the
 // row's `taskId`), `words`, `plan`, `sound` and `error` {code}; and `clef_profile`, the profile in SRC seconds kept with the
 // job for the plan steps (the poll does not answer it); `plan_inputs`, the trimmed words and event log and the mapped Clef profile of the
-// plan request (guide Steps 8-10, kept for the plan steps, not answered either); `plan_broll`, the B-roll choices, the clips the phone cut and the Pexels ids used (guide Steps 13-14, kept for the plan, not answered either); `plan_text`, `plan_effects` and `plan_variation`, the decisions of the text, effects and variation calls (guide Steps 11, 12, 15, kept for the plan, not answered either); `plan_pictures`, the pictures found for the plan (cache or pick, or none), the phone's measures of their assets (guide Steps 17-19, kept for the plan, not answered either); `sound_picks`, the sound effects picked and the music candidates in the order the phone checks them (guide Steps 30-31, kept until the phone's openings come, not answered either); and `model_answer` (task id = the prompt's sha256[:16], answer {text}), a model's
+// plan request (guide Steps 8-10, kept for the plan steps, not answered either); `plan_broll`, the B-roll choices, the clips the phone cut and the Pexels ids used (guide Steps 13-14, kept for the plan, not answered either); `plan_text`, `plan_effects` and `plan_variation`, the decisions of the text, effects and variation calls (guide Steps 11, 12, 15, kept for the plan, not answered either); `plan_html_animations`, the generated HTML canvas animations kept for the build (not answered either); `plan_pictures`, the pictures found for the plan (cache or pick, or none), the phone's measures of their assets (guide Steps 17-19, kept for the plan, not answered either); `sound_picks`, the sound effects picked and the music candidates in the order the phone checks them (guide Steps 30-31, kept until the phone's openings come, not answered either); and `model_answer` (task id = the prompt's sha256[:16], answer {text}), a model's
 // answer kept per job so the same prompt is never asked twice (sim: cuts.py:ask, guide V6; the poll does not answer it either).
-export const SERVER_STAGES = ['progress', 'phone_task', 'words', 'plan', 'sound', 'error', 'clef_profile', 'plan_inputs', 'plan_text', 'plan_effects', 'plan_broll', 'plan_variation', 'plan_pictures', 'plan_build', 'sound_picks', 'model_answer'] as const;
+export const SERVER_STAGES = ['progress', 'phone_task', 'words', 'plan', 'sound', 'error', 'clef_profile', 'plan_inputs', 'plan_text', 'plan_effects', 'plan_html_animations', 'plan_broll', 'plan_variation', 'plan_pictures', 'plan_build', 'sound_picks', 'model_answer'] as const;
 export type ServerStage = (typeof SERVER_STAGES)[number];
 
 // The model of every v2 text call (guide V4, sim: common.py MODELS["haiku"]): Claude Haiku 5.5 at high effort.
@@ -73,3 +73,14 @@ export const soundFlowOf = ({ level, switches, options }: Pick<AiEditFlowInput, 
   music: switches?.music_bed !== false,
   clefTags: flowOf({ level, switches }).clef,
 });
+
+// Whether HTML canvas animations are enabled for this edit: Heavy only, switch not turned off (absent keeps the default, on),
+// and only when the phone declares `html_animation` in `capabilities.effects` (older apps reject unknown effects).
+export const htmlAnimationEnabled = ({
+  level,
+  switches,
+  capabilities,
+}: Pick<AiEditFlowInput, 'level' | 'switches'> & { capabilities?: { effects?: readonly string[] | null } | null }): boolean =>
+  level === 'heavy' &&
+  switches?.html_animations !== false &&
+  capabilities?.effects?.includes('html_animation') === true;

@@ -36,6 +36,9 @@ export const MUSE_CHAT_BASE_URL = 'https://api.meta.ai/v1';
 export const MUSE_CHAT_TIMEOUT_MS = 180_000;
 // Also covers the reasoning tokens of the model.
 export const MUSE_CHAT_MAX_COMPLETION_TOKENS = 16_000;
+// Higher cap for free-text calls (`askText`), since reasoning tokens share `max_completion_tokens`.
+export const MUSE_CHAT_TEXT_MAX_COMPLETION_TOKENS = 64_000;
+export const MUSE_CHAT_DEFAULT_MODEL = 'muse-ember-1.1';
 
 // One message of a chat. `developer` is Meta's preferred role for instructions.
 export type ChatTurn = {
@@ -45,11 +48,50 @@ export type ChatTurn = {
 // The token numbers of one call; `cached` is the part of `prompt` that was served from Meta's prompt cache.
 export type PlanUsage = { prompt: number; cached: number; completion: number };
 
+export type MuseTextEffort = CaptionEffort;
+
+// One free-text chat-completions request.
+export interface MuseTextRequest {
+  model?: string;
+  system?: string;
+  prompt: string;
+  effort?: MuseTextEffort;
+}
+
+// Raised when a free-text call returns no usable content (for example, reasoning tokens used the whole cap).
+// Holds only status metadata and token counts, never prompt text or response content.
+export class MuseEmptyContentError extends Error {
+  constructor(
+    public readonly finishReason: string | null,
+    public readonly completionTokens?: number,
+    public readonly reasoningTokens?: number
+  ) {
+    const parts = [
+      'Muse returned empty text content',
+      finishReason ? `finish_reason=${finishReason}` : null,
+      typeof completionTokens === 'number'
+        ? `completion_tokens=${completionTokens}`
+        : null,
+      typeof reasoningTokens === 'number'
+        ? `reasoning_tokens=${reasoningTokens}`
+        : null,
+    ].filter(Boolean);
+    super(
+      finishReason === 'length'
+        ? `${parts.join('; ')} (possible reasoning exhaustion)`
+        : parts.join('; ')
+    );
+    this.name = 'MuseEmptyContentError';
+  }
+}
+
 // What `chat.completions.parse` takes and gives, so the shared `send` needs no more types.
 type ParseBody = Parameters<OpenAI['chat']['completions']['parse']>[0];
 type ParseAnswer = Awaited<
   ReturnType<OpenAI['chat']['completions']['parse']>
 >;
+type CreateBody = OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming;
+type CreateAnswer = OpenAI.Chat.Completions.ChatCompletion;
 
 // An AI edit decision call is abandoned after this long (the write activity has 10 minutes and 3 attempts); with one
 // retry of the SDK a call is two tries at most.
@@ -202,6 +244,64 @@ export class MuseChatService implements EditLlmClient {
     );
   }
 
+  // One free-text call via `chat.completions.create` (no structured-output schema). Throws on refusal or empty content
+  // (e.g. reasoning exhaustion), without logging prompt text or response content. `usage`, when given, records the call.
+  async askText(request: MuseTextRequest, usage?: LlmUsage[]): Promise<string> {
+    const model = request.model?.trim() || MUSE_CHAT_DEFAULT_MODEL;
+    const messages: ChatTurn[] = [
+      ...(request.system?.trim()
+        ? [{ role: 'developer' as const, content: request.system }]
+        : []),
+      { role: 'user' as const, content: request.prompt },
+    ];
+    const startedAt = Date.now();
+    const inputChars = jsonChars(messages);
+    let recorded = false;
+    try {
+      const answer = await this.sendText(
+        {
+          model,
+          ...(request.effort ? { reasoning_effort: request.effort } : {}),
+          max_completion_tokens: MUSE_CHAT_TEXT_MAX_COMPLETION_TOKENS,
+          messages,
+        },
+        { timeout: EDIT_TIMEOUT_MS, maxRetries: 1 }
+      );
+      const choice = answer.choices[0];
+      const message = choice?.message;
+      const content = typeof message?.content === 'string' ? message.content : '';
+      const refused = Boolean(message?.refusal);
+      const empty = !refused && !content.trim();
+      usage?.push(
+        llmUsage({
+          model: answer.model || model,
+          reported: answer.usage,
+          inputChars,
+          outputChars: content.length,
+          startedAt,
+          ok: !refused && !empty,
+        })
+      );
+      recorded = true;
+      if (refused) {
+        throw new Error('Muse chat request refused');
+      }
+      if (empty) {
+        throw new MuseEmptyContentError(
+          choice?.finish_reason ?? null,
+          answer.usage?.completion_tokens,
+          answer.usage?.completion_tokens_details?.reasoning_tokens
+        );
+      }
+      return content;
+    } catch (err) {
+      if (!recorded) {
+        usage?.push(llmUsage({ model, inputChars, startedAt, ok: false }));
+      }
+      throw err;
+    }
+  }
+
   // The decision call of an AI edit: the schema's answer, or null when the model refused or answered nothing usable.
   // `usage`, when given, gets what the call used, also when it fails. A message, a prompt or an answer is never logged.
   private async completeEdit<T>(
@@ -262,6 +362,36 @@ export class MuseChatService implements EditLlmClient {
   ): Promise<ParseAnswer> {
     const request = () =>
       this.client().chat.completions.parse(
+        {
+          ...body,
+          ...(sendRetention ? { prompt_cache_retention: '24h' as const } : {}),
+        },
+        options
+      );
+
+    try {
+      return await request();
+    } catch (error) {
+      if (
+        sendRetention &&
+        error instanceof OpenAI.APIError &&
+        error.status === 400 &&
+        error.message.includes('prompt_cache_retention')
+      ) {
+        sendRetention = false;
+        return await request();
+      }
+      throw error;
+    }
+  }
+
+  // Same 24 hour cache retention fallback as `send`, for plain-text `chat.completions.create` calls.
+  private async sendText(
+    body: CreateBody,
+    options: { timeout: number; maxRetries: number }
+  ): Promise<CreateAnswer> {
+    const request = () =>
+      this.client().chat.completions.create(
         {
           ...body,
           ...(sendRetention ? { prompt_cache_retention: '24h' as const } : {}),

@@ -138,4 +138,10 @@ export class AiVideoEditV2Activity {
   async failEditV2({ editId, code, stage, error }: { editId: string; code: string; stage: string; error?: string }) {
     return this._aiVideoEditFlowService.fail(editId, code, stage, error);
   }
+
+  // Generates HTML canvas animations (Heavy, `html_animations` + phone capability `html_animation`) from `plan_effects`.
+  @ActivityMethod()
+  async planHtmlAnimationsV2({ editId }: { editId: string }): Promise<void> {
+    await this._aiVideoEditFlowService.planHtmlAnimations(editId);
+  }
 }

@@ -3,12 +3,16 @@
 // (searched, picked by name, downloaded, checked, stored once under the provider's key with its metadata), a pick that
 // is missing, unknown or another slot's (the slot is dropped), a failure, the remembered query, the mp4 duration and
 // size, the fall-back from an mp4 clip to an icon, the sounds, the search queries and the entries a plan uses.
+import { AiEditAssetsRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-video-edits/ai.edit.assets.repository';
 import { EditAssetsService } from './edit.assets.service';
 import {
   DEFAULT_ASSET_RETENTION_DAYS,
+  DEFAULT_HTML_ANIM_RETENTION_DAYS,
+  MAX_HTML_BYTES,
   MAX_RETENTION_DAYS,
   assetKey,
   assetRetentionDays,
+  htmlAnimRetentionDays,
   iconQueries,
   mp4Info,
   pngInfo,
@@ -16,6 +20,7 @@ import {
   soundAssets,
   usedAssets,
 } from './edit.asset.files';
+import { hashHtml, htmlAnimAssetId } from '../v2/html-animation/ai.edit.html.animation';
 import { IconscoutClient, readHits } from './iconscout.client';
 import { EDIT_ICON_PROMPT, iconPickMessages, safeCandidateId } from '../edit.icon.prompt';
 import { iconEditLlm } from '../edit.llm';
@@ -106,9 +111,12 @@ class FakeAssets {
   find = jest.fn(async (provider: string, providerId: string) =>
     this.rows.find((r) => r.provider === provider && r.providerId === providerId) || null
   );
-  findUnusedSince = jest.fn(async (cutoff: Date, take: number) =>
+  findUnusedSince = jest.fn(async (cutoff: Date, take: number, htmlAnimCutoff?: Date) =>
     this.rows
-      .filter((r) => (r.lastUsedAt ?? r.createdAt) < cutoff)
+      .filter((r) => {
+        const limit = htmlAnimCutoff && r.kind === 'html_animation' ? htmlAnimCutoff : cutoff;
+        return (r.lastUsedAt ?? r.createdAt) < limit;
+      })
       .slice(0, take)
   );
   deleteByIds = jest.fn(async (ids: string[]) => {
@@ -117,6 +125,16 @@ class FakeAssets {
     return before - this.rows.length;
   });
   create = jest.fn(async (data: any) => {
+    const row = { id: `row-${this.rows.length + 1}`, nativeDurationMs: null, width: null, height: null, ...data };
+    this.rows.push(row);
+    return row;
+  });
+  upsert = jest.fn(async (data: any) => {
+    const idx = this.rows.findIndex((r) => r.provider === data.provider && r.providerId === data.providerId);
+    if (idx >= 0) {
+      this.rows[idx] = { ...this.rows[idx], ...data };
+      return this.rows[idx];
+    }
     const row = { id: `row-${this.rows.length + 1}`, nativeDurationMs: null, width: null, height: null, ...data };
     this.rows.push(row);
     return row;
@@ -793,6 +811,7 @@ describe('ai.video-editing: icon picker prompt', () => {
 
 describe('ai.video-editing: asset retention', () => {
   const saved = process.env.AI_EDIT_ASSET_RETENTION_DAYS;
+  const savedHtml = process.env.AI_EDIT_HTML_ANIM_RETENTION_DAYS;
   const DAY = 24 * 60 * 60 * 1000;
   const now = new Date('2026-12-31T03:00:00Z');
   const daysAgo = (days: number) => new Date(now.getTime() - days * DAY);
@@ -801,6 +820,7 @@ describe('ai.video-editing: asset retention', () => {
     mockSend.mockReset();
     mockSend.mockResolvedValue({});
     delete process.env.AI_EDIT_ASSET_RETENTION_DAYS;
+    delete process.env.AI_EDIT_HTML_ANIM_RETENTION_DAYS;
   });
 
   afterAll(() => {
@@ -809,16 +829,127 @@ describe('ai.video-editing: asset retention', () => {
     } else {
       process.env.AI_EDIT_ASSET_RETENTION_DAYS = saved;
     }
+    if (savedHtml === undefined) {
+      delete process.env.AI_EDIT_HTML_ANIM_RETENTION_DAYS;
+    } else {
+      process.env.AI_EDIT_HTML_ANIM_RETENTION_DAYS = savedHtml;
+    }
   });
 
   it('reads the days from the variable: a whole number from 1 to the upper bound, else the default', () => {
     expect(assetRetentionDays(undefined)).toBe(DEFAULT_ASSET_RETENTION_DAYS);
+    expect(htmlAnimRetentionDays(undefined)).toBe(DEFAULT_HTML_ANIM_RETENTION_DAYS);
     for (const bad of ['', '  ', '0', '-3', '7.5', 'abc', '10 days', '1e3', '99999999999999999999', '99999999999999', '200000000', String(MAX_RETENTION_DAYS + 1)]) {
       expect(assetRetentionDays(bad)).toBe(DEFAULT_ASSET_RETENTION_DAYS);
+      expect(htmlAnimRetentionDays(bad)).toBe(DEFAULT_HTML_ANIM_RETENTION_DAYS);
     }
     expect(assetRetentionDays('1')).toBe(1);
     expect(assetRetentionDays(' 45 ')).toBe(45);
     expect(assetRetentionDays(String(MAX_RETENTION_DAYS))).toBe(MAX_RETENTION_DAYS);
+    expect(htmlAnimRetentionDays('1')).toBe(1);
+    expect(htmlAnimRetentionDays(' 14 ')).toBe(14);
+    expect(htmlAnimRetentionDays(String(MAX_RETENTION_DAYS))).toBe(MAX_RETENTION_DAYS);
+  });
+
+  it('purges unused html_animation assets after 7 days (R2 first, then DB) while keeping 6-day ones and applying 30 days to other kinds', async () => {
+    const h = build();
+    const order: string[] = [];
+    mockSend.mockImplementation(async (cmd: any) => {
+      order.push(`r2:${cmd.input.Key}`);
+      return {};
+    });
+    h.cache.deleteByIds.mockImplementation(async (ids: string[]) => {
+      order.push(`db:${ids.join(',')}`);
+      const before = h.cache.rows.length;
+      h.cache.rows = h.cache.rows.filter((r) => !ids.includes(r.id));
+      return before - h.cache.rows.length;
+    });
+    h.cache.rows = [
+      { id: 'html-8d', kind: 'html_animation', objectKey: 'ai-edit/assets/canvas-anim/h8.html', lastUsedAt: daysAgo(8), createdAt: daysAgo(20) },
+      { id: 'html-null-8d', kind: 'html_animation', objectKey: 'ai-edit/assets/canvas-anim/hn8.html', lastUsedAt: null, createdAt: daysAgo(8) },
+      { id: 'html-6d', kind: 'html_animation', objectKey: 'ai-edit/assets/canvas-anim/h6.html', lastUsedAt: daysAgo(6), createdAt: daysAgo(20) },
+      { id: 'video-15d', kind: 'video', objectKey: 'ai-edit/assets/iconscout/v15.mp4', lastUsedAt: daysAgo(15), createdAt: daysAgo(40) },
+      { id: 'icon-15d', kind: 'icon', objectKey: 'ai-edit/assets/iconscout/i15.png', lastUsedAt: daysAgo(15), createdAt: daysAgo(40) },
+      { id: 'sound-15d', kind: 'sound', objectKey: 'ai-edit/assets/sounds/s15.wav', lastUsedAt: daysAgo(15), createdAt: daysAgo(40) },
+      { id: 'video-31d', kind: 'video', objectKey: 'ai-edit/assets/iconscout/v31.mp4', lastUsedAt: daysAgo(31), createdAt: daysAgo(60) },
+      { id: 'icon-31d', kind: 'icon', objectKey: 'ai-edit/assets/iconscout/i31.png', lastUsedAt: daysAgo(31), createdAt: daysAgo(60) },
+      { id: 'sound-31d', kind: 'sound', objectKey: 'ai-edit/assets/sounds/s31.wav', lastUsedAt: daysAgo(31), createdAt: daysAgo(60) },
+    ];
+
+    const out = await h.service.purgeUnused(now);
+
+    expect(out).toEqual({ purged: 5, failed: 0 });
+    expect(h.cache.findUnusedSince).toHaveBeenCalledWith(daysAgo(30), 100, daysAgo(7));
+    expect(h.cache.rows.map((r) => r.id)).toEqual(['html-6d', 'video-15d', 'icon-15d', 'sound-15d']);
+    expect(order).toEqual([
+      'r2:ai-edit/assets/canvas-anim/h8.html',
+      'r2:ai-edit/assets/canvas-anim/hn8.html',
+      'r2:ai-edit/assets/iconscout/v31.mp4',
+      'r2:ai-edit/assets/iconscout/i31.png',
+      'r2:ai-edit/assets/sounds/s31.wav',
+      'db:html-8d,html-null-8d,video-31d,icon-31d,sound-31d',
+    ]);
+  });
+
+  it('honors AI_EDIT_HTML_ANIM_RETENTION_DAYS independently of AI_EDIT_ASSET_RETENTION_DAYS', async () => {
+    process.env.AI_EDIT_HTML_ANIM_RETENTION_DAYS = '3';
+    const shorter = build();
+    shorter.cache.rows = [
+      { id: 'html-4d', kind: 'html_animation', objectKey: 'k/h4.html', lastUsedAt: daysAgo(4), createdAt: daysAgo(10) },
+      { id: 'html-2d', kind: 'html_animation', objectKey: 'k/h2.html', lastUsedAt: daysAgo(2), createdAt: daysAgo(10) },
+      { id: 'video-15d', kind: 'video', objectKey: 'k/v15.mp4', lastUsedAt: daysAgo(15), createdAt: daysAgo(40) },
+      { id: 'video-31d', kind: 'video', objectKey: 'k/v31.mp4', lastUsedAt: daysAgo(31), createdAt: daysAgo(40) },
+    ];
+    expect(await shorter.service.purgeUnused(now)).toEqual({ purged: 2, failed: 0 });
+    expect(shorter.cache.findUnusedSince).toHaveBeenCalledWith(daysAgo(30), 100, daysAgo(3));
+    expect(shorter.cache.rows.map((r) => r.id)).toEqual(['html-2d', 'video-15d']);
+
+    process.env.AI_EDIT_HTML_ANIM_RETENTION_DAYS = '45';
+    process.env.AI_EDIT_ASSET_RETENTION_DAYS = '20';
+    const longer = build();
+    longer.cache.rows = [
+      { id: 'html-35d', kind: 'html_animation', objectKey: 'k/h35.html', lastUsedAt: daysAgo(35), createdAt: daysAgo(50) },
+      { id: 'html-46d', kind: 'html_animation', objectKey: 'k/h46.html', lastUsedAt: daysAgo(46), createdAt: daysAgo(50) },
+      { id: 'video-21d', kind: 'video', objectKey: 'k/v21.mp4', lastUsedAt: daysAgo(21), createdAt: daysAgo(50) },
+      { id: 'video-19d', kind: 'video', objectKey: 'k/v19.mp4', lastUsedAt: daysAgo(19), createdAt: daysAgo(50) },
+    ];
+    expect(await longer.service.purgeUnused(now)).toEqual({ purged: 2, failed: 0 });
+    expect(longer.cache.findUnusedSince).toHaveBeenCalledWith(daysAgo(20), 100, daysAgo(45));
+    expect(longer.cache.rows.map((r) => r.id)).toEqual(['html-35d', 'video-19d']);
+  });
+
+  it('scopes AiEditAssetsRepository.findUnusedSince cutoffs by kind via Prisma where', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const repo = new AiEditAssetsRepository({ model: { aiEditAsset: { findMany } } } as any);
+    const defaultCutoff = daysAgo(30);
+    const htmlCutoff = daysAgo(7);
+
+    await repo.findUnusedSince(defaultCutoff, 100, htmlCutoff);
+    expect(findMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        OR: [
+          {
+            kind: 'html_animation',
+            OR: [{ lastUsedAt: { lt: htmlCutoff } }, { lastUsedAt: null, createdAt: { lt: htmlCutoff } }],
+          },
+          {
+            kind: { not: 'html_animation' },
+            OR: [{ lastUsedAt: { lt: defaultCutoff } }, { lastUsedAt: null, createdAt: { lt: defaultCutoff } }],
+          },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      take: 100,
+    });
+
+    await repo.findUnusedSince(defaultCutoff, 50);
+    expect(findMany).toHaveBeenNthCalledWith(2, {
+      where: {
+        OR: [{ lastUsedAt: { lt: defaultCutoff } }, { lastUsedAt: null, createdAt: { lt: defaultCutoff } }],
+      },
+      orderBy: { createdAt: 'asc' },
+      take: 50,
+    });
   });
 
   it('deletes the object then the row of the files unused past the default, and keeps the others', async () => {
@@ -953,5 +1084,162 @@ describe('ai.video-editing: EditAssetsService.probe', () => {
   it('answers nothing for no assets and never throws', async () => {
     await expect(service().probe([])).resolves.toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('ai.video-editing: EditAssetsService.saveHtmlAnimation', () => {
+  const savedBucketUrl = process.env.CLOUDFLARE_BUCKET_URL;
+
+  beforeEach(() => {
+    mockSend.mockReset();
+    mockSend.mockResolvedValue({});
+    process.env.CLOUDFLARE_BUCKET_URL = 'https://media.test/';
+  });
+
+  afterAll(() => {
+    if (savedBucketUrl === undefined) {
+      delete process.env.CLOUDFLARE_BUCKET_URL;
+    } else {
+      process.env.CLOUDFLARE_BUCKET_URL = savedBucketUrl;
+    }
+  });
+
+  it('uploads HTML to R2 first with immutable cache headers, then upserts AiEditAsset', async () => {
+    const h = build();
+    const order: string[] = [];
+    mockSend.mockImplementation(async (cmd: any) => {
+      order.push(`r2:${cmd.input.Key}`);
+      return {};
+    });
+    h.cache.upsert.mockImplementation(async (data: any) => {
+      order.push(`db:${data.provider}:${data.providerId}`);
+      const row = { id: 'row-ha', ...data };
+      h.cache.rows.push(row);
+      return row;
+    });
+
+    const html = '<!doctype html><html><body><canvas></canvas></body></html>';
+    const hash32 = hashHtml(html);
+    const saved = await h.service.saveHtmlAnimation({ html, hash32, durationMs: 3000, width: 1280, height: 720 });
+
+    const expectedKey = `ai-edit/assets/canvas-anim/${hash32}.html`;
+    expect(saved).toEqual({
+      assetId: htmlAnimAssetId(hash32),
+      url: `https://media.test/${expectedKey}`,
+      key: expectedKey,
+      bytes: Buffer.byteLength(html, 'utf8'),
+    });
+    expect(order).toEqual([`r2:${expectedKey}`, `db:canvas-anim:${hash32}`]);
+    expect(mockSend.mock.calls[0][0].input).toMatchObject({
+      Bucket: 'test-bucket',
+      Key: expectedKey,
+      ContentType: 'text/html; charset=utf-8',
+      CacheControl: 'public, max-age=31536000, immutable',
+    });
+    expect(h.cache.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'canvas-anim',
+        providerId: hash32,
+        kind: 'html_animation',
+        objectKey: expectedKey,
+        nativeDurationMs: 3000,
+        width: 1280,
+        height: 720,
+        meta: { contentType: 'text/html; charset=utf-8', bytes: Buffer.byteLength(html, 'utf8') },
+        lastUsedAt: expect.any(Date),
+      })
+    );
+  });
+
+  it('safely upserts when the same hash32 is saved twice (conflict-safe)', async () => {
+    const h = build();
+    const html = '<!doctype html><html><body><canvas></canvas></body></html>';
+    const hash32 = hashHtml(html);
+
+    const first = await h.service.saveHtmlAnimation({ html, hash32, durationMs: 2500, width: 1280, height: 720 });
+    const second = await h.service.saveHtmlAnimation({ html, hash32, durationMs: 2500, width: 1280, height: 720 });
+
+    expect(second).toEqual(first);
+    expect(h.cache.rows).toHaveLength(1);
+  });
+
+  it('does not upsert when R2 upload fails', async () => {
+    const h = build();
+    mockSend.mockRejectedValueOnce(new Error('R2 write failed'));
+
+    await expect(
+      h.service.saveHtmlAnimation({
+        html: '<!doctype html><html><body><canvas></canvas></body></html>',
+        durationMs: 3000,
+        width: 1280,
+        height: 720,
+      })
+    ).rejects.toThrow('R2 write failed');
+
+    expect(h.cache.upsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects empty HTML, oversized HTML, or unsafe hash32 before calling R2', async () => {
+    const h = build();
+
+    await expect(
+      h.service.saveHtmlAnimation({ html: '', durationMs: 3000, width: 1280, height: 720 })
+    ).rejects.toThrow('outside 1..');
+    await expect(
+      h.service.saveHtmlAnimation({ html: 'a'.repeat(MAX_HTML_BYTES + 1), durationMs: 3000, width: 1280, height: 720 })
+    ).rejects.toThrow('outside 1..');
+    await expect(
+      h.service.saveHtmlAnimation({
+        html: '<!doctype html><html></html>',
+        hash32: '../evil',
+        durationMs: 3000,
+        width: 1280,
+        height: 720,
+      })
+    ).rejects.toThrow('Invalid HTML animation hash');
+
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(h.cache.upsert).not.toHaveBeenCalled();
+  });
+
+  it('delegates AiEditAssetsRepository.upsert to Prisma upsert keyed by provider_providerId', async () => {
+    const upsert = jest.fn(async (args: any) => ({ id: 'row-1', ...args.create }));
+    const repo = new AiEditAssetsRepository({ model: { aiEditAsset: { upsert } } } as any);
+    const now = new Date('2026-12-30T12:00:00Z');
+
+    await repo.upsert({
+      provider: 'canvas-anim',
+      providerId: 'abc123',
+      kind: 'html_animation',
+      objectKey: 'ai-edit/assets/canvas-anim/abc123.html',
+      nativeDurationMs: 3000,
+      width: 1280,
+      height: 720,
+      meta: { contentType: 'text/html; charset=utf-8', bytes: 120 },
+      lastUsedAt: now,
+    });
+
+    expect(upsert).toHaveBeenCalledWith({
+      where: { provider_providerId: { provider: 'canvas-anim', providerId: 'abc123' } },
+      create: expect.objectContaining({
+        provider: 'canvas-anim',
+        providerId: 'abc123',
+        kind: 'html_animation',
+        objectKey: 'ai-edit/assets/canvas-anim/abc123.html',
+        nativeDurationMs: 3000,
+        width: 1280,
+        height: 720,
+        lastUsedAt: now,
+      }),
+      update: {
+        kind: 'html_animation',
+        objectKey: 'ai-edit/assets/canvas-anim/abc123.html',
+        nativeDurationMs: 3000,
+        width: 1280,
+        height: 720,
+        meta: { contentType: 'text/html; charset=utf-8', bytes: 120 },
+        lastUsedAt: now,
+      },
+    });
   });
 });

@@ -268,7 +268,7 @@ export interface PlanCaptions {
 // A file the phone downloads once; a component's `asset_id` and a sound's `id` name an entry.
 export interface PlanAsset {
   id: string;
-  kind: 'video' | 'icon' | 'sound';
+  kind: 'video' | 'icon' | 'sound' | 'html_animation';
   url: string;
   native_duration_ms?: number;
   width?: number;

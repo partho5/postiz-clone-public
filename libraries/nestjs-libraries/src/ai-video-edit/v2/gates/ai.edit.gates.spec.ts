@@ -132,3 +132,90 @@ describe('what a failing gate says', () => {
     expect(failureText(result)).toBe('The plan failed its gates (layout: 1 failed)');
   });
 });
+
+describe('html_animation layout gate', () => {
+  const withHtmlAnimations = (addedItems: any[], addedAssets: any[] = []) => {
+    const f = plans.reference;
+    const plan = plain(f.saved.plan);
+    plan.items = [...plan.items, ...plain(addedItems)];
+    plan.assets = [...(plan.assets ?? []), ...plain(addedAssets)];
+    return inputOf('reference', { decisions: f.decisions, placement: f.saved.placement, plan });
+  };
+
+  const htmlItem = (id: string, start_ms: number, end_ms: number, params: Record<string, unknown> = { asset: 'ha_1', clip_in_ms: 0, fade_ms: 150 }) => ({
+    id,
+    layer: 'video',
+    effect: 'html_animation',
+    start_ms,
+    end_ms,
+    params,
+  });
+
+  const htmlAsset = (id: string, kind = 'html_animation') => ({ id, kind, url: `https://example.invalid/${id}.html` });
+
+  it('passes for a valid html_animation item', () => {
+    const got = checkLayout(withHtmlAnimations([htmlItem('ha1', 21000, 24000)], [htmlAsset('ha_1')]));
+    expect(got.fails).toEqual([]);
+    expect(got.ok).toBe(true);
+    expect(got.lines).toContain(
+      'ok   ha1 html_animation 21.00-24.00 s: valid duration; clear of b_roll and other html_animation; asset ha_1 present'
+    );
+  });
+
+  it.each([
+    ['end_ms equals start_ms', 21000, 21000, 'invalid duration 0 s (end_ms must be greater than start_ms)'],
+    ['end_ms before start_ms', 22000, 21000, 'invalid duration -1 s (end_ms must be greater than start_ms)'],
+    ['shorter than 2 s contract min', 21000, 22500, 'it is 1.5 s long, outside 2-5 s'],
+    ['longer than 5 s contract max', 21000, 26500, 'it is 5.5 s long, outside 2-5 s'],
+  ])('fails for invalid duration (%s)', (_label, startMs, endMs, expectedReason) => {
+    const got = checkLayout(withHtmlAnimations([htmlItem('ha1', startMs, endMs)], [htmlAsset('ha_1')]));
+    expect(got.ok).toBe(false);
+    expect(got.fails.some((line) => line.startsWith('ha1: FAIL html_animation ') && line.includes(expectedReason))).toBe(true);
+  });
+
+  it.each([
+    ['missing asset param', {}, []],
+    ['missing plan.assets entry', { asset: 'ha_missing' }, []],
+    ['wrong asset kind (video)', { asset: 'ha_wrong' }, [htmlAsset('ha_wrong', 'video')]],
+    ['existing b_roll video asset', { asset: 'broll_1' }, []],
+  ])('fails for %s', (_label, params, assets) => {
+    const got = checkLayout(withHtmlAnimations([htmlItem('ha1', 21000, 24000, params)], assets));
+    expect(got.ok).toBe(false);
+    expect(
+      got.fails.some((line) => line.startsWith('ha1: FAIL html_animation ') && line.includes("is not an html_animation entry of the plan's assets"))
+    ).toBe(true);
+  });
+
+  it('fails when overlapping a b_roll item', () => {
+    const got = checkLayout(withHtmlAnimations([htmlItem('ha1', 19000, 22000)], [htmlAsset('ha_1')]));
+    expect(got.ok).toBe(false);
+    expect(got.fails.some((line) => line.startsWith('ha1: FAIL html_animation ') && line.includes('it overlaps e7 b_roll'))).toBe(true);
+  });
+
+  it('fails when overlapping another html_animation item', () => {
+    const got = checkLayout(
+      withHtmlAnimations(
+        [htmlItem('ha1', 21000, 24000, { asset: 'ha_1' }), htmlItem('ha2', 23999, 26000, { asset: 'ha_2' })],
+        [htmlAsset('ha_1'), htmlAsset('ha_2')]
+      )
+    );
+    expect(got.ok).toBe(false);
+    expect(got.fails.some((line) => line.startsWith('ha1: FAIL html_animation ') && line.includes('it overlaps ha2 html_animation'))).toBe(true);
+    expect(got.fails.some((line) => line.startsWith('ha2: FAIL html_animation ') && line.includes('it overlaps ha1 html_animation'))).toBe(true);
+  });
+
+  it('passes for back-to-back touching spans against b_roll and another html_animation', () => {
+    const got = checkLayout(
+      withHtmlAnimations(
+        [
+          htmlItem('ha0', 16190, 18190, { asset: 'ha_0' }),
+          htmlItem('ha1', 20190, 22190, { asset: 'ha_1' }),
+          htmlItem('ha2', 22190, 27190, { asset: 'ha_2' }),
+        ],
+        [htmlAsset('ha_0'), htmlAsset('ha_1'), htmlAsset('ha_2')]
+      )
+    );
+    expect(got.fails).toEqual([]);
+    expect(got.ok).toBe(true);
+  });
+});

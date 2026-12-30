@@ -9,7 +9,7 @@ import { createHash } from 'crypto';
 import { ApplicationFailure, TypedSearchAttributes } from '@temporalio/common';
 import dayjs from 'dayjs';
 import { TemporalService } from 'nestjs-temporal-core';
-import { AI_EDIT_STAGE_SIGNAL, AiEditStageSignal } from '@gitroom/nestjs-libraries/ai-video-edit/v2/stages/ai.edit.stages';
+import { AI_EDIT_STAGE_SIGNAL, AiEditStageSignal, htmlAnimationEnabled } from '@gitroom/nestjs-libraries/ai-video-edit/v2/stages/ai.edit.stages';
 import { CLEF_MODEL, ClefOmniClient } from '@gitroom/nestjs-libraries/ai-video-edit/clef.omni.client';
 import { iconQueries, slotTexts, usedAssets } from '@gitroom/nestjs-libraries/ai-video-edit/assets/edit.asset.files';
 import {
@@ -516,8 +516,18 @@ export class AiVideoEditsService {
     );
 
     try {
-      // the flow v2 request (guide D6.14) gets its own versioned workflow, every other request today's
-      await client.workflow.start(v2 ? 'aiVideoEditWorkflowV201' : 'aiVideoEditWorkflowV101', {
+      // the flow v2 request (guide D6.14) gets its own versioned workflow, every other request today's;
+      // edits that pass the HTML animation 3-part gate route to V202, leaving V201 untouched for all others
+      const workflowName = !v2
+        ? 'aiVideoEditWorkflowV101'
+        : htmlAnimationEnabled({
+              level: body.level,
+              switches: body.request.switches as Record<string, boolean | string[] | undefined> | undefined,
+              capabilities: body.request.capabilities,
+            })
+          ? 'aiVideoEditWorkflowV202'
+          : 'aiVideoEditWorkflowV201';
+      await client.workflow.start(workflowName, {
         workflowId: workflowIdOf(edit.id),
         taskQueue: 'main',
         args: [v2 ? { editId: edit.id, level: body.level, switches: body.request.switches } : { editId: edit.id }],

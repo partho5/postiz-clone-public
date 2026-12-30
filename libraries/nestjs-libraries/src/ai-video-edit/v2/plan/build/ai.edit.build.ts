@@ -25,6 +25,7 @@ import { BrollState } from '../../broll/ai.edit.broll';
 import { MeasuredPicture, capPictures, placePictures } from '../../pictures/ai.edit.pictures.band';
 import { CAMERA_PREFIXES, DEFAULT_TEXT_LOOK, DEFAULT_ZONE, SMOOTH_GAP_S, SMOOTH_IDS, TEXT_EFFECT, TEXT_FIRST_ZONE, TEXT_PARAMS } from './ai.edit.build.constants';
 import { placeBroll } from './ai.edit.build.broll';
+import { PlacedHtmlAnimation, placeHtmlAnimations } from './ai.edit.build.html';
 import { BuildCuts, PlanMeta, cutStructure, silenceLine } from './ai.edit.build.finish';
 import { clearEntrances, enforce, entranceOnCut, firstSecondGuard, head } from './ai.edit.build.guards';
 import { placeTexts, textZone } from './ai.edit.build.texts';
@@ -81,6 +82,7 @@ export interface BuildInput {
   cutPoints: number[]; // `cutPointsOf`: the output ms of every cut (the layout's: a band may not enter there)
   jumpCutPoints: number[]; // `punchTimes`: the output ms of every JUMP cut (the sim's CUT_POINTS: entrances, face moves)
   options: BuildOptions;
+  htmlAnimations?: PlacedHtmlAnimation[]; // validated HTML canvas animations from `plan_html_animations` (absent/empty: untouched)
 }
 
 // A picture's asset, as far as part 1 needs to know: does the picture have one. The sim's asset_for may log (cache hits); `log` is the build's log.
@@ -151,6 +153,7 @@ export class PlanBuild {
   placed: Decision[] = [];
   // The kept texts of `placeAllTexts` (the decisions, with their final times).
   texts: Decision[] = [];
+  private htmlAnimationsPlaced = false;
   lay!: Layout;
 
   // `candidates` (diagnosis trace, TSD-04): the build's choice points write their rows there (guards, texts, layout, variations, B-roll); null: nothing
@@ -388,6 +391,11 @@ export class PlanBuild {
   effects(): void {
     for (const d of [...this.effectsOnly].sort((x, y) => x.start - y.start)) {
       const eid = d.effect_id;
+      if (eid === 'html_animation') {
+        this.log.push(`${eid}: placed from plan_html_animations, skipped`);
+        this.effectRow(d, 'html_animation_separate');
+        continue;
+      }
       const a = d.start;
       let b = d.end;
       const entry = this.reg.get(eid);
@@ -653,12 +661,36 @@ export class PlanBuild {
     );
   }
 
+  // ---- Step 23b: HTML canvas animations ----
+
+  // Places validated HTML canvas animations onto the finished plan items, dropping overlapping video (except `b_roll` / `html_animation`),
+  // transition, text (including `x_pop`) and icon items while leaving facecam, captions and sound untouched.
+  placeHtmlAnimations(animations?: readonly PlacedHtmlAnimation[] | null): void {
+    this.htmlAnimationsPlaced = true;
+    placeHtmlAnimations(
+      {
+        items: this.items,
+        setAsset: (id, asset) => this.setAsset(id, asset),
+        reg: this.reg,
+        placement: this.placement,
+        owner: this.owner,
+        fate: this.fate,
+        smoothTable: this.smoothTable,
+        log: this.log,
+      },
+      animations ?? null
+    );
+  }
+
   // ---- Step 24: finish the plan ----
 
   // sim: build-plan.py:main, after place_broll: the items sorted by start (stable), numbered e1.., the first-second guard's notes into the log, the plan dict and
   // its cut structure. `meta`: the job's own values (Q26: `level` is the job's); `cuts`: the cuts of the edit.
   finish(meta: PlanMeta, cuts: BuildCuts): PlanDoc {
     const { items, log } = this;
+    if (!this.htmlAnimationsPlaced && this.input.htmlAnimations?.length) {
+      this.placeHtmlAnimations(this.input.htmlAnimations);
+    }
     items.sort((x, y) => x.start_ms - y.start_ms);
     items.forEach((it, k) => {
       it.id = `e${k + 1}`;

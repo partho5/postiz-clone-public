@@ -2,7 +2,13 @@
 // Copied from `ai.edit.effects.prompts.ts` without modifying the original so it can be toggled off or deleted cleanly.
 // Goal: encourage ~2 pictures per minute (best effort, not forced) with a mix of at least 1 `animated_clip` and 1 `icon`
 // whenever safe, non-ACTIVITY, non-NO PICTURE moments exist.
-import { EffectsPromptInput, EffectsRulesInput } from './ai.edit.effects.prompts';
+import {
+  EffectsPromptInput,
+  EffectsRulesInput,
+  effectsOutputEffectId,
+  htmlAnimationOutputFields,
+  htmlAnimationPromptBlock,
+} from './ai.edit.effects.prompts';
 
 export const EC_HEAD_EXP = `A speaker records a short video. Slide text fills the screen. The speaker's face is in a round facecam below it.
 You are the video editor. Goal: keep the viewer watching so they do not scroll away.
@@ -55,31 +61,39 @@ ${groups}
 export const effectsPromptExp = (i: EffectsPromptInput): string => {
   const durationNum = Number.parseFloat(i.durationS);
   const target = Number.isFinite(durationNum) ? picturesTargetCount(durationNum) : 2;
+  const picturesHtmlNote = i.htmlAnimation
+    ? 'An html_animation (see below) may replace a picture whenever a custom visual scene illustrates the idea better.\n'
+    : '';
   const picturesBlock = i.pictures
     ? `PICTURES (icon and animated clip; visual overlays separate from the menu moves above)
 TARGET (best effort, not forced): aim for about ${target} picture(s) in this ${i.durationS} s video (~2 per minute).
 Try to include a mix with at least 1 animated_clip (2 to 4 s) and at least 1 icon (1 to 1.5 s) whenever suitable moments exist.
 Only skip or return fewer if there are genuinely not enough safe moments outside ACTIVITY and NO PICTURE times.
-
+${picturesHtmlNote}
 ${i.pics}
 
 `
     : '';
+  const htmlBlock = i.htmlAnimation ? `${htmlAnimationPromptBlock(i.lineIdOnly)}\n\n` : '';
   const noPictureSection = i.pictures
     ? `NO PICTURE (times where an icon or animated clip may not start):
 ${i.noPicture}
 
 `
     : '';
-  const effectId = i.pictures ? '<an effect_id from the menu, or icon, or animated_clip>' : '<an effect_id from the menu>';
+  const effectId = effectsOutputEffectId(i.pictures, i.htmlAnimation === true);
   const visual = i.pictures
     ? `    "visual": "<icon or animated_clip: 2 to 4 plain English search words naming the picture; otherwise null>",
 `
     : '';
+  const htmlFields = htmlAnimationOutputFields(i.htmlAnimation === true);
+  const refField = i.lineIdOnly
+    ? `    "line_id": "<the transcript line id it belongs to, e.g. s12>",`
+    : `    "script_reference": "<the full transcript line it belongs to, copied as is>",`;
   return `${EC_HEAD_EXP}
 
 ${i.menu}
-${picturesBlock}RULES
+${picturesBlock}${htmlBlock}RULES
 ${i.rules}
 
 TRANSCRIPT (times in seconds):
@@ -94,12 +108,12 @@ ${i.stillText}
 ${noPictureSection}OUTPUT FORMAT (JSON only):
 {"effects": [
   {
-    "script_reference": "<the full transcript line it belongs to, copied as is>",
+${refField}
     "effect_id": "${effectId}",
     "anchor": "<the word or 2-3 words in that line where it should appear, copied letter for letter from the line>",
     "start": 5.2,
     "end": 6.0,
-${visual}    "reason": "<one short line>"
+${visual}${htmlFields}    "reason": "<one short line>"
   }
 ]}
 `.trim();

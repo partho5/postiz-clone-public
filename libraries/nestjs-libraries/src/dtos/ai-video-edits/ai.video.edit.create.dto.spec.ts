@@ -154,6 +154,7 @@ describe('ai.video-editing: request flow v2 fields', () => {
     sound_effects: true,
     clef_profile: true,
     text_overlays: true,
+    html_animations: true,
   };
 
   it('accepts a request without any v2 field (an older phone)', async () => {
@@ -174,7 +175,15 @@ describe('ai.video-editing: request flow v2 fields', () => {
     const dto = plainToInstance(AiVideoEditCreateDto, body({ flow: 'v2', switches: allSwitches, event_log_duration_ms: 5 }));
     expect(dto.request.flow).toBe('v2');
     expect(dto.request.switches?.ec_effects).toEqual(['f_roll', 'tr_whip']);
+    expect(dto.request.switches?.html_animations).toBe(true);
     expect(dto.request.event_log_duration_ms).toBe(5);
+  });
+
+  it('accepts html_animations as true, false, or omitted', async () => {
+    expect(await check({ flow: 'v2', switches: { html_animations: true } })).toEqual([]);
+    expect(await check({ flow: 'v2', switches: { html_animations: false } })).toEqual([]);
+    expect(await check({ flow: 'v2', switches: {} })).toEqual([]);
+    expect((await check({ flow: 'v2', switches: { html_animations: 'yes' } })).length).toBeGreaterThan(0);
   });
 
   it('refuses a flow other than v2', async () => {

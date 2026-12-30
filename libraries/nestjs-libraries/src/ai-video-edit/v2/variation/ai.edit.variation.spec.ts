@@ -257,6 +257,73 @@ describe('variation call: the answer and the stored result', () => {
     expect(variationOf(null)).toBeNull();
     expect(variationOf({ items: [] })).toBeNull();
   });
+
+  it('skips html_animation across optionsFor, coreItems, knownItems, buildVariationPrompt and applyChoices without changing other effects', () => {
+    const text = phoneTextOptions(null);
+    expect(optionsFor({ kind: 'effect', effect_id: 'html_animation' }, text)).toEqual({});
+    expect(Object.keys(optionsFor({ kind: 'effect', effect_id: 'b_roll' }, text))).toEqual(['clip_in_ms', 'fade_ms']);
+
+    const coreLog = new CandidatesLog();
+    const timingNotes: string[] = [];
+    const fromCore = coreItems(
+      {
+        overlays: [],
+        effects: [
+          { effect_id: 'html_animation', start: 1, end: 4, reason: 'custom anim', anchor: 'clock' },
+          { effect_id: 'v_push_in', start: 5, end: 7, reason: 'push' },
+        ],
+        words: [],
+        layout: null,
+        punchMs: [],
+        limitS: 4,
+      },
+      timingNotes,
+      coreLog
+    );
+    expect(fromCore.map((i) => [i.id, i.effect_id])).toEqual([['e2', 'v_push_in']]);
+    expect(timingNotes).toEqual(['e2: anchor None not found in the subtitles, model time 5-7 kept']);
+    expect(coreLog.rows.map((r) => [r.point, r.subject.id, r.subject.effect_id, r.candidates[0].reason])).toEqual([
+      ['variation_core', 'e1', 'html_animation', 'code_owned'],
+    ]);
+
+    const htmlItem: VariationItem = { id: 'e1', kind: 'effect', effect_id: 'html_animation', start: 1, end: 4, reason: 'custom anim' };
+    const pushItem: VariationItem = { id: 'e2', kind: 'effect', effect_id: 'v_push_in', start: 5, end: 7, reason: 'push' };
+    const raw = [htmlItem, pushItem];
+
+    const knownLog = new CandidatesLog();
+    expect(knownItems(raw, knownLog)).toEqual([pushItem]);
+    expect(knownLog.rows.map((r) => [r.point, r.subject.id, r.candidates[0].reason])).toEqual([
+      ['variation_core', 'e1', 'code_owned'],
+    ]);
+
+    const prepared = prepareVariation(raw, text);
+    expect(prepared.items).toEqual([pushItem]);
+    expect(prepared.options.has('e1')).toBe(false);
+    expect(prepared.prompt).not.toContain('html_animation');
+    expect(prepared.prompt).not.toContain('clip_in_ms');
+    expect(prepared.prompt).not.toContain('fade_ms');
+
+    const directPrompt = buildVariationPrompt(
+      raw,
+      new Map([
+        ['e1', { clip_in_ms: { range: [0, 600000] }, fade_ms: { range: [0, 300] } }],
+        ['e2', optionsFor(pushItem, text)],
+      ]),
+      text
+    );
+    expect(directPrompt).toBe(prepared.prompt);
+
+    const choiceNotes: string[] = [];
+    applyChoices(
+      raw,
+      new Map([['e2', optionsFor(pushItem, text)]]),
+      parseChoices('{"choices": [{"id": "e1", "fade_ms": 200, "why": "should ignore"}]}'),
+      choiceNotes
+    );
+    expect(htmlItem.variation).toBeUndefined();
+    expect(htmlItem.variation_why).toBeUndefined();
+    expect(choiceNotes).toEqual(['e2: no choice given, defaults kept']);
+  });
 });
 
 // TSD-04: the candidates log of the variation. It only writes down: every output equals the run without a log, on both proof runs; each point gives

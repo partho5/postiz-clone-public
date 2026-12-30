@@ -12,6 +12,8 @@ import { WrittenTexts } from '../core/edit.texts';
 // The largest file taken for an icon image or an mp4 clip (a bigger one is not a short overlay).
 export const MAX_ICON_BYTES = 2 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 6 * 1024 * 1024;
+// The largest self-contained HTML canvas animation file accepted.
+export const MAX_HTML_BYTES = 512 * 1024;
 
 // An mp4 clip this long or longer is no overlay of a second or two (the plan clamps the item, the speed factor is
 // capped at 3), so the resolver keeps it out of the cache.
@@ -20,17 +22,26 @@ export const MAX_VIDEO_MS = 15_000;
 // How many days a cached file may go unused before the daily purge removes it, when AI_EDIT_ASSET_RETENTION_DAYS is unset
 // or is not a whole number of at least 1. The only place that names a number of days.
 export const DEFAULT_ASSET_RETENTION_DAYS = 30;
+// Same for cached HTML canvas animations (AI_EDIT_HTML_ANIM_RETENTION_DAYS).
+export const DEFAULT_HTML_ANIM_RETENTION_DAYS = 7;
 
 // The most days a retention may name (a hundred years): a larger number would make the purge date invalid and skip the purge.
 export const MAX_RETENTION_DAYS = 36_500;
 
 // The retention in days from the environment value: a whole number from 1 to MAX_RETENTION_DAYS, else the default (a typo
 // never turns the purge off or makes it immediate).
-export const assetRetentionDays = (raw: string | undefined) => {
+export const assetRetentionDays = (
+  raw: string | undefined,
+  fallback: number = DEFAULT_ASSET_RETENTION_DAYS
+) => {
   const text = (raw || '').trim();
   const value = /^\d+$/.test(text) ? Number(text) : 0;
-  return Number.isSafeInteger(value) && value >= 1 && value <= MAX_RETENTION_DAYS ? value : DEFAULT_ASSET_RETENTION_DAYS;
+  return Number.isSafeInteger(value) && value >= 1 && value <= MAX_RETENTION_DAYS ? value : fallback;
 };
+
+// The retention in days for cached HTML canvas animations from AI_EDIT_HTML_ANIM_RETENTION_DAYS, else 7.
+export const htmlAnimRetentionDays = (raw: string | undefined) =>
+  assetRetentionDays(raw, DEFAULT_HTML_ANIM_RETENTION_DAYS);
 
 // A file read: what the plan needs to know about it.
 export interface FileInfo {
@@ -46,7 +57,7 @@ export const ASSET_KEY_PREFIX = 'ai-edit/assets';
 const SAFE_ID = /^[A-Za-z0-9_-]{1,80}$/;
 
 // The object key of an asset, or undefined when the provider id could not be part of one.
-export const assetKey = (provider: string, providerId: string, ext: 'mp4' | 'png') =>
+export const assetKey = (provider: string, providerId: string, ext: 'mp4' | 'png' | 'html') =>
   SAFE_ID.test(providerId) && SAFE_ID.test(provider)
     ? `${ASSET_KEY_PREFIX}/${provider}/${providerId}.${ext}`
     : undefined;

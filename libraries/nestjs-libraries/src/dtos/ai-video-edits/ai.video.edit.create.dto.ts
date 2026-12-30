@@ -279,6 +279,7 @@ export const AI_EDIT_BOOLEAN_SWITCHES = [
   'sound_effects',
   'clef_profile',
   'text_overlays',
+  'html_animations',
 ];
 export const AI_EDIT_SWITCH_NAMES = [...AI_EDIT_BOOLEAN_SWITCHES, 'ec_effects'];
 
@@ -376,6 +377,10 @@ export class AiEditSwitchesDto {
   @IsOptional()
   @IsBoolean()
   text_overlays?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  html_animations?: boolean;
 }
 
 // The user's switches.

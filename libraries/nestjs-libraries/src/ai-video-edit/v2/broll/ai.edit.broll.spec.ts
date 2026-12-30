@@ -527,3 +527,68 @@ describe('B-roll call: temporary expMediaPrompt flag', () => {
     expect(relaxed.rejected.map((r) => r.why)).toEqual(['not a chunk', 'a second clip for the same chunk']);
   });
 });
+
+describe('B-roll call: html_animation exclusion windows', () => {
+  const f = read('__fixtures__/broll-reference.json');
+  const trimmed = read('../plan/__fixtures__/trimmed-reference.json');
+  const made = trimmedInputs(parseCuts(trimmed.cuts), trimmed.source);
+  if (f.chapters && !made.eventlog.chapters) {
+    made.eventlog.chapters = f.chapters;
+  }
+  const words = spokenWords(made.sub.words);
+  const baseline = chunks(words, made.tm.outputMs);
+
+  it('keeps chunks identical when excludedMs is omitted, empty, or contains only degenerate windows', () => {
+    expect(baseline.length).toBeGreaterThanOrEqual(2);
+    expect(chunks(words, made.tm.outputMs, undefined)).toEqual(baseline);
+    expect(chunks(words, made.tm.outputMs, [])).toEqual(baseline);
+    expect(
+      chunks(words, made.tm.outputMs, [
+        [baseline[0].start_ms, baseline[0].start_ms],
+        [baseline[0].end_ms, baseline[0].start_ms],
+        [Number.NaN, baseline[0].end_ms],
+      ])
+    ).toEqual(baseline);
+  });
+
+  it('omits a chunk overlapping an excluded window while preserving surviving chunk IDs', () => {
+    const target = baseline[1];
+    const ex: [number, number] = [target.start_ms + 500, target.start_ms + 2500];
+    expect(chunks(words, made.tm.outputMs, [ex])).toEqual(baseline.filter((c) => c.id !== target.id));
+  });
+
+  it('does not omit chunks when an excluded window only touches their half-open boundary', () => {
+    const synthetic = [
+      { text: 'First', startMs: 10000, endMs: 14000 },
+      { text: 'chunk.', startMs: 14000, endMs: 18000 },
+      { text: 'Second', startMs: 21000, endMs: 25000 },
+      { text: 'chunk.', startMs: 25000, endMs: 29000 },
+    ];
+    const two = chunks(synthetic, 40000);
+    expect(two.map((c) => [c.id, c.start_ms, c.end_ms])).toEqual([
+      ['c1', 10000, 18000],
+      ['c2', 21000, 29000],
+    ]);
+    expect(
+      chunks(synthetic, 40000, [
+        [8000, 10000],
+        [18000, 21000],
+        [29000, 31000],
+      ])
+    ).toEqual(two);
+  });
+
+  it('omits a chunk when an excluded window partially overlaps by 100 ms at either edge', () => {
+    const synthetic = [
+      { text: 'First', startMs: 10000, endMs: 14000 },
+      { text: 'chunk.', startMs: 14000, endMs: 18000 },
+      { text: 'Second', startMs: 21000, endMs: 25000 },
+      { text: 'chunk.', startMs: 25000, endMs: 29000 },
+    ];
+    const two = chunks(synthetic, 40000);
+    expect(chunks(synthetic, 40000, [[8100, 10100]])).toEqual([two[1]]);
+    expect(chunks(synthetic, 40000, [[17900, 19900]])).toEqual([two[1]]);
+    expect(chunks(synthetic, 40000, [[19100, 21100]])).toEqual([two[0]]);
+    expect(chunks(synthetic, 40000, [[28900, 30900]])).toEqual([two[0]]);
+  });
+});

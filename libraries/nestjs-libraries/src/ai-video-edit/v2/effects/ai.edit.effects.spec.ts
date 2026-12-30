@@ -8,19 +8,25 @@ import { mapToOutput } from '../clef/ai.edit.clef.profile';
 import { parseCuts, trimmedInputs } from '../plan/ai.edit.plan.inputs';
 import { transcript } from '../plan/ai.edit.transcript';
 import { loadReplayRun } from '../replay/ai.edit.replay';
-import { buildRegistry } from '../registry/ai.edit.registry';
+import { CONTENT, buildRegistry } from '../registry/ai.edit.registry';
 import {
   EffectItem,
   EffectsContext,
+  HTML_ANIMATION_ID,
   anchorInLine,
   buildEffectsPrompts,
+  buildTargetedClefPrompt,
   checkEffects,
   clefPrompt,
+  dropHtmlAnimations,
   dropPictures,
+  effectsCachePrefix,
+  hydrateEffectLineIds,
   mergeEffects,
   momentRows,
   parseEffects,
   parsePlainEffects,
+  sanitizeHtmlAnimations,
   transcriptLine,
 } from './ai.edit.effects';
 import { CandidatesLog } from '../trace/ai.edit.candidates';
@@ -427,5 +433,305 @@ describe('effects call: temporary expMediaPrompt flag', () => {
     expect(basicOn.plain).toBe(basicOff.plain);
     expect(basicOn.plain).not.toContain('animated_clip');
     expect(basicOn.plain).not.toContain('TARGET (best effort, not forced)');
+  });
+});
+
+describe('effects call: experimental cost flags', () => {
+  const f = read('__fixtures__/effects-reference.json');
+  const trimmed = read('../plan/__fixtures__/trimmed-reference.json');
+  const made = trimmedInputs(parseCuts(trimmed.cuts), trimmed.source);
+  if (f.chapters && !made.eventlog.chapters) {
+    made.eventlog.chapters = f.chapters;
+  }
+  const clef = mapToOutput(read('../clef/__fixtures__/profile-reference.json').source_profile, made.tm);
+  const input = (opts: { lineIdOnly?: boolean; expMediaPrompt?: boolean } = {}) => ({
+    registry: buildRegistry({ level: 'heavy' }),
+    words: made.sub.words,
+    eventlog: made.eventlog,
+    cuts: f.cuts,
+    tm: made.tm,
+    clef,
+    moodToText: true,
+    ...opts,
+  });
+
+  it('switches script_reference to line_id only when lineIdOnly is true and hydrates it back', () => {
+    const off = buildEffectsPrompts(input());
+    const on = buildEffectsPrompts(input({ lineIdOnly: true }));
+
+    expect(off.plain).toBe(f.prompt);
+    expect(on.plain).toContain('"line_id": "<the transcript line id it belongs to, e.g. s12>"');
+    expect(on.plain).not.toContain('"script_reference":');
+
+    const transcriptText = 's1 [0.5-2.0]: Hello world.\ns2 [2.5-5.0]: Second line here.';
+    const hydrated = hydrateEffectLineIds(
+      [
+        { line_id: 's2', effect_id: 'tr_whip', start: 2.5, end: 2.7 },
+        { script_reference: 's1 [0.5-2.0]: Hello world.', line_id: 's2', effect_id: 'f_hero', start: 0.5, end: 2.0 },
+      ],
+      transcriptText
+    );
+    expect(hydrated[0].script_reference).toBe('s2 [2.5-5.0]: Second line here.');
+    expect(hydrated[1].script_reference).toBe('s1 [0.5-2.0]: Hello world.');
+  });
+
+  it('returns the static prefix before TRANSCRIPT for prompt caching', () => {
+    const built = buildEffectsPrompts(input());
+    const prefix = effectsCachePrefix(built.plain);
+    expect(prefix).toBeDefined();
+    expect(built.plain.startsWith(prefix!)).toBe(true);
+    expect(prefix).not.toContain('TRANSCRIPT (times in seconds):');
+    expect(prefix).toContain('RULES');
+  });
+
+  it('builds a targeted Clef prompt referencing ALREADY PLANNED items without duplicating full RULES', () => {
+    const built = buildEffectsPrompts(input({ lineIdOnly: true }));
+    const targeted = buildTargetedClefPrompt(built, [{ effect_id: 'tr_whip', start: 3.0, end: 3.2 }], { lineIdOnly: true });
+    expect(targeted).toContain('ALREADY PLANNED');
+    expect(targeted).toContain('- 3-3.2 s: tr_whip');
+    expect(targeted).toContain('"line_id":');
+    expect(targeted).not.toContain('STILL STRETCHES');
+  });
+});
+
+describe('effects call: html_animation (Phase 2.5)', () => {
+  const f = read('__fixtures__/effects-reference.json');
+  const trimmed = read('../plan/__fixtures__/trimmed-reference.json');
+  const made = trimmedInputs(parseCuts(trimmed.cuts), trimmed.source);
+  if (f.chapters && !made.eventlog.chapters) {
+    made.eventlog.chapters = f.chapters;
+  }
+  const clef = mapToOutput(read('../clef/__fixtures__/profile-reference.json').source_profile, made.tm);
+  const registryWithHtml = () => {
+    const base = buildRegistry({ level: 'heavy' });
+    const allowed = new Map(base.allowed);
+    allowed.set(HTML_ANIMATION_ID, { describe: 'html animation', minS: 2.0, maxS: 5.0, maxPerVideo: 18, gapS: 0 });
+    return { ...base, allowed };
+  };
+  const promptInput = (opts: { htmlAnimation?: boolean; expMediaPrompt?: boolean; lineIdOnly?: boolean } = {}) => ({
+    registry: buildRegistry({ level: 'heavy' }),
+    words: made.sub.words,
+    eventlog: made.eventlog,
+    cuts: f.cuts,
+    tm: made.tm,
+    clef,
+    moodToText: true,
+    ...opts,
+  });
+  const htmlItem = (start: number, duration_s: unknown, creative_direction: unknown, extra: object = {}): EffectItem => ({
+    effect_id: HTML_ANIMATION_ID,
+    start,
+    end: typeof start === 'number' && typeof duration_s === 'number' ? start + duration_s : start + 3,
+    duration_s: duration_s as number,
+    creative_direction: creative_direction as string,
+    reason: 'illustrates concept',
+    ...extra,
+  });
+
+  it('keeps html_animation outside CONTENT and leaves plain/clef prompts byte-identical when htmlAnimation is off', () => {
+    expect(Object.keys(CONTENT)).toEqual(['icon', 'animated_clip']);
+    expect(dropPictures([htmlItem(2, 3, 'Kept by dropPictures'), { effect_id: 'icon', start: 6, end: 7, visual: 'clock' }]).map((e) => e.effect_id)).toEqual([
+      HTML_ANIMATION_ID,
+    ]);
+
+    const baseDefault = buildEffectsPrompts(promptInput());
+    const offDefault = buildEffectsPrompts(promptInput({ htmlAnimation: false }));
+    expect(offDefault.plain).toBe(baseDefault.plain);
+    expect(offDefault.clef).toBe(baseDefault.clef);
+    expect(offDefault.plain).not.toContain('html_animation');
+    expect(offDefault.plain).not.toContain('HTML CANVAS ANIMATIONS');
+    expect(offDefault.plain).not.toContain('"duration_s"');
+    expect(offDefault.plain).not.toContain('"creative_direction"');
+
+    const expDefault = buildEffectsPrompts(promptInput({ expMediaPrompt: true }));
+    const expOff = buildEffectsPrompts(promptInput({ expMediaPrompt: true, htmlAnimation: false }));
+    expect(expOff.plain).toBe(expDefault.plain);
+    expect(expOff.clef).toBe(expDefault.clef);
+    expect(expOff.plain).not.toContain('html_animation');
+  });
+
+  it('supports htmlAnimation across all 4 experimental flags and without pictures, preserving cache prefix and line_id hydration', () => {
+    const defaultHtml = buildEffectsPrompts(promptInput({ htmlAnimation: true }));
+    expect(effectsCachePrefix(defaultHtml.plain)).toBeDefined();
+    expect(effectsCachePrefix(defaultHtml.clef!)).toBe(effectsCachePrefix(defaultHtml.plain));
+
+    const noPicsHtml = buildEffectsPrompts({
+      ...promptInput({ htmlAnimation: true }),
+      registry: buildRegistry({ level: 'heavy', switches: { pictures: false, html_animations: true }, capabilities: { effects: [HTML_ANIMATION_ID] } }),
+    });
+    expect(noPicsHtml.plain).toContain('HTML CANVAS ANIMATIONS');
+    expect(noPicsHtml.plain).not.toContain('"visual":');
+    const noPicsTargeted = buildTargetedClefPrompt(noPicsHtml, [{ effect_id: 'tr_whip', start: 3.0, end: 3.2 }], { htmlAnimation: true });
+    expect(noPicsTargeted).toContain('HTML CANVAS ANIMATIONS');
+    expect(noPicsTargeted).toContain('"effect_id": "<an effect_id from the menu, or html_animation>"');
+    expect(noPicsTargeted).not.toContain('"visual":');
+
+    const built = buildEffectsPrompts(promptInput({ htmlAnimation: true, expMediaPrompt: true, lineIdOnly: true }));
+    expect(built.plain).toContain('HTML CANVAS ANIMATIONS');
+    expect(built.plain).toContain('a first-class visual choice alongside menu moves');
+    expect(built.plain).toContain('On a short clip (~15–30 s), place 1 strong animation');
+    expect(built.plain).toContain('Return 0 only when the transcript is purely abstract/conversational');
+    expect(built.plain).toContain('top-band NO PICTURE windows do not block html_animation');
+    expect(built.plain).toContain('An html_animation (see below) may replace a picture');
+    expect(built.plain).toContain('TARGET (best effort, not forced)');
+    expect(built.plain).toContain('"line_id", "effect_id": "html_animation"');
+    expect(built.plain).toContain('"duration_s"');
+    expect(built.plain).toContain('"creative_direction"');
+    expect(built.clef).not.toBeNull();
+
+    const plainPrefix = effectsCachePrefix(built.plain);
+    const clefPrefix = effectsCachePrefix(built.clef!);
+    expect(plainPrefix).toBeDefined();
+    expect(clefPrefix).toBe(plainPrefix);
+
+    const targeted = buildTargetedClefPrompt(built, [{ effect_id: 'tr_whip', start: 3.0, end: 3.2 }], {
+      lineIdOnly: true,
+      expMediaPrompt: true,
+      htmlAnimation: true,
+    });
+    expect(targeted).toContain('HTML CANVAS ANIMATIONS');
+    expect(targeted).toContain('"line_id", "effect_id": "html_animation"');
+    expect(targeted).toContain('"duration_s"');
+    expect(targeted).toContain('"creative_direction"');
+
+    const transcriptText = 's1 [0.5-2.0]: Put your phone away before bed.';
+    const hydrated = hydrateEffectLineIds(
+      [
+        {
+          line_id: 's1',
+          effect_id: HTML_ANIMATION_ID,
+          anchor: 'phone away',
+          start: 1.0,
+          end: 4.0,
+          duration_s: 3.0,
+          creative_direction: 'A person sets a phone down.',
+        },
+      ],
+      transcriptText
+    );
+    expect(hydrated[0]).toMatchObject({
+      script_reference: 's1 [0.5-2.0]: Put your phone away before bed.',
+      duration_s: 3.0,
+      creative_direction: 'A person sets a phone down.',
+    });
+  });
+
+  it('clamps duration_s to [2.0, 5.0] and drops missing, string, 0, negative duration_s or empty creative_direction', () => {
+    const ctx: EffectsContext = { registry: registryWithHtml(), activity: [], noPicture: [] };
+    const log = new CandidatesLog();
+    const got = sanitizeHtmlAnimations(
+      [
+        htmlItem(2, 1.2, 'Short scene'),
+        htmlItem(6, 6.5, 'Long scene'),
+        htmlItem(14, undefined, 'Missing'),
+        htmlItem(18, '3.0', 'String'),
+        htmlItem(22, 0, 'Zero'),
+        htmlItem(26, -1, 'Negative'),
+        htmlItem(30, 3.0, '   '),
+        htmlItem(34, 3.0, undefined),
+      ],
+      ctx,
+      log
+    );
+
+    expect(got).toHaveLength(2);
+    expect(got[0]).toMatchObject({ start: 2, end: 4, duration_s: 2, creative_direction: 'Short scene' });
+    expect(got[1]).toMatchObject({ start: 6, end: 11, duration_s: 5, creative_direction: 'Long scene' });
+    expect(log.rows).toHaveLength(6);
+    expect(JSON.stringify(log.rows)).not.toContain('Short scene');
+    expect(JSON.stringify(log.rows)).not.toContain('Missing');
+  });
+
+  it('drops html_animation on active ACTIVITY overlap, keeps items in top-band NO PICTURE, and prevents overlaps without rigid 8s gap', () => {
+    const ctx: EffectsContext = {
+      registry: registryWithHtml(),
+      activity: [[15, 19, 'drawing']],
+      noPicture: [[0, 6]],
+      durationS: 30,
+      words: [{ text: 'phone', startMs: 4150, endMs: 4500, type: 'word' }],
+    };
+    const log = new CandidatesLog();
+    const got = sanitizeHtmlAnimations(
+      [
+        htmlItem(4.4, 3.0, 'Early calm hook', { anchor: 'phone' }), // snaps to 4.0 -> [4, 7], inside NO PICTURE [0, 6]
+        htmlItem(6.5, 2.5, 'Overlaps first'), // overlaps [4, 7] -> dropped
+        htmlItem(7.2, 2.5, 'Close non-overlapping'), // gap 0.2 s, no rigid 8 s gap -> kept [7.2, 9.7]
+        htmlItem(14.0, 3.0, 'Hits drawing'), // overlaps ACTIVITY [15, 19] -> dropped
+        htmlItem(27.0, 4.0, 'Clamped to end'), // clamped to [27, 30] -> duration_s 3.0 -> kept
+        htmlItem(28.5, 3.0, 'Too short at end'), // remaining 1.5 s < 2.0 -> dropped
+      ],
+      ctx,
+      log
+    );
+
+    expect(got.map((e) => [e.start, e.end, e.duration_s])).toEqual([
+      [4, 7, 3],
+      [7.2, 9.7, 2.5],
+      [27, 30, 3],
+    ]);
+    expect(log.rows.map((r) => r.candidates[0].reason)).toEqual([
+      'html_animation_on_activity',
+      'html_animation_too_short_at_end',
+      'html_animation_overlap',
+    ]);
+    expect(JSON.stringify(log.rows)).not.toContain('Overlaps first');
+    expect(JSON.stringify(log.rows)).not.toContain('Hits drawing');
+  });
+
+  it('drops html_animation when not allowed in registry and handles mergeEffects + checkEffects without requiring visual', () => {
+    const disabledCtx: EffectsContext = { registry: buildRegistry({ level: 'heavy' }), activity: [], noPicture: [] };
+    expect(sanitizeHtmlAnimations([htmlItem(2, 3, 'Should drop')], disabledCtx)).toEqual([]);
+
+    const ctx: EffectsContext = { registry: registryWithHtml(), activity: [[12, 14, 'drawing']], noPicture: [[0, 6]] };
+    const log = new CandidatesLog();
+    const merged = mergeEffects(
+      [htmlItem(1, 3, 'Plain in no-picture')],
+      [
+        htmlItem(4.5, 2.5, 'Clef valid close'),
+        htmlItem(3.5, 2.5, 'Clef overlaps plain'),
+        htmlItem(12.5, 2.5, 'Clef hits activity'),
+      ],
+      [[0, 30]],
+      ctx,
+      false,
+      '',
+      log
+    );
+    expect(merged.merged.map((e) => [e.start, e.end, e.duration_s])).toEqual([
+      [1, 4, 3],
+      [4.5, 7, 2.5],
+    ]);
+    const overlapRow = log.rows.find((r) => r.point === 'effect_merge' && r.subject.source === 'clef' && r.subject.index === 2);
+    expect(overlapRow?.candidates[0].reason).toBe('html_animation_overlap');
+    expect(checkEffects(merged.merged, ctx)).toEqual([]);
+    expect(JSON.stringify(log.rows)).not.toContain('Clef valid close');
+    expect(JSON.stringify(log.rows)).not.toContain('Plain in no-picture');
+
+    const badProblems = checkEffects(
+      [
+        htmlItem(1, 0, 'Zero duration'),
+        htmlItem(5, 3, '  '),
+        htmlItem(11, 3, 'On drawing'),
+        htmlItem(12, 3, 'Overlaps prev'),
+      ],
+      ctx
+    );
+    expect(badProblems.length).toBeGreaterThanOrEqual(4);
+    expect(badProblems.some((p) => p.includes('closer than 0 s apart'))).toBe(false);
+    expect(JSON.stringify(badProblems)).not.toContain('Zero duration');
+  });
+
+  it('dropHtmlAnimations removes html_animation while preserving other effects and logs reason without creative_direction', () => {
+    const log = new CandidatesLog();
+    const items: EffectItem[] = [
+      { effect_id: 'tr_whip', start: 2, end: 2.2 },
+      htmlItem(4, 3, 'Secret visual prompt'),
+      { effect_id: 'icon', start: 9, end: 10.2, visual: 'clock' },
+    ];
+    const kept = dropHtmlAnimations(items, log);
+    expect(kept.map((e) => e.effect_id)).toEqual(['tr_whip', 'icon']);
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0].candidates[0].reason).toBe('html_animation_disabled');
+    expect(JSON.stringify(log.rows)).not.toContain('Secret visual prompt');
   });
 });
