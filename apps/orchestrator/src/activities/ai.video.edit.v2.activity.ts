@@ -144,4 +144,10 @@ export class AiVideoEditV2Activity {
   async planHtmlAnimationsV2({ editId }: { editId: string }): Promise<void> {
     await this._aiVideoEditFlowService.planHtmlAnimations(editId);
   }
+
+  // Decides HTML animation placement before parallel planning fan-out.
+  @ActivityMethod()
+  async planHtmlAnimationDecisionV2({ editId }: { editId: string }): Promise<void> {
+    await this._aiVideoEditFlowService.planHtmlAnimationDecision(editId);
+  }
 }

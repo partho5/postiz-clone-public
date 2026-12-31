@@ -28,12 +28,28 @@ export interface TextInput {
   activity: ActivityRow[];
   clef: ClefProfile | null;
   moodToText: boolean;
+  // Pre-decided HTML canvas animation windows [start, end] in output seconds so text overlays avoid them.
+  htmlAnimationWindows?: ReadonlyArray<readonly [number, number]>;
 }
+
+const mergeBusyActivity = (
+  activity: ActivityRow[],
+  htmlAnimationWindows?: ReadonlyArray<readonly [number, number]>
+): ActivityRow[] => {
+  const extra = (htmlAnimationWindows ?? [])
+    .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a)
+    .map(([a, b]): ActivityRow => [a, b, 'html animation']);
+  if (!extra.length) {
+    return activity;
+  }
+  return [...activity, ...extra].sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+};
 
 // sim: run-textovertlay-suggets.py:INPUT (the prompt sent, stripped), with mood_block: the KNOWN MOOD section, a blank line after it.
 export const buildTextPrompt = (input: TextInput): string => {
   const section = knownMoodSection('text', input.clef, input.moodToText);
-  return textPrompt(textSeconds(), transcript(input.words), section ? `${section}\n\n` : '', busyText(input.activity));
+  const busy = busyText(mergeBusyActivity(input.activity, input.htmlAnimationWindows));
+  return textPrompt(textSeconds(), transcript(input.words), section ? `${section}\n\n` : '', busy);
 };
 
 // One text overlay the model suggested, with the fields the sim reads from it (run-variation.py:core_items: `start`, `end`, `overlay_text`

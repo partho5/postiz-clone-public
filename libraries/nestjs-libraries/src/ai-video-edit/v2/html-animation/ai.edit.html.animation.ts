@@ -5,13 +5,19 @@ import { createHash } from 'crypto';
 import * as vm from 'vm';
 import { MAX_HTML_BYTES } from '../../assets/edit.asset.files';
 import { EffectItem } from '../effects/ai.edit.effects';
+import { activityText, type ActivityRow } from '../plan/ai.edit.abridge';
+import { spokenWords, type SubtitleWord } from '../plan/ai.edit.transcript';
+import { AnswerError } from '../py/answer';
+import { pyRound } from '../py/format';
 
 export const HTML_ANIM_WIDTH = 1280;
 export const HTML_ANIM_HEIGHT = 720;
 export const HTML_ANIM_FPS = 30;
 export const HTML_ANIM_MIN_DURATION_S = 2.0;
-export const HTML_ANIM_MAX_DURATION_S = 5.0;
+export const HTML_ANIM_MAX_DURATION_S = 6.0;
 export const HTML_ANIM_DEFAULT_FADE_MS = 150;
+// Never start an HTML animation before 1.0 s (matches `first_second_guard`).
+export const HTML_ANIM_FIRST_FREE_S = 1.0;
 // Matches `contract.mirror.ts` `html_animation.max_per_video`.
 export const HTML_ANIM_MAX_PER_VIDEO = 18;
 
@@ -492,4 +498,293 @@ export const htmlAnimationJobs = (
     kept.push(job);
   }
   return kept;
+};
+
+export interface HtmlAnimationDecisionInput {
+  words: SubtitleWord[];
+  activity: readonly ActivityRow[];
+  durationS: number;
+}
+
+export interface HtmlAnimationDecisionSlot {
+  time_range: string;
+  animation: string;
+  start: number;
+  end: number;
+  duration_s: number;
+  status: 'kept' | 'dropped';
+  reason_code: string | null;
+}
+
+export interface HtmlAnimationDecisionResult {
+  jobs: HtmlAnimationJob[];
+  slots: HtmlAnimationDecisionSlot[];
+  rawCount: number;
+}
+
+/** Builds the dedicated clarity-first prompt that chooses HTML animation moments from word timestamps. */
+export const buildHtmlAnimationDecisionPrompt = (
+  input: HtmlAnimationDecisionInput
+): string => {
+  const safeDuration = isFiniteNumber(input.durationS) && input.durationS > 0 ? input.durationS : 0;
+  const words = spokenWords(Array.isArray(input.words) ? input.words : []);
+  const wordLines = words.map(
+    (w) => `[${(w.startMs / 1000).toFixed(2)}-${(w.endMs / 1000).toFixed(2)}s] ${w.text}`
+  );
+  const wordsBlock = wordLines.length > 0 ? wordLines.join('\n') : '- none';
+  const activityBlock =
+    Array.isArray(input.activity) && input.activity.length > 0
+      ? activityText([...input.activity])
+      : '- none';
+
+  return `I will provide you with a short video script with word-level timestamps. Identify only the specific moments during the video when an animation would help the audience understand the key points more effectively, whether they relate to the problem, its cause, or the solution.
+
+Requirements:
+- Each animation should ideally last 2-6 seconds.
+- Suggest 1-3 animations for every 60 seconds of video.
+- Focus on making the intended message immediately clear.
+- Never start an animation before 1.0 s, and avoid overlapping the busy ACTIVITY times below (slide changes, drawings, or board).
+
+Note: Do not aim to fill this quota. Choose the minimum number of animations necessary to communicate the key points more clearly. It is perfectly acceptable to suggest only one animation, or none at all.
+Clarity is the primary focus. Suggest animations only when they make the message easier to understand. Avoid decorative or unnecessary animations.
+
+Output format: JSON only (an array of objects; return [] if none):
+[
+  {
+    "time_range": "11.48-15.32s",
+    "animation": "A short, plain-English description of what animation should be shown."
+  }
+]
+
+WORD TIMESTAMPS (seconds, video duration ${safeDuration.toFixed(2)} s):
+${wordsBlock}
+
+ACTIVITY (busy times on screen - avoid overlapping these):
+${activityBlock}`;
+};
+
+const JSON_FENCE_RE = /```(?:json)?\s*([\s\S]*?)```/gi;
+const TIME_RANGE_RE = /^\s*(-?\d+(?:\.\d+)?)\s*s?\s*[-–—]\s*(-?\d+(?:\.\d+)?)\s*s?\s*$/i;
+const MIN_DURATION_EPS = 1e-9;
+
+const tryParseJsonFromText = (text: string): { ok: true; value: unknown } | { ok: false } => {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return { ok: false };
+  }
+  try {
+    return { ok: true, value: JSON.parse(trimmed) };
+  } catch {
+    const startIdx = text.indexOf('[');
+    const endIdx = text.lastIndexOf(']');
+    if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {
+      return { ok: false };
+    }
+    try {
+      return { ok: true, value: JSON.parse(text.slice(startIdx, endIdx + 1)) };
+    } catch {
+      return { ok: false };
+    }
+  }
+};
+
+const parseJsonObjectArray = (answer: string): Record<string, unknown>[] => {
+  if (typeof answer !== 'string') {
+    throw new AnswerError('ValueError');
+  }
+
+  let parsed: unknown;
+  let found = false;
+
+  const trimmed = answer.trim();
+  if (trimmed) {
+    try {
+      parsed = JSON.parse(trimmed);
+      found = true;
+    } catch {
+      // Fall through to markdown fence / bracket extraction.
+    }
+  }
+
+  if (!found) {
+    for (const match of answer.matchAll(JSON_FENCE_RE)) {
+      const attempt = tryParseJsonFromText(match[1]);
+      if (attempt.ok) {
+        parsed = attempt.value;
+        found = true;
+        break;
+      }
+    }
+  }
+
+  if (!found) {
+    const attempt = tryParseJsonFromText(answer);
+    if (attempt.ok) {
+      parsed = attempt.value;
+      found = true;
+    }
+  }
+
+  if (!found) {
+    throw new AnswerError('ValueError');
+  }
+  if (!Array.isArray(parsed)) {
+    throw new AnswerError('TypeError');
+  }
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new AnswerError('TypeError');
+    }
+  }
+  return parsed as Record<string, unknown>[];
+};
+
+const parseTimeRange = (raw: string): { start: number; end: number } | null => {
+  const match = TIME_RANGE_RE.exec(raw);
+  if (!match) {
+    return null;
+  }
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    return null;
+  }
+  return { start, end };
+};
+
+interface DecisionCandidate {
+  index: number;
+  start: number;
+  end: number;
+  duration_s: number;
+  animation: string;
+}
+
+/** Parses and validates model HTML animation decisions into kept jobs and full trace slots. */
+export const parseHtmlAnimationDecisions = (
+  answer: string,
+  ctx: { durationS: number; activity: readonly ActivityRow[] }
+): HtmlAnimationDecisionResult => {
+  const entries = parseJsonObjectArray(answer);
+  if (entries.length === 0) {
+    return { jobs: [], slots: [], rawCount: 0 };
+  }
+
+  const durationValid = isFiniteNumber(ctx.durationS) && ctx.durationS > 0;
+  const activity = Array.isArray(ctx.activity) ? ctx.activity : [];
+  const slots: HtmlAnimationDecisionSlot[] = [];
+  const candidates: DecisionCandidate[] = [];
+
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const timeRange = typeof entry.time_range === 'string' ? entry.time_range.trim() : '';
+    const animation = typeof entry.animation === 'string' ? entry.animation.trim() : '';
+    const range = timeRange ? parseTimeRange(timeRange) : null;
+
+    const drop = (
+      reasonCode: string,
+      start = 0,
+      end = 0,
+      durationS = 0
+    ): void => {
+      slots.push({
+        time_range: timeRange,
+        animation,
+        start,
+        end,
+        duration_s: durationS,
+        status: 'dropped',
+        reason_code: reasonCode,
+      });
+    };
+
+    if (!animation) {
+      const s = range?.start ?? 0;
+      const e = range?.end ?? 0;
+      const d = range && e > s ? pyRound(e - s, 2) : 0;
+      drop('empty_animation', s, e, d);
+      continue;
+    }
+
+    if (!range || range.end <= range.start) {
+      drop('invalid_time_range', range?.start ?? 0, range?.end ?? 0, 0);
+      continue;
+    }
+
+    const { start, end: rawEnd } = range;
+    if (!durationValid || start < 0 || rawEnd <= 0 || start >= ctx.durationS) {
+      drop('out_of_bounds', start, rawEnd, pyRound(rawEnd - start, 2));
+      continue;
+    }
+
+    if (start < HTML_ANIM_FIRST_FREE_S) {
+      drop('first_second_guard', start, rawEnd, pyRound(rawEnd - start, 2));
+      continue;
+    }
+
+    const maxEnd = pyRound(start + HTML_ANIM_MAX_DURATION_S, 6);
+    const clampedEnd = Math.min(rawEnd, ctx.durationS, maxEnd);
+    const durationS = pyRound(clampedEnd - start, 2);
+
+    if (clampedEnd - start + MIN_DURATION_EPS < HTML_ANIM_MIN_DURATION_S) {
+      drop('too_short', start, clampedEnd, durationS);
+      continue;
+    }
+
+    const onActivity = activity.some(
+      ([x, y]) => start < y + 0.01 && x - 0.01 < clampedEnd
+    );
+    if (onActivity) {
+      drop('on_activity', start, clampedEnd, durationS);
+      continue;
+    }
+
+    slots.push({
+      time_range: timeRange,
+      animation,
+      start,
+      end: clampedEnd,
+      duration_s: durationS,
+      status: 'kept',
+      reason_code: null,
+    });
+    candidates.push({
+      index,
+      start,
+      end: clampedEnd,
+      duration_s: durationS,
+      animation,
+    });
+  }
+
+  candidates.sort((a, b) => a.start - b.start || a.index - b.index);
+
+  const jobs: HtmlAnimationJob[] = [];
+  for (const candidate of candidates) {
+    const prev = jobs[jobs.length - 1];
+    if (prev && candidate.start < prev.end) {
+      slots[candidate.index].status = 'dropped';
+      slots[candidate.index].reason_code = 'overlap';
+      continue;
+    }
+    if (jobs.length >= HTML_ANIM_MAX_PER_VIDEO) {
+      slots[candidate.index].status = 'dropped';
+      slots[candidate.index].reason_code = 'over_cap';
+      continue;
+    }
+    jobs.push({
+      index: candidate.index,
+      start: candidate.start,
+      end: candidate.end,
+      duration_s: candidate.duration_s,
+      creative_direction: candidate.animation,
+      reason: 'html_animation',
+    });
+  }
+
+  return {
+    jobs,
+    slots,
+    rawCount: entries.length,
+  };
 };

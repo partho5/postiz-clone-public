@@ -1,6 +1,6 @@
 // TS2-15: the gates on the plan against the sim (`check-word-sync.py`, `check-layout.py`). Golden: both proof runs' own plans pass with the lines the sim printed on
 // them (the run's decisions, placement and plan from the TS2-14 fixture `plan/build/__fixtures__/plan-<run>.json`; the sim's lines from `__fixtures__/gates-<run>.json`,
-// `to-build/golden/print_gates.py run <name>`), and a broken plan fails as the sim's selftest cases do (`gates-vectors.json`, `... vectors`). No network, no model call.
+// `scripts/golden/print_gates.py run <name>`), and a broken plan fails as the sim's selftest cases do (`gates-vectors.json`, `... vectors`). No network, no model call.
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { cutPointsOf } from '../layout/ai.edit.layout';
@@ -165,8 +165,8 @@ describe('html_animation layout gate', () => {
   it.each([
     ['end_ms equals start_ms', 21000, 21000, 'invalid duration 0 s (end_ms must be greater than start_ms)'],
     ['end_ms before start_ms', 22000, 21000, 'invalid duration -1 s (end_ms must be greater than start_ms)'],
-    ['shorter than 2 s contract min', 21000, 22500, 'it is 1.5 s long, outside 2-5 s'],
-    ['longer than 5 s contract max', 21000, 26500, 'it is 5.5 s long, outside 2-5 s'],
+    ['shorter than 2 s contract min', 21000, 22500, 'it is 1.5 s long, outside 2-6 s'],
+    ['longer than 6 s contract max', 21000, 27500, 'it is 6.5 s long, outside 2-6 s'],
   ])('fails for invalid duration (%s)', (_label, startMs, endMs, expectedReason) => {
     const got = checkLayout(withHtmlAnimations([htmlItem('ha1', startMs, endMs)], [htmlAsset('ha_1')]));
     expect(got.ok).toBe(false);

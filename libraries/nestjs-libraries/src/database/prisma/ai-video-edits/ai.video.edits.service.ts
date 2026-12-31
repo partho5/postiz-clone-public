@@ -517,7 +517,7 @@ export class AiVideoEditsService {
 
     try {
       // the flow v2 request (guide D6.14) gets its own versioned workflow, every other request today's;
-      // edits that pass the HTML animation 3-part gate route to V202, leaving V201 untouched for all others
+      // edits that pass the HTML animation 3-part gate route to V203, leaving V201/V202 untouched
       const workflowName = !v2
         ? 'aiVideoEditWorkflowV101'
         : htmlAnimationEnabled({
@@ -525,7 +525,7 @@ export class AiVideoEditsService {
               switches: body.request.switches as Record<string, boolean | string[] | undefined> | undefined,
               capabilities: body.request.capabilities,
             })
-          ? 'aiVideoEditWorkflowV202'
+          ? 'aiVideoEditWorkflowV203'
           : 'aiVideoEditWorkflowV201';
       await client.workflow.start(workflowName, {
         workflowId: workflowIdOf(edit.id),

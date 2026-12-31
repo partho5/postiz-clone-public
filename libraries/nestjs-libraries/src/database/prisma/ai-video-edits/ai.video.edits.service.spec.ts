@@ -432,25 +432,25 @@ describe('ai.video-editing: AiVideoEditsService', () => {
       expect(h.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV201');
     });
 
-    it('routes to aiVideoEditWorkflowV202 only when v2, heavy, html_animations is not false, and capabilities.effects includes html_animation', async () => {
+    it('routes to aiVideoEditWorkflowV203 only when v2, heavy, html_animations is not false, and capabilities.effects includes html_animation', async () => {
       const withHtmlCap = {
         ...REQUEST.capabilities,
         effects: [...REQUEST.capabilities.effects, 'html_animation'],
       };
 
-      const v202Default = build();
-      await create(v202Default, {
+      const v203Default = build();
+      await create(v203Default, {
         level: 'heavy',
         request: { ...REQUEST, flow: 'v2', capabilities: withHtmlCap },
       });
-      expect(v202Default.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV202');
+      expect(v203Default.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV203');
 
-      const v202ExplicitOn = build();
-      await create(v202ExplicitOn, {
+      const v203ExplicitOn = build();
+      await create(v203ExplicitOn, {
         level: 'heavy',
         request: { ...REQUEST, flow: 'v2', switches: { html_animations: true }, capabilities: withHtmlCap },
       });
-      expect(v202ExplicitOn.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV202');
+      expect(v203ExplicitOn.start.mock.calls[0][0]).toBe('aiVideoEditWorkflowV203');
 
       const basic = build();
       await create(basic, {

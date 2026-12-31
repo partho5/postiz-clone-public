@@ -1,6 +1,6 @@
 // TS2-08: the text call against the sim. Golden: the two proof runs' trimmed inputs and Clef profile give the prompt the sim's
 // `run-textovertlay-suggets.py` sends (byte for byte), and the run's saved answer gives the overlays the sim reads from it
-// (`to-build/golden/print_text_prompt.py run <name>`). No network: the model is never called here.
+// (`scripts/golden/print_text_prompt.py run <name>`). No network: the model is never called here.
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { AnswerError } from '../py/answer';
@@ -8,7 +8,7 @@ import { mapToOutput } from '../clef/ai.edit.clef.profile';
 import { activityRows } from '../plan/ai.edit.abridge';
 import { parseCuts, trimmedInputs } from '../plan/ai.edit.plan.inputs';
 import { loadReplayRun } from '../replay/ai.edit.replay';
-import { TEXT_EFFECT_ID, buildTextPrompt, busyText, parseOverlays, textSeconds } from './ai.edit.text';
+import { TEXT_EFFECT_ID, TextInput, buildTextPrompt, busyText, parseOverlays, textSeconds } from './ai.edit.text';
 
 const read = (path: string) => JSON.parse(readFileSync(join(__dirname, path), 'utf8'));
 
@@ -55,6 +55,31 @@ describe('text call: the cases of the input and the answer', () => {
       'ranges: 2.5-9.25, 0.05-123.456\nmoments: 1, 100000'
     );
     expect(busyText([])).toBe('ranges: \nmoments: ');
+  });
+
+  it('merges htmlAnimationWindows into BUSY ranges sorted by start time and ignores invalid windows', () => {
+    const base: TextInput = {
+      words: [{ text: 'Hello', startMs: 500, endMs: 900, type: 'word' }],
+      activity: [
+        [1, 1, 'slide change'],
+        [8, 10, 'drawing'],
+      ],
+      clef: null,
+      moodToText: false,
+    };
+    const basePrompt = buildTextPrompt(base);
+    expect(buildTextPrompt({ ...base, htmlAnimationWindows: [] })).toBe(basePrompt);
+    expect(buildTextPrompt({ ...base, htmlAnimationWindows: [[5, 5], [7, 6]] })).toBe(basePrompt);
+
+    const withWindows = buildTextPrompt({
+      ...base,
+      htmlAnimationWindows: [
+        [12, 15.5],
+        [3.5, 6],
+        [4, 4],
+      ],
+    });
+    expect(withWindows).toContain('ranges: 3.5-6, 8-10, 12-15.5\nmoments: 1');
   });
 
   const one = (extra: object = {}) => JSON.stringify({ overlays: [{ start: 1, end: 2.5, overlay_text: 'Wait', ...extra }] });

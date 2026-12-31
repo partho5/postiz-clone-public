@@ -63,34 +63,17 @@ export interface EffectsPromptInput {
   noPicture: string;
   // Experimental (AI_EDIT_EXP_EFFECTS_LINE_ID=1): ask for `line_id` ("s12") instead of echoing `script_reference`.
   lineIdOnly?: boolean;
-  // Heavy + switch + capability gate: include §3C HTML canvas animation guidance.
+  // Deprecated/ignored in Effects prompts: HTML canvas animations are decided before Effects.
   htmlAnimation?: boolean;
+  // Count of pre-decided HTML canvas animations already placed in ACTIVITY.
+  htmlAnimationCount?: number;
 }
 
-// §3C Haiku 5.5 block for html_animation (only emitted when the htmlAnimation gate is on; keeps the prompt byte-identical when off).
-export const htmlAnimationPromptBlock = (lineIdOnly = false): string => {
-  const refKey = lineIdOnly ? 'line_id' : 'script_reference';
-  return `HTML CANVAS ANIMATIONS (effect_id: "html_animation"; a first-class visual choice alongside menu moves)
-- Whenever the speaker describes a concrete visual story, daily routine, metaphor, comparison, cause-and-effect, or step-by-step action, prefer placing an "html_animation" over a plain menu move, text pop, or stock icon. For example: a visual metaphor (two weights tipping a balance scale, or water filling stacked cups) or a concrete action sequence (a character crossing items off a checklist as time passes, or gears meshing together).
-- On longer videos, aim for ~1–3 per minute. On a short clip (~15–30 s), place 1 strong animation when a clear visualizable idea appears. Prefer placing the first good animation as early as reasonably possible (ideally 3–10 s, or later if no suitable moment exists yet). Return 0 only when the transcript is purely abstract/conversational with nothing worth illustrating visually.
-- Avoid overlapping active drawing/board/slide ACTIVITY (top-band NO PICTURE windows do not block html_animation).
-- Include "duration_s" (number, 2.0 to 5.0) and "creative_direction" (short, minimal plain-English description of what happens visually only — no hex colors, CSS, JS, or technical instructions; scope the scene naturally to duration_s).
-- Output JSON fields when effect_id === "html_animation": "${refKey}", "effect_id": "html_animation", "anchor", "start", "end", "duration_s", "creative_direction", "reason".`;
-};
-
-export const effectsOutputEffectId = (pictures: boolean, htmlAnimation = false): string => {
+export const effectsOutputEffectId = (pictures: boolean): string => {
   const ids = ['an effect_id from the menu'];
   if (pictures) ids.push('icon', 'animated_clip');
-  if (htmlAnimation) ids.push('html_animation');
   return `<${ids.join(', or ')}>`;
 };
-
-export const htmlAnimationOutputFields = (htmlAnimation = false): string =>
-  htmlAnimation
-    ? `    "duration_s": "<html_animation only: number 2.0 to 5.0; otherwise omit>",
-    "creative_direction": "<html_animation only: short minimal description of what happens visually; otherwise omit>",
-`
-    : '';
 
 // sim: run.py:effects_prompt (`.strip()` is what the sim sends).
 export const effectsPrompt = (i: EffectsPromptInput): string => {
@@ -101,26 +84,24 @@ ${i.pics}
 
 `
     : '';
-  const htmlBlock = i.htmlAnimation ? `${htmlAnimationPromptBlock(i.lineIdOnly)}\n\n` : '';
   const noPictureSection = i.pictures
     ? `NO PICTURE (times where an icon or animated clip may not start):
 ${i.noPicture}
 
 `
     : '';
-  const effectId = effectsOutputEffectId(i.pictures, i.htmlAnimation === true);
+  const effectId = effectsOutputEffectId(i.pictures);
   const visual = i.pictures
     ? `    "visual": "<icon or animated_clip: 2 to 4 plain English search words naming the picture; otherwise null>",
 `
     : '';
-  const htmlFields = htmlAnimationOutputFields(i.htmlAnimation === true);
   const refField = i.lineIdOnly
     ? `    "line_id": "<the transcript line id it belongs to, e.g. s12>",`
     : `    "script_reference": "<the full transcript line it belongs to, copied as is>",`;
   return `${EC_HEAD}
 
 ${i.menu}
-${picturesBlock}${htmlBlock}RULES
+${picturesBlock}RULES
 ${i.rules}
 
 TRANSCRIPT (times in seconds):
@@ -140,7 +121,7 @@ ${refField}
     "anchor": "<the word or 2-3 words in that line where it should appear, copied letter for letter from the line>",
     "start": 5.2,
     "end": 6.0,
-${visual}${htmlFields}    "reason": "<one short line>"
+${visual}    "reason": "<one short line>"
   }
 ]}
 `.trim();

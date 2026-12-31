@@ -367,7 +367,7 @@ export const checkLayout = (input: LayoutGateInput): GateReport => {
   const htmlAnims = items.filter((i) => i.effect === 'html_animation');
   const htmlAnimContract = CONTRACT_MIRROR.effects.find((e) => e.id === 'html_animation');
   const htmlAnimMinMs = htmlAnimContract?.min_duration_ms ?? 2000;
-  const htmlAnimMaxMs = htmlAnimContract?.max_duration_ms ?? 5000;
+  const htmlAnimMaxMs = htmlAnimContract?.max_duration_ms ?? 6000;
   for (const it of htmlAnims) {
     const [a, b] = [it.start_ms, it.end_ms];
     const bad: string[] = [];

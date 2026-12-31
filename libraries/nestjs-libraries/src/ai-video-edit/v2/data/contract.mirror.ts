@@ -175,6 +175,6 @@ export const CONTRACT_MIRROR: ContractMirror = {
     {"id": "c_emphasis_big", "layer": "caption", "target": "caption_area", "min_duration_ms": 0, "max_duration_ms": 0, "default_params": {"scale_to": 1.3, "color_role": "accent"}, "param_limits": {"scale_to": [1.15, 1.5]}, "max_per_video": 1, "cooldown_ms": 0},
     {"id": "c_emoji_after", "layer": "caption", "target": "caption_area", "min_duration_ms": 0, "max_duration_ms": 0, "default_params": {"max_emoji": 6}, "param_limits": {"max_emoji": [1, 10]}, "max_per_video": 1, "cooldown_ms": 0},
     {"id": "b_roll", "layer": "video", "target": "full_frame", "describe": "A stock clip fills the screen behind the speaker's face while the voice goes on", "min_duration_ms": 2000, "max_duration_ms": 4000, "default_params": {"asset": "", "clip_in_ms": 0, "fade_ms": 150}, "param_limits": {"clip_in_ms": [0, 600000], "fade_ms": [0, 300]}, "max_per_video": 12, "cooldown_ms": 15000},
-    {"id": "html_animation", "layer": "video", "target": "full_frame", "min_duration_ms": 2000, "max_duration_ms": 5000, "default_params": {"asset": "", "clip_in_ms": 0, "fade_ms": 150}, "param_limits": {"clip_in_ms": [0, 600000], "fade_ms": [0, 300]}, "max_per_video": 18, "cooldown_ms": 0},
+    {"id": "html_animation", "layer": "video", "target": "full_frame", "min_duration_ms": 2000, "max_duration_ms": 6000, "default_params": {"asset": "", "clip_in_ms": 0, "fade_ms": 150}, "param_limits": {"clip_in_ms": [0, 600000], "fade_ms": [0, 300]}, "max_per_video": 18, "cooldown_ms": 0},
   ],
 };

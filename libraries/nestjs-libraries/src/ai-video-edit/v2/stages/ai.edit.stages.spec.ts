@@ -109,7 +109,9 @@ describe('ai.video-editing flow v2: stage names', () => {
     expect(PHONE_STAGES).toContain('render-report');
   });
 
-  it('includes plan_html_animations in SERVER_STAGES after plan_effects', () => {
+  it('includes plan_html_animation_decision before plan_text and plan_html_animations after plan_effects', () => {
+    expect(SERVER_STAGES).toContain('plan_html_animation_decision');
+    expect(SERVER_STAGES.indexOf('plan_html_animation_decision')).toBe(SERVER_STAGES.indexOf('plan_text') - 1);
     expect(SERVER_STAGES).toContain('plan_html_animations');
     expect(SERVER_STAGES.indexOf('plan_html_animations')).toBe(SERVER_STAGES.indexOf('plan_effects') + 1);
   });

@@ -28,7 +28,6 @@ import {
   mergeEffects,
   parseEffects,
   parsePlainEffects,
-  sanitizeHtmlAnimations,
 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/effects/ai.edit.effects';
 import {
   MIDDLE_MIN_MS,
@@ -58,17 +57,24 @@ import {
   variationOf,
 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/variation/ai.edit.variation';
 import { formatG, pyRound } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/format';
+import { AnswerError } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/answer';
 import {
   HTML_ANIM_DEFAULT_FADE_MS,
   HTML_ANIM_FPS,
   HTML_ANIM_HEIGHT,
   HTML_ANIM_MAX_DURATION_S,
+  HTML_ANIM_MAX_PER_VIDEO,
   HTML_ANIM_MIN_DURATION_S,
   HTML_ANIM_WIDTH,
+  HtmlAnimationDecisionResult,
+  HtmlAnimationDecisionSlot,
+  HtmlAnimationJob,
+  buildHtmlAnimationDecisionPrompt,
   buildHtmlAnimationPrompt,
   extractHtml,
   hashHtml,
   htmlAnimationJobs,
+  parseHtmlAnimationDecisions,
   validateAnimationHtml,
 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/html-animation/ai.edit.html.animation';
 import { PlacedHtmlAnimation } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/build/ai.edit.build.html';
@@ -467,6 +473,177 @@ export class AiVideoEditFlowService {
     });
   }
 
+  // Step 10b (Heavy, `html_animations` + capability `html_animation`): decides HTML canvas animation windows and visual
+  // descriptions before `planText`, `planEffects`, and `planBrollCall` so downstream planners treat them as busy windows.
+  // Fail-open on model/parse errors so the edit proceeds without HTML animations.
+  planHtmlAnimationDecision(editId: string) {
+    return this.run(editId, 'html_animation_decision', async () => {
+      const edit = await this.job(editId);
+      const existing = (await this._stages.find(editId, 'plan_html_animation_decision', ''))?.answer as
+        | { jobs?: unknown }
+        | null
+        | undefined;
+      if (existing && Array.isArray(existing.jobs)) {
+        return;
+      }
+
+      const keep = async (
+        stored: { jobs: HtmlAnimationJob[]; slots: HtmlAnimationDecisionSlot[]; rawCount: number },
+        decision: string,
+        extra?: Record<string, unknown>
+      ) => {
+        await this._stages.put({
+          editId,
+          stage: 'plan_html_animation_decision',
+          taskId: '',
+          request: {},
+          answer: stored as unknown as Prisma.InputJsonValue,
+        });
+        await this.trace(edit, {
+          step: 'html_animation_decision',
+          kind: 'decision',
+          payload: {
+            decision,
+            requested: stored.rawCount,
+            kept: stored.jobs.length,
+            dropped: stored.slots.filter((s) => s.status === 'dropped').length,
+            slots: stored.slots,
+            ...extra,
+          },
+        });
+      };
+
+      const request = edit.request as unknown as EditRequest | null | undefined;
+      if (
+        !htmlAnimationEnabled({
+          level: edit.level,
+          switches: request?.switches,
+          capabilities: request?.capabilities,
+        })
+      ) {
+        return keep({ jobs: [], slots: [], rawCount: 0 }, 'html_animation_decision_off', { reason_code: 'disabled' });
+      }
+
+      const inputs = planInputsOf((await this._stages.find(editId, 'plan_inputs', ''))?.answer);
+      if (!inputs) {
+        throw ApplicationFailure.nonRetryable('The plan inputs are missing', 'ai_edit_plan_inputs_missing');
+      }
+
+      const activity = activityRows(inputs.eventlog);
+      const durationS = inputs.output_ms / 1000;
+      const prompt = buildHtmlAnimationDecisionPrompt({
+        words: inputs.sub.words,
+        activity,
+        durationS,
+      });
+
+      let answer: string;
+      try {
+        answer = await this._model.ask(edit, {
+          step: 'html_animation_decision',
+          call: 'html_animation_decision',
+          effort: 'medium',
+          prompt,
+          timeoutMs: MODEL_CALL_TIMEOUT_MS,
+        });
+      } catch (err) {
+        return keep({ jobs: [], slots: [], rawCount: 0 }, 'html_animation_decision_failed', {
+          reason_code: 'model_error',
+          error_class: (err as Error)?.name ?? 'Error',
+        });
+      }
+
+      let parsed: HtmlAnimationDecisionResult;
+      try {
+        parsed = parseHtmlAnimationDecisions(answer, { durationS, activity });
+      } catch (err) {
+        return keep({ jobs: [], slots: [], rawCount: 0 }, 'html_animation_decision_failed', {
+          reason_code: 'bad_shape',
+          error_class: err instanceof AnswerError ? 'AnswerError' : ((err as Error)?.name ?? 'Error'),
+        });
+      }
+
+      await keep(parsed, parsed.jobs.length ? 'html_animation_decision' : 'html_animation_decision_none');
+    });
+  }
+
+  private async decidedHtmlAnimationJobs(
+    editId: string,
+    outputMs: number
+  ): Promise<{ hasStage: boolean; jobs: HtmlAnimationJob[] }> {
+    const answer = (await this._stages.find(editId, 'plan_html_animation_decision', ''))?.answer as
+      | { jobs?: unknown }
+      | null
+      | undefined;
+    if (!answer || !Array.isArray(answer.jobs)) {
+      return { hasStage: false, jobs: [] };
+    }
+    const durationS = outputMs / 1000;
+    if (!Number.isFinite(durationS) || durationS < HTML_ANIM_MIN_DURATION_S) {
+      return { hasStage: true, jobs: [] };
+    }
+    const raw = (answer.jobs as HtmlAnimationJob[])
+      .map((j, idx): HtmlAnimationJob | null => {
+        if (!j || typeof j.start !== 'number' || !Number.isFinite(j.start) || j.start < 0 || j.start >= durationS) {
+          return null;
+        }
+        const creativeDirection = typeof j.creative_direction === 'string' ? j.creative_direction.trim() : '';
+        if (!creativeDirection) {
+          return null;
+        }
+        const rawDuration =
+          typeof j.duration_s === 'number' && Number.isFinite(j.duration_s) && j.duration_s > 0
+            ? j.duration_s
+            : typeof j.end === 'number' && Number.isFinite(j.end) && j.end > j.start
+              ? j.end - j.start
+              : 0;
+        if (rawDuration <= 0) {
+          return null;
+        }
+        const remaining = durationS - j.start;
+        if (remaining < HTML_ANIM_MIN_DURATION_S) {
+          return null;
+        }
+        const clampedDuration = Math.min(HTML_ANIM_MAX_DURATION_S, Math.max(HTML_ANIM_MIN_DURATION_S, rawDuration));
+        const effectiveDuration = Math.min(clampedDuration, remaining);
+        const end =
+          typeof j.end === 'number' && Number.isFinite(j.end) && j.end > j.start
+            ? Math.min(j.end, j.start + effectiveDuration, durationS)
+            : j.start + effectiveDuration;
+        return {
+          ...j,
+          index: typeof j.index === 'number' && Number.isFinite(j.index) ? j.index : idx,
+          duration_s: effectiveDuration,
+          end,
+          creative_direction: creativeDirection,
+        };
+      })
+      .filter((j): j is HtmlAnimationJob => j !== null)
+      .sort((a, b) => a.start - b.start || a.index - b.index);
+
+    const kept: HtmlAnimationJob[] = [];
+    for (const job of raw) {
+      if (kept.length >= HTML_ANIM_MAX_PER_VIDEO) {
+        break;
+      }
+      const prev = kept[kept.length - 1];
+      if (prev && job.start < prev.end) {
+        continue;
+      }
+      kept.push(job);
+    }
+    return { hasStage: true, jobs: kept };
+  }
+
+  private async resolvedHtmlAnimationJobs(editId: string, outputMs: number): Promise<HtmlAnimationJob[]> {
+    const decided = await this.decidedHtmlAnimationJobs(editId, outputMs);
+    if (decided.hasStage) {
+      return decided.jobs;
+    }
+    const effects = ((await this._stages.find(editId, 'plan_effects', ''))?.answer as { effects?: EffectItem[] } | null | undefined)?.effects;
+    return htmlAnimationJobs(effects, outputMs / 1000);
+  }
+
   // Step 11 (guide S7): the text call, one Haiku call from the trimmed transcript, the busy times and the Clef mood (sim:
   // run-textovertlay-suggets.py). The overlays it suggested are kept in the `plan_text` row for the variation and the plan. A failed call or
   // an answer that is no JSON of the shape is made again with the same request, by the activity's retry policy (3 tries, Q14); then the
@@ -481,7 +658,8 @@ export class AiVideoEditFlowService {
       if (!inputs) {
         throw ApplicationFailure.nonRetryable('The plan inputs are missing', 'ai_edit_plan_inputs_missing');
       }
-      const switches = (edit.request as unknown as EditRequest).switches;
+      const request = edit.request as unknown as EditRequest | null | undefined;
+      const switches = request?.switches;
       const keep = (overlays: unknown[], decision: string) =>
         this._stages
           .put({ editId, stage: 'plan_text', taskId: '', request: {}, answer: { overlays } as unknown as Prisma.InputJsonValue })
@@ -490,11 +668,19 @@ export class AiVideoEditFlowService {
       if (switches?.text_overlays === false) {
         return keep([], 'text_off');
       }
+      const htmlAnimation = htmlAnimationEnabled({
+        level: edit.level,
+        switches,
+        capabilities: request?.capabilities,
+      });
+      const decided = htmlAnimation ? await this.decidedHtmlAnimationJobs(editId, inputs.output_ms) : { hasStage: false, jobs: [] };
+      const htmlAnimationWindows = decided.jobs.map((j): readonly [number, number] => [j.start, j.end]);
       const prompt = buildTextPrompt({
         words: inputs.sub.words,
         activity: activityRows(inputs.eventlog),
         clef: inputs.clef,
         moodToText: switches?.clef_mood_to_text !== false,
+        ...(htmlAnimationWindows.length ? { htmlAnimationWindows } : {}),
       });
       const answer = await this._model.ask(edit, { step: 'text', call: 'text', prompt, timeoutMs: MODEL_CALL_TIMEOUT_MS, accept: parseOverlays });
       await keep(parseOverlays(answer), 'text_overlays');
@@ -528,6 +714,10 @@ export class AiVideoEditFlowService {
       const htmlAnimation =
         htmlAnimationEnabled({ level: edit.level, switches: request.switches, capabilities: request.capabilities }) &&
         registry.allowed.has(HTML_ANIMATION_ID);
+      const decided = htmlAnimation
+        ? await this.decidedHtmlAnimationJobs(editId, inputs.output_ms)
+        : { hasStage: false, jobs: [] as HtmlAnimationJob[] };
+      const htmlAnimationWindows = decided.jobs.map((j): readonly [number, number] => [j.start, j.end]);
       const expMediaPrompt = process.env.AI_EDIT_EXP_MEDIA_PROMPT === '1';
       const expLineId = process.env.AI_EDIT_EXP_EFFECTS_LINE_ID === '1';
       const expClefTargeted = process.env.AI_EDIT_EXP_EFFECTS_CLEF_TARGETED === '1';
@@ -542,7 +732,8 @@ export class AiVideoEditFlowService {
         moodToText: request.switches?.clef_mood_to_text !== false,
         expMediaPrompt,
         lineIdOnly: expLineId,
-        htmlAnimation,
+        htmlAnimation: false,
+        ...(htmlAnimationWindows.length ? { htmlAnimationWindows } : {}),
       });
       const transcriptText = built.transcriptText ?? transcript(inputs.sub.words);
       const cachePrefix = expPromptCache ? effectsCachePrefix(built.plain) : undefined;
@@ -564,7 +755,7 @@ export class AiVideoEditFlowService {
         if (expLineId) {
           plain = hydrateEffectLineIds(plain, transcriptText);
         }
-        const targetedPrompt = buildTargetedClefPrompt(built, plain, { lineIdOnly: expLineId, expMediaPrompt, htmlAnimation });
+        const targetedPrompt = buildTargetedClefPrompt(built, plain, { lineIdOnly: expLineId, expMediaPrompt, htmlAnimation: false });
         clefAnswer = await this._model
           .ask(edit, { step: 'effects', call: 'effects_clef', effort: 'low', prompt: targetedPrompt, timeoutMs: MODEL_CALL_TIMEOUT_MS })
           .then((text): string | null => text, (): string | null => null);
@@ -593,11 +784,7 @@ export class AiVideoEditFlowService {
       const candidatesLog = new CandidatesLog();
       const merged = clefItems ? mergeEffects(plain, clefItems, built.spans, built.context, built.mood, transcriptText, candidatesLog) : null;
       const withPictures = registry.allowed.has('icon') ? (merged?.merged ?? plain) : dropPictures(merged?.merged ?? plain, candidatesLog);
-      const kept = htmlAnimation
-        ? merged
-          ? withPictures
-          : sanitizeHtmlAnimations(withPictures, built.context, candidatesLog)
-        : dropHtmlAnimations(withPictures, candidatesLog);
+      const kept = dropHtmlAnimations(withPictures, candidatesLog);
       const problems = checkEffects(kept, built.context, candidatesLog);
       await this._stages.put({
         editId,
@@ -693,9 +880,8 @@ export class AiVideoEditFlowService {
       if (!inputs) {
         throw ApplicationFailure.nonRetryable('The plan inputs are missing', 'ai_edit_plan_inputs_missing');
       }
-      const effects = ((await this._stages.find(editId, 'plan_effects', ''))?.answer as { effects?: EffectItem[] } | null | undefined)?.effects;
       const outputMs = inputs.output_ms;
-      const jobs = htmlAnimationJobs(effects, outputMs / 1000);
+      const jobs = await this.resolvedHtmlAnimationJobs(editId, outputMs);
       if (!jobs.length) {
         return keep(empty, 'html_animations_none', { reason_code: 'no_jobs' });
       }
@@ -936,8 +1122,7 @@ export class AiVideoEditFlowService {
       });
       const excludedMs: Array<[number, number]> = [];
       if (htmlAnimation) {
-        const effects = ((await this._stages.find(editId, 'plan_effects', ''))?.answer as { effects?: EffectItem[] } | null | undefined)?.effects;
-        for (const job of htmlAnimationJobs(effects, inputs.output_ms / 1000)) {
+        for (const job of await this.resolvedHtmlAnimationJobs(editId, inputs.output_ms)) {
           excludedMs.push([pyRound(job.start * 1000), pyRound(job.end * 1000)]);
         }
       }

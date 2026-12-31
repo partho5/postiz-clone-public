@@ -19,8 +19,6 @@ import {
   effectsOutputEffectId,
   effectsPrompt,
   effectsRules,
-  htmlAnimationOutputFields,
-  htmlAnimationPromptBlock,
 } from './ai.edit.effects.prompts';
 import { PICTURE_GUIDE_EXP, SECTION_HEAD_EXP, effectsPromptExp, effectsRulesExp } from './ai.edit.effects.prompts.exp';
 import { CandidatesLog } from '../trace/ai.edit.candidates';
@@ -37,7 +35,7 @@ const pairOk = (a: unknown, b: unknown) => PAIRS_OK.some(([x, y]) => (a === x &&
 // HTML canvas animation bounds (separate from CONTENT / isContent, which remain strictly icon | animated_clip).
 export const HTML_ANIMATION_ID = 'html_animation';
 export const HTML_ANIMATION_MIN_S = 2.0;
-export const HTML_ANIMATION_MAX_S = 5.0;
+export const HTML_ANIMATION_MAX_S = 6.0;
 
 // One effect of an answer: the fields the sim reads; the model's other fields are kept as they came.
 export interface EffectItem {
@@ -95,8 +93,10 @@ export interface EffectsInput {
   expMediaPrompt?: boolean;
   // Experimental flag (AI_EDIT_EXP_EFFECTS_LINE_ID=1): ask for `line_id` instead of echoing `script_reference`.
   lineIdOnly?: boolean;
-  // Heavy + switch + capability gate: include §3C html_animation instructions (defaults to registry.allowed.has('html_animation')).
+  // Deprecated/ignored in Effects prompt building: HTML animations are planned before Effects.
   htmlAnimation?: boolean;
+  // Pre-decided HTML canvas animation windows [start, end] on the output timeline (seconds).
+  htmlAnimationWindows?: ReadonlyArray<readonly [number, number]>;
 }
 
 // The facts the prompt, the merge and the check share (sim: run.py ACTIVITY, NO_PICTURE, ALLOWED).
@@ -131,6 +131,11 @@ export const layoutOf = (eventlog: EventLogFile, words: SubtitleWord[]): Layout 
   }
 };
 
+const validHtmlWindows = (windows?: ReadonlyArray<readonly [number, number]>): Array<[number, number]> =>
+  (windows ?? [])
+    .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a)
+    .map(([a, b]): [number, number] => [a, b]);
+
 // sim: run.py:gate_still_stretches: [a, b] seconds of every still stretch by the same definition as the gate (the real slide changes, strokes,
 // pulses, board shows and hides and the jump cuts' punches, with no effect yet). A pause between two strokes of one drawing is a still stretch
 // here, as it is to the gate. Falls back to ACTIVITY alone when the layout cannot be read. `limitS`: the level's still limit.
@@ -140,10 +145,22 @@ export const gateStillStretches = (
   tm: TimeMap,
   act: readonly (readonly [number, number, string])[],
   durS: number,
-  limitS: number
+  limitS: number,
+  htmlAnimationWindows: ReadonlyArray<readonly [number, number]> = []
 ): Array<[number, number]> =>
   layout
-    ? idleStretches(layout, [], punchTimes(cuts, tm), limitS).map(([a, b]): [number, number] => [a / 1000, b / 1000])
+    ? idleStretches(
+        layout,
+        validHtmlWindows(htmlAnimationWindows).map(([a, b]) => ({
+          id: 'ha',
+          effect: HTML_ANIMATION_ID,
+          layer: 'video',
+          start_ms: Math.round(a * 1000),
+          end_ms: Math.round(b * 1000),
+        })),
+        punchTimes(cuts, tm),
+        limitS
+      ).map(([a, b]): [number, number] => [a / 1000, b / 1000])
     : stillStretches(act, durS, limitS);
 
 // sim: run.py:moment_rows: the SPEAKER MOMENTS section's lines and spans from the video profile (hints only), or empty without a profile or
@@ -223,13 +240,20 @@ export const buildEffectsPrompts = (input: EffectsInput): EffectsPrompts => {
   const { registry } = input;
   const exp = input.expMediaPrompt === true;
   const pictures = registry.allowed.has('icon');
-  const htmlAnimation = input.htmlAnimation ?? registry.allowed.has(HTML_ANIMATION_ID);
-  const activity = activityRows(input.eventlog);
+  const htmlWindows = validHtmlWindows(input.htmlAnimationWindows);
+  const baseActivity = activityRows(input.eventlog);
+  const activity: ActivityRow[] = htmlWindows.length
+    ? [...baseActivity, ...htmlWindows.map(([a, b]): ActivityRow => [a, b, 'html animation'])].sort((x, y) => x[0] - y[0] || x[1] - y[1])
+    : baseActivity;
   const layout = layoutOf(input.eventlog, input.words);
-  const noPicture = pictures ? noPictureOf(layout) : [];
+  const baseNoPicture = pictures ? noPictureOf(layout) : [];
+  const noPicture: Array<[number, number]> =
+    pictures && htmlWindows.length
+      ? [...baseNoPicture, ...htmlWindows.map(([a, b]): [number, number] => [a, b])].sort((x, y) => x[0] - y[0] || x[1] - y[1])
+      : baseNoPicture;
   const durationS = input.eventlog.video.duration_ms / 1000; // sim: common.video_facts()[0] / 1000
   const limitS = registry.stillLimitS;
-  const stretches = gateStillStretches(layout, input.cuts, input.tm, activity, durationS, limitS);
+  const stretches = gateStillStretches(layout, input.cuts, input.tm, activity, durationS, limitS, htmlWindows);
   const pictureNames = exp && pictures ? PICTURE_GUIDE_EXP : PICTURE_NAMES;
   const pics = Object.entries(CONTENT)
     .map(([kind, c], n) => `${n + 1}. ${pictureNames[kind].name}\n${pictureNames[kind].guide}\nAllowed effect_id:\n  - ${kind} (${formatG(c.minS)} to ${formatG(c.maxS)} s, at most ${c.maxPerVideo} per video, ${formatG(c.gapS)} s apart): ${c.describe}`)
@@ -258,7 +282,8 @@ export const buildEffectsPrompts = (input: EffectsInput): EffectsPrompts => {
     pics,
     noPicture: noPictureTextValue,
     lineIdOnly: input.lineIdOnly === true,
-    htmlAnimation,
+    htmlAnimation: false,
+    htmlAnimationCount: htmlWindows.length,
   });
   const moments = momentRows(input.clef);
   const mood = pictures ? knownMoodSection('icon or animated clip', input.clef, input.moodToText) : '';
@@ -276,7 +301,7 @@ export const buildEffectsPrompts = (input: EffectsInput): EffectsPrompts => {
     moodText: mood,
     momentLines: moments.lines,
     transcriptText,
-    htmlAnimation,
+    htmlAnimation: false,
   };
 };
 
@@ -318,7 +343,6 @@ export const buildTargetedClefPrompt = (
   opts: { lineIdOnly?: boolean; expMediaPrompt?: boolean; htmlAnimation?: boolean } = {}
 ): string => {
   const pictures = !!built.mood && built.context.registry.allowed.has('icon');
-  const htmlAnimation = opts.htmlAnimation ?? built.htmlAnimation === true;
   const lines = (built.transcriptText ?? '').split(/\r?\n/).filter((l) => l.trim().length > 0);
   const relevantLines = pictures
     ? lines
@@ -336,15 +360,13 @@ export const buildTargetedClefPrompt = (
   const refField = opts.lineIdOnly
     ? `    "line_id": "<the transcript line id it belongs to, e.g. s12>",`
     : `    "script_reference": "<the full transcript line it belongs to, copied as is>",`;
-  const effectId = effectsOutputEffectId(pictures, htmlAnimation);
+  const effectId = effectsOutputEffectId(pictures);
   const visual = pictures
     ? `    "visual": "<icon or animated_clip: 2 to 4 plain English search words naming the picture; otherwise null>",\n`
     : '';
-  const htmlFields = htmlAnimationOutputFields(htmlAnimation);
   const picturesBlock = pictures
     ? `\nPICTURES (only when the known mood fits, outside ACTIVITY and NO PICTURE):\n${built.pics ?? ''}\n\nNO PICTURE:\n${built.noPicture ?? '- none'}\n`
     : '';
-  const htmlBlock = htmlAnimation ? `\n${htmlAnimationPromptBlock(opts.lineIdOnly === true)}\n` : '';
   const moodBlock = built.moodText ? `\n${built.moodText}\n` : '';
   const momentHead = opts.expMediaPrompt ? SECTION_HEAD_EXP : SECTION_HEAD;
   const momentsBlock = built.momentLines?.length ? `\n${momentHead}\n${built.momentLines.join('\n')}\n` : '';
@@ -352,7 +374,7 @@ export const buildTargetedClefPrompt = (
 Do NOT re-plan the whole video. Do NOT repeat any effect starting within 1.0 s of an ALREADY PLANNED item (unless f_step_aside/f_dodge paired with v_spotlight). Return {"effects": []} if nothing worth adding exists.
 
 ${built.menu ?? ''}
-${picturesBlock}${htmlBlock}${moodBlock}${momentsBlock}
+${picturesBlock}${moodBlock}${momentsBlock}
 ALREADY PLANNED (keep these; do not duplicate):
 ${planned}
 
@@ -370,7 +392,7 @@ ${refField}
     "anchor": "<the word or 2-3 words in that line where it should appear, copied letter for letter from the line>",
     "start": 5.2,
     "end": 6.0,
-${visual}${htmlFields}    "reason": "<one short line>"
+${visual}    "reason": "<one short line>"
   }
 ]}`.trim();
 };

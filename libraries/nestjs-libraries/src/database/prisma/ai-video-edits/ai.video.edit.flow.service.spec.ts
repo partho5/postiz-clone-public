@@ -529,6 +529,208 @@ describe('ai.video-editing flow v2: workflow steps', () => {
     });
   });
 
+  describe('planHtmlAnimationDecision', () => {
+    const decisionRow = (h: ReturnType<typeof build>) => h.rows.find((r) => r.stage === 'plan_html_animation_decision');
+    const gateOnRequest = {
+      activity_map: [],
+      facecam_track: [],
+      switches: { html_animations: true },
+      capabilities: { effects: ['html_animation', 'tr_whip'] },
+    };
+    const withInputs = (h: ReturnType<typeof build>, outputMs = 30_000) => {
+      h.rows.push({
+        editId: EDIT,
+        stage: 'plan_inputs',
+        taskId: '',
+        request: {},
+        answer: {
+          source_ms: outputMs,
+          output_ms: outputMs,
+          cuts: [],
+          sub: {
+            words: [
+              { text: 'First', startMs: 200, endMs: 600, type: 'word' },
+              { text: 'Compare', startMs: 4000, endMs: 4500, type: 'word' },
+              { text: 'two', startMs: 4600, endMs: 4900, type: 'word' },
+              { text: 'paths', startMs: 5000, endMs: 5500, type: 'word' },
+            ],
+            segments: [],
+          },
+          eventlog: {
+            video: { duration_ms: outputMs, width: 1080, height: 1920 },
+            activity_map: [{ start_ms: 12000, end_ms: 14000, type: 'slide_change' }],
+            facecam_track: [],
+          },
+          clef: null,
+        },
+      });
+    };
+
+    it('calls Haiku at medium effort and logs Option B decision slots (kept + dropped)', async () => {
+      const h = build({
+        level: 'heavy',
+        request: gateOnRequest,
+        answer: JSON.stringify([
+          { time_range: '0.20-3.20s', animation: 'Too early intro graphic' },
+          { time_range: '4.00-7.00s', animation: 'Split comparison of two paths' },
+          { time_range: '12.50-15.50s', animation: 'Chart overlapping slide change' },
+        ]),
+      });
+      withInputs(h);
+
+      await h.service.planHtmlAnimationDecision(EDIT);
+
+      expect(h.model.ask).toHaveBeenCalledTimes(1);
+      expect(h.model.ask.mock.calls[0][1]).toMatchObject({
+        step: 'html_animation_decision',
+        call: 'html_animation_decision',
+        effort: 'medium',
+        timeoutMs: 300_000,
+        prompt: expect.stringContaining('WORD TIMESTAMPS'),
+      });
+      expect(h.model.ask.mock.calls[0][1].provider).toBeUndefined();
+
+      const stored = decisionRow(h)!.answer;
+      expect(stored.rawCount).toBe(3);
+      expect(stored.jobs).toEqual([
+        {
+          index: 1,
+          start: 4,
+          end: 7,
+          duration_s: 3,
+          creative_direction: 'Split comparison of two paths',
+          reason: 'html_animation',
+        },
+      ]);
+      expect(stored.slots).toEqual([
+        {
+          time_range: '0.20-3.20s',
+          animation: 'Too early intro graphic',
+          start: 0.2,
+          end: 3.2,
+          duration_s: 3,
+          status: 'dropped',
+          reason_code: 'first_second_guard',
+        },
+        {
+          time_range: '4.00-7.00s',
+          animation: 'Split comparison of two paths',
+          start: 4,
+          end: 7,
+          duration_s: 3,
+          status: 'kept',
+          reason_code: null,
+        },
+        {
+          time_range: '12.50-15.50s',
+          animation: 'Chart overlapping slide change',
+          start: 12.5,
+          end: 15.5,
+          duration_s: 3,
+          status: 'dropped',
+          reason_code: 'on_activity',
+        },
+      ]);
+
+      const decision = decisionOf(h, 'html_animation_decision', 'html_animation_decision');
+      expect(decision.kind).toBe('decision');
+      expect(decision.payload).toMatchObject({
+        decision: 'html_animation_decision',
+        requested: 3,
+        kept: 1,
+        dropped: 2,
+        slots: stored.slots,
+      });
+
+      const empty = build({ level: 'heavy', request: gateOnRequest, answer: '[]' });
+      withInputs(empty);
+      await empty.service.planHtmlAnimationDecision(EDIT);
+      expect(decisionRow(empty)!.answer).toEqual({ jobs: [], slots: [], rawCount: 0 });
+      expect(decisionOf(empty, 'html_animation_decision', 'html_animation_decision_none').payload).toMatchObject({
+        decision: 'html_animation_decision_none',
+        requested: 0,
+        kept: 0,
+        dropped: 0,
+        slots: [],
+      });
+    });
+
+    it('stores empty decision and traces disabled when gate is off', async () => {
+      for (const opts of [
+        { level: 'standard', request: gateOnRequest },
+        { level: 'heavy', request: { ...gateOnRequest, switches: { html_animations: false } } },
+        { level: 'heavy', request: { ...gateOnRequest, capabilities: { effects: ['tr_whip'] } } },
+      ]) {
+        const off = build(opts);
+        await off.service.planHtmlAnimationDecision(EDIT);
+
+        expect(off.model.ask).not.toHaveBeenCalled();
+        expect(decisionRow(off)!.answer).toEqual({ jobs: [], slots: [], rawCount: 0 });
+        expect(decisionOf(off, 'html_animation_decision', 'html_animation_decision_off').payload).toMatchObject({
+          decision: 'html_animation_decision_off',
+          reason_code: 'disabled',
+          requested: 0,
+          kept: 0,
+          dropped: 0,
+          slots: [],
+        });
+      }
+    });
+
+    it('fails open on model error or invalid JSON without aborting the edit', async () => {
+      const rateLimit = Object.assign(new Error('rate limited'), { name: 'RateLimitError' });
+      const errH = build({ level: 'heavy', request: gateOnRequest, answer: rateLimit });
+      withInputs(errH);
+
+      await expect(errH.service.planHtmlAnimationDecision(EDIT)).resolves.toBeUndefined();
+      expect(decisionRow(errH)!.answer).toEqual({ jobs: [], slots: [], rawCount: 0 });
+      expect(decisionOf(errH, 'html_animation_decision', 'html_animation_decision_failed').payload).toMatchObject({
+        decision: 'html_animation_decision_failed',
+        reason_code: 'model_error',
+        error_class: 'RateLimitError',
+        requested: 0,
+        kept: 0,
+        dropped: 0,
+        slots: [],
+      });
+
+      const badH = build({ level: 'heavy', request: gateOnRequest, answer: 'Sorry, not JSON.' });
+      withInputs(badH);
+
+      await expect(badH.service.planHtmlAnimationDecision(EDIT)).resolves.toBeUndefined();
+      expect(decisionRow(badH)!.answer).toEqual({ jobs: [], slots: [], rawCount: 0 });
+      expect(decisionOf(badH, 'html_animation_decision', 'html_animation_decision_failed').payload).toMatchObject({
+        decision: 'html_animation_decision_failed',
+        reason_code: 'bad_shape',
+        error_class: 'AnswerError',
+        requested: 0,
+        kept: 0,
+        dropped: 0,
+        slots: [],
+      });
+    });
+
+    it('is idempotent on repeat and fails without retry when plan_inputs is missing', async () => {
+      const h = build({
+        level: 'heavy',
+        request: gateOnRequest,
+        answer: JSON.stringify([{ time_range: '4.00-7.00s', animation: 'Flow diagram' }]),
+      });
+      withInputs(h);
+
+      await h.service.planHtmlAnimationDecision(EDIT);
+      await h.service.planHtmlAnimationDecision(EDIT);
+
+      expect(h.model.ask).toHaveBeenCalledTimes(1);
+
+      const missing = build({ level: 'heavy', request: gateOnRequest });
+      await expect(missing.service.planHtmlAnimationDecision(EDIT)).rejects.toMatchObject({
+        nonRetryable: true,
+        type: 'ai_edit_plan_inputs_missing',
+      });
+    });
+  });
+
   describe('planText', () => {
     const planFixture = (run: string) => JSON.parse(readFileSync(join(__dirname, `../../../ai-video-edit/v2/plan/__fixtures__/trimmed-${run}.json`), 'utf8'));
     const textFixture = (run: string) => JSON.parse(readFileSync(join(__dirname, `../../../ai-video-edit/v2/text/__fixtures__/text-${run}.json`), 'utf8'));
@@ -618,6 +820,30 @@ describe('ai.video-editing flow v2: workflow steps', () => {
 
     it('fails without a retry when the plan inputs are missing', async () => {
       await expect(build().service.planText(EDIT)).rejects.toMatchObject({ nonRetryable: true, type: 'ai_edit_plan_inputs_missing' });
+    });
+
+    it('threads decided htmlAnimationWindows into buildTextPrompt when gate is on', async () => {
+      const h = build({
+        level: 'heavy',
+        request: { switches: { html_animations: true }, capabilities: { effects: ['html_animation'] } },
+        answer: '{"overlays": []}',
+      });
+      withInputs(h, 'newest');
+      h.rows.push({
+        editId: EDIT,
+        stage: 'plan_html_animation_decision',
+        taskId: '',
+        request: {},
+        answer: {
+          jobs: [{ index: 0, start: 4, end: 7, duration_s: 3, creative_direction: 'Flow diagram' }],
+          slots: [],
+          rawCount: 1,
+        },
+      });
+
+      await h.service.planText(EDIT);
+
+      expect(h.model.ask.mock.calls[0][1].prompt).toContain('4-7');
     });
   });
 
@@ -780,7 +1006,7 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       expect(stripped).toEqual([{ effect_id: 'html_animation', start: 4, end: 7, duration_s: 3 }]);
     });
 
-    it('threads htmlAnimation gate in planEffects, strips creative_direction from traces, and drops html_animation when disabled', async () => {
+    it('threads decided htmlAnimationWindows into planEffects, strips creative_direction from traces, and drops stray html_animation', async () => {
       const secretDirection = 'Unique bedtime scene marker';
       const answer = JSON.stringify({
         effects: [
@@ -804,11 +1030,26 @@ describe('ai.video-editing flow v2: workflow steps', () => {
         answer,
       });
       withInputs(on, 'newest', false);
+      on.rows.push({
+        editId: EDIT,
+        stage: 'plan_html_animation_decision',
+        taskId: '',
+        request: {},
+        answer: {
+          jobs: [{ index: 0, start: 4, end: 6, duration_s: 2, creative_direction: secretDirection }],
+          slots: [],
+          rawCount: 1,
+        },
+      });
       await on.service.planEffects(EDIT);
-      expect(on.model.ask.mock.calls[0][1].prompt).toContain('HTML CANVAS ANIMATIONS');
+      const sentPrompt = on.model.ask.mock.calls[0][1].prompt as string;
+      expect(sentPrompt).not.toContain('HTML CANVAS ANIMATIONS');
+      expect(sentPrompt).toContain('- 4-6 s: html animation');
+      expect(sentPrompt).toContain('- no picture: 4.0-6.0 s');
       const onEffects = (effectsRow(on)!.answer as any).effects;
-      expect(onEffects).toHaveLength(2);
-      expect(onEffects[0]).toMatchObject({ effect_id: 'html_animation', start: 4, end: 6, duration_s: 2, creative_direction: secretDirection });
+      expect(onEffects.map((e: any) => e.effect_id)).toEqual(['tr_whip']);
+      const onCandidates = traced(on).find((t: any) => t.payload?.decision === 'candidates')?.payload?.rows ?? [];
+      expect(onCandidates.some((r: any) => r.candidates?.[0]?.reason === 'html_animation_disabled')).toBe(true);
       expect(JSON.stringify(traced(on))).not.toContain(secretDirection);
 
       const off = build({
@@ -819,6 +1060,7 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       withInputs(off, 'newest', false);
       await off.service.planEffects(EDIT);
       expect(off.model.ask.mock.calls[0][1].prompt).not.toContain('HTML CANVAS ANIMATIONS');
+      expect(off.model.ask.mock.calls[0][1].prompt).not.toContain('html animation');
       expect((effectsRow(off)!.answer as any).effects.map((e: any) => e.effect_id)).toEqual(['tr_whip']);
       expect(traced(off)).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ decision: 'effects', pictures_dropped: 0 }) }));
       const offCandidates = traced(off).find((t: any) => t.payload?.decision === 'candidates')?.payload?.rows ?? [];
@@ -1087,6 +1329,55 @@ describe('ai.video-editing flow v2: workflow steps', () => {
               reason_code: 'excluded_by_html_animation',
               html_animation_excluded_count: f.chunks.length,
             }),
+          })
+        );
+      });
+
+      it('excludes candidate chunks overlapping plan_html_animation_decision without reading plan_effects', async () => {
+        const f = brollFixture('reference');
+        const target = f.chunks[1];
+        const secretDirection = 'SECRET_DECISION_DIRECTION_DO_NOT_TRACE';
+        const h = build({
+          level: 'heavy',
+          request: { activity_map: [], facecam_track: [], capabilities: { effects: ['html_animation'] } },
+          answer: '{"chunks": [], "choices": []}',
+        });
+        withInputs(h, 'reference');
+        h.rows.push({
+          editId: EDIT,
+          stage: 'plan_html_animation_decision',
+          taskId: '',
+          request: {},
+          answer: {
+            jobs: [
+              {
+                index: 0,
+                start: (target.start_ms + 500) / 1000,
+                end: (target.start_ms + 3000) / 1000,
+                duration_s: 2.5,
+                creative_direction: secretDirection,
+              },
+            ],
+            slots: [],
+            rawCount: 1,
+          },
+        });
+
+        await h.service.planBrollCall(EDIT);
+
+        expect(h.stages.find.mock.calls.some((c: any[]) => c[1] === 'plan_effects')).toBe(false);
+        const sentPrompt = h.model.ask.mock.calls[0][1].prompt as string;
+        expect(sentPrompt).not.toContain(`\n${target.id} [`);
+        expect(sentPrompt).toContain(`\n${f.chunks[0].id} [`);
+        expect(sentPrompt).not.toContain(secretDirection);
+        expect(brollRow(h)!.answer.chunks.map((c: any) => c.id)).toEqual(
+          f.chunks.filter((c: any) => c.id !== target.id).map((c: any) => c.id)
+        );
+        expect(traced(h)).toContainEqual(
+          expect.objectContaining({
+            step: 'broll',
+            kind: 'decision',
+            payload: expect.objectContaining({ decision: 'broll_choices', html_animation_excluded_count: 1 }),
           })
         );
       });
@@ -1793,7 +2084,7 @@ if (!window.__MANUAL_RENDER__) { requestAnimationFrame(() => renderFrame(1)); }
       for (const anim of summary.animations) {
         expect(anim.reason).toBe('html_animation');
         expect(anim.end_ms - anim.start_ms).toBeGreaterThanOrEqual(2000);
-        expect(anim.end_ms - anim.start_ms).toBeLessThanOrEqual(5000);
+        expect(anim.end_ms - anim.start_ms).toBeLessThanOrEqual(6000);
       }
       const serialized = JSON.stringify({ summary, row: stageRow(h), traces: traced(h) });
       for (const forbidden of [secretDir1, secretDir2, secretRef, 'QUOTE_REASON_1', 'QUOTE_REASON_2', '<!doctype html>']) {
@@ -1868,17 +2159,17 @@ if (!window.__MANUAL_RENDER__) { requestAnimationFrame(() => renderFrame(1)); }
       expect(h.assets!.saveHtmlAnimation).toHaveBeenCalledTimes(2);
     });
 
-    it('clamps rounded windows to [2000, 5000] and skips Muse when EditAssetsService is unavailable', async () => {
+    it('clamps rounded windows to [2000, 6000] and skips Muse when EditAssetsService is unavailable', async () => {
       const rounded = build({ level: 'heavy', request: gateOnRequest, askImpl: async () => validHtml('round') });
       seed(rounded, [
         { effect_id: 'html_animation', start: 0.1006, duration_s: 2.0, creative_direction: 'Min edge' },
-        { effect_id: 'html_animation', start: 5.1004, duration_s: 5.0, creative_direction: 'Max edge' },
+        { effect_id: 'html_animation', start: 5.1004, duration_s: 6.0, creative_direction: 'Max edge' },
       ], 20_000);
       const roundSummary = await rounded.service.planHtmlAnimations(EDIT);
       expect(roundSummary.placed).toBe(2);
       for (const anim of roundSummary.animations) {
         expect(anim.end_ms - anim.start_ms).toBeGreaterThanOrEqual(2000);
-        expect(anim.end_ms - anim.start_ms).toBeLessThanOrEqual(5000);
+        expect(anim.end_ms - anim.start_ms).toBeLessThanOrEqual(6000);
       }
 
       const noAssets = build({ level: 'heavy', request: gateOnRequest, assets: null });
@@ -1886,6 +2177,49 @@ if (!window.__MANUAL_RENDER__) { requestAnimationFrame(() => renderFrame(1)); }
       await expect(noAssets.service.planHtmlAnimations(EDIT)).resolves.toEqual({ animations: [], requested: 1, placed: 0, retried: 0, dropped: 1 });
       expect(noAssets.model.ask).not.toHaveBeenCalled();
       expect(decisionOf(noAssets, 'html_animation', 'html_animations_skipped').payload.reason_code).toBe('assets_service_unavailable');
+    });
+
+    it('reads jobs from plan_html_animation_decision when present without reading plan_effects', async () => {
+      const html = validHtml('from-decision');
+      const h = build({
+        level: 'heavy',
+        request: gateOnRequest,
+        askImpl: async () => html,
+      });
+      h.rows.push({
+        editId: EDIT,
+        stage: 'plan_inputs',
+        taskId: '',
+        request: {},
+        answer: {
+          source_ms: 30_000,
+          output_ms: 30_000,
+          cuts: [],
+          sub: { words: [], segments: [] },
+          eventlog: { video: { duration_ms: 30_000, width: 1080, height: 1920 }, activity_map: [], facecam_track: [] },
+          clef: null,
+        },
+      });
+      h.rows.push({
+        editId: EDIT,
+        stage: 'plan_html_animation_decision',
+        taskId: '',
+        request: {},
+        answer: {
+          jobs: [{ index: 0, start: 4, end: 7, duration_s: 3, creative_direction: 'Decided diagram' }],
+          slots: [],
+          rawCount: 1,
+        },
+      });
+
+      const summary = await h.service.planHtmlAnimations(EDIT);
+
+      expect(h.stages.find.mock.calls.some((c: any[]) => c[1] === 'plan_effects')).toBe(false);
+      expect(summary).toMatchObject({ requested: 1, placed: 1, retried: 0, dropped: 0 });
+      expect(summary.animations).toHaveLength(1);
+      expect(summary.animations[0]).toMatchObject({ start_ms: 4000, end_ms: 7000, native_duration_ms: 3000, reason: 'html_animation' });
+      expect(h.model.ask).toHaveBeenCalledTimes(1);
+      expect(h.model.ask.mock.calls[0][1].prompt).toContain('Decided diagram');
     });
   });
 

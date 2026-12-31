@@ -366,18 +366,18 @@ describe('placeHtmlAnimations & PlanBuild integration', () => {
       makeAnim({ assetId: 'ha_inverted', start_ms: 3000, end_ms: 3000, native_duration_ms: 2000 }),
       makeAnim({ assetId: 'ha_negative', start_ms: -100, end_ms: 2000, native_duration_ms: 2100 }),
       makeAnim({ assetId: 'ha_too_short', start_ms: 9000, end_ms: 10999, native_duration_ms: 1999 }),
-      makeAnim({ assetId: 'ha_too_long', start_ms: 9000, end_ms: 14001, native_duration_ms: 5001 }),
+      makeAnim({ assetId: 'ha_too_long', start_ms: 9000, end_ms: 15001, native_duration_ms: 6001 }),
       makeAnim({ assetId: 'ha_bad_width', start_ms: 9000, end_ms: 12000, native_duration_ms: 3000, width: 0 }),
       makeAnim({ assetId: 'ha_non_finite', start_ms: Number.NaN, end_ms: 4000, native_duration_ms: 4000 }),
       makeAnim({ assetId: 'ha_first', start_ms: 2000, end_ms: 5000, native_duration_ms: 3000 }),
       makeAnim({ assetId: 'ha_overlap', start_ms: 4999, end_ms: 7500, native_duration_ms: 2501 }),
-      makeAnim({ assetId: 'ha_max_ok', start_ms: 10000, end_ms: 15000, native_duration_ms: 5000 }),
+      makeAnim({ assetId: 'ha_max_ok', start_ms: 10000, end_ms: 16000, native_duration_ms: 6000 }),
     ]);
 
     expect(ctx.items.map((i) => [i.id, i.params.asset, i.start_ms, i.end_ms])).toEqual([
       ['e1', 'ha_first', 2000, 5000],
       ['e2', 'ha_second', 5000, 8000],
-      ['e3', 'ha_max_ok', 10000, 15000],
+      ['e3', 'ha_max_ok', 10000, 16000],
     ]);
     expect(assetList().map((a) => a.id)).toEqual(['ha_first', 'ha_second', 'ha_max_ok']);
   });

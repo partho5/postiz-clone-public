@@ -1,18 +1,24 @@
 import { MAX_HTML_BYTES } from '../../assets/edit.asset.files';
 import { EffectItem } from '../effects/ai.edit.effects';
+import { ActivityRow } from '../plan/ai.edit.abridge';
+import { SubtitleWord } from '../plan/ai.edit.transcript';
+import { AnswerError } from '../py/answer';
 import {
   HTML_ANIM_DEFAULT_FADE_MS,
+  HTML_ANIM_FIRST_FREE_S,
   HTML_ANIM_FPS,
   HTML_ANIM_HEIGHT,
   HTML_ANIM_MAX_DURATION_S,
   HTML_ANIM_MAX_PER_VIDEO,
   HTML_ANIM_MIN_DURATION_S,
   HTML_ANIM_WIDTH,
+  buildHtmlAnimationDecisionPrompt,
   buildHtmlAnimationPrompt,
   extractHtml,
   hashHtml,
   htmlAnimAssetId,
   htmlAnimationJobs,
+  parseHtmlAnimationDecisions,
   validateAnimationHtml,
 } from './ai.edit.html.animation';
 
@@ -71,8 +77,9 @@ describe('ai.edit.html.animation (Phase 3.1)', () => {
     expect(HTML_ANIM_HEIGHT).toBe(720);
     expect(HTML_ANIM_FPS).toBe(30);
     expect(HTML_ANIM_MIN_DURATION_S).toBe(2.0);
-    expect(HTML_ANIM_MAX_DURATION_S).toBe(5.0);
+    expect(HTML_ANIM_MAX_DURATION_S).toBe(6.0);
     expect(HTML_ANIM_DEFAULT_FADE_MS).toBe(150);
+    expect(HTML_ANIM_FIRST_FREE_S).toBe(1.0);
     expect(HTML_ANIM_MAX_PER_VIDEO).toBe(18);
   });
 
@@ -338,14 +345,14 @@ const x = 1;`,
   });
 
   describe('htmlAnimationJobs', () => {
-    it('filters, clamps to [2.0, 5.0], bounds to [0, durationS], sorts, and drops overlaps', () => {
+    it('filters, clamps to [2.0, 6.0], bounds to [0, durationS], sorts, and drops overlaps', () => {
       const effects: EffectItem[] = [
         { effect_id: 'icon', start: 1, duration_s: 2, creative_direction: 'not an html anim' },
         {
           effect_id: 'html_animation',
           start: 10,
           duration_s: 8,
-          creative_direction: '  Too long gets clamped to 5  ',
+          creative_direction: '  Too long gets clamped to 6  ',
           reason: ' Explain growth ',
           anchor: 'revenue doubled',
           script_reference: 's4 [10.0-14.0]: our revenue doubled',
@@ -398,9 +405,9 @@ const x = 1;`,
         {
           index: 1,
           start: 10,
-          end: 15,
-          duration_s: 5,
-          creative_direction: 'Too long gets clamped to 5',
+          end: 16,
+          duration_s: 6,
+          creative_direction: 'Too long gets clamped to 6',
           reason: 'Explain growth',
           anchor: 'revenue doubled',
           script_reference: 's4 [10.0-14.0]: our revenue doubled',
@@ -427,6 +434,279 @@ const x = 1;`,
       expect(jobs).toHaveLength(HTML_ANIM_MAX_PER_VIDEO);
       expect(jobs[0].start).toBe(0);
       expect(jobs[jobs.length - 1].start).toBe((HTML_ANIM_MAX_PER_VIDEO - 1) * 3);
+    });
+  });
+
+  describe('buildHtmlAnimationDecisionPrompt', () => {
+    it('formats clarity-first instructions, spoken word timestamps, duration, and activity', () => {
+      const words: SubtitleWord[] = [
+        { text: 'What', startMs: 1380, endMs: 1500, type: 'word' },
+        { text: ' ', startMs: 1500, endMs: 1800, type: 'spacing' },
+        { text: 'causes', startMs: 1800, endMs: 2240 },
+        { text: '[pause]', startMs: 2240, endMs: 2900, type: 'audio_event' },
+        { text: 'bottlenecks?', startMs: 2900, endMs: 3600, type: 'word' },
+      ];
+      const activity: ActivityRow[] = [
+        [9.79, 9.79, 'slide change'],
+        [3.1, 5.2, 'drawing'],
+      ];
+
+      const prompt = buildHtmlAnimationDecisionPrompt({
+        words,
+        activity,
+        durationS: 42.5,
+      });
+
+      expect(prompt).toContain('Each animation should ideally last 2-6 seconds.');
+      expect(prompt).toContain('Suggest 1-3 animations for every 60 seconds of video.');
+      expect(prompt).toContain(
+        'Never start an animation before 1.0 s, and avoid overlapping the busy ACTIVITY times below (slide changes, drawings, or board).'
+      );
+      expect(prompt).toContain('Output format: JSON only (an array of objects; return [] if none):');
+      expect(prompt).toContain('WORD TIMESTAMPS (seconds, video duration 42.50 s):');
+      expect(prompt).toContain('[1.38-1.50s] What');
+      expect(prompt).toContain('[1.80-2.24s] causes');
+      expect(prompt).toContain('[2.90-3.60s] bottlenecks?');
+      expect(prompt).not.toContain('[pause]');
+      expect(prompt).not.toContain('[1.50-1.80s]');
+      expect(prompt).toContain('ACTIVITY (busy times on screen - avoid overlapping these):');
+      expect(prompt).toContain('- 9.79 s: slide change');
+      expect(prompt).toContain('- 3.1-5.2 s: drawing');
+    });
+
+    it('renders "- none" when activity and spoken words are empty', () => {
+      const prompt = buildHtmlAnimationDecisionPrompt({
+        words: [{ text: '...', startMs: 0, endMs: 500, type: 'spacing' }],
+        activity: [],
+        durationS: 15,
+      });
+
+      expect(prompt).toContain('WORD TIMESTAMPS (seconds, video duration 15.00 s):\n- none');
+      expect(prompt).toContain(
+        'ACTIVITY (busy times on screen - avoid overlapping these):\n- none'
+      );
+    });
+  });
+
+  describe('parseHtmlAnimationDecisions', () => {
+    it('parses valid JSON array, markdown fences, surrounding prose, and empty []', () => {
+      const direct = parseHtmlAnimationDecisions(
+        JSON.stringify([
+          {
+            time_range: '11.48-15.32s',
+            animation: 'Pipeline diagram showing queue buildup.',
+          },
+        ]),
+        { durationS: 30, activity: [] }
+      );
+      expect(direct.rawCount).toBe(1);
+      expect(direct.jobs).toEqual([
+        {
+          index: 0,
+          start: 11.48,
+          end: 15.32,
+          duration_s: 3.84,
+          creative_direction: 'Pipeline diagram showing queue buildup.',
+          reason: 'html_animation',
+        },
+      ]);
+      expect(direct.slots).toEqual([
+        {
+          time_range: '11.48-15.32s',
+          animation: 'Pipeline diagram showing queue buildup.',
+          start: 11.48,
+          end: 15.32,
+          duration_s: 3.84,
+          status: 'kept',
+          reason_code: null,
+        },
+      ]);
+
+      const fenced = parseHtmlAnimationDecisions(
+        'Here are the animations:\n```json\n[{"time_range": "2.0-4.5s", "animation": "Bar chart rises"}]\n```\nDone.',
+        { durationS: 20, activity: [] }
+      );
+      expect(fenced.jobs).toHaveLength(1);
+      expect(fenced.jobs[0].start).toBe(2);
+      expect(fenced.jobs[0].end).toBe(4.5);
+
+      const proseWrapped = parseHtmlAnimationDecisions(
+        'Selected moments:\n[{"time_range": "5.0-7.5s", "animation": "Flow arrow"}]\nEnd.',
+        { durationS: 20, activity: [] }
+      );
+      expect(proseWrapped.jobs).toHaveLength(1);
+      expect(proseWrapped.jobs[0].creative_direction).toBe('Flow arrow');
+
+      const empty = parseHtmlAnimationDecisions('```json\n[]\n```', {
+        durationS: 20,
+        activity: [],
+      });
+      expect(empty).toEqual({ jobs: [], slots: [], rawCount: 0 });
+    });
+
+    it.each([
+      ['not json', 'ValueError'],
+      ['{"items": []}', 'TypeError'],
+      ['```json\n{"time_range": "2-4s"}\n```', 'TypeError'],
+      ['[123]', 'TypeError'],
+      ['[null]', 'TypeError'],
+      ['[{"time_range": "2-4s", "animation": "ok"},]', 'ValueError'],
+      ['', 'ValueError'],
+    ])('throws AnswerError for malformed or non-object-array output: %s', (raw, expectedClass) => {
+      try {
+        parseHtmlAnimationDecisions(raw, { durationS: 30, activity: [] });
+        fail('Expected AnswerError');
+      } catch (err) {
+        expect(err).toBeInstanceOf(AnswerError);
+        expect((err as AnswerError).pyClass).toBe(expectedClass);
+      }
+    });
+
+    it('supports spaces, en-dash, em-dash, and optional s on either end of time_range', () => {
+      const res = parseHtmlAnimationDecisions(
+        JSON.stringify([
+          { time_range: '2.00 - 4.25 s', animation: 'Spaces and trailing s' },
+          { time_range: '5.50–8.00s', animation: 'En-dash' },
+          { time_range: '10.0s — 12.5s', animation: 'Em-dash with s on both' },
+          { time_range: '14.0-16.5', animation: 'No s suffix' },
+        ]),
+        { durationS: 30, activity: [] }
+      );
+
+      expect(res.jobs.map((j) => [j.start, j.end, j.duration_s])).toEqual([
+        [2, 4.25, 2.25],
+        [5.5, 8, 2.5],
+        [10, 12.5, 2.5],
+        [14, 16.5, 2.5],
+      ]);
+    });
+
+    it('clamps > 6.0s down to 6.0s and clamps at durationS', () => {
+      const res = parseHtmlAnimationDecisions(
+        JSON.stringify([
+          { time_range: '2.0-11.0s', animation: 'Clamped to 6s max' },
+          { time_range: '27.0-32.0s', animation: 'Clamped to durationS' },
+        ]),
+        { durationS: 30, activity: [] }
+      );
+
+      expect(res.jobs).toEqual([
+        {
+          index: 0,
+          start: 2,
+          end: 8,
+          duration_s: 6,
+          creative_direction: 'Clamped to 6s max',
+          reason: 'html_animation',
+        },
+        {
+          index: 1,
+          start: 27,
+          end: 30,
+          duration_s: 3,
+          creative_direction: 'Clamped to durationS',
+          reason: 'html_animation',
+        },
+      ]);
+    });
+
+    it('drops invalid, guarded, activity-overlapping, and self-overlapping slots while preserving trace slots', () => {
+      const activity: ActivityRow[] = [
+        [12.0, 13.5, 'drawing'],
+        [20.0, 20.0, 'slide change'],
+      ];
+      const entries = [
+        { time_range: '2.0-4.0s', animation: '   ' },
+        { time_range: 'not-a-range', animation: 'Bad time range' },
+        { time_range: '5.0-5.0s', animation: 'Zero length range' },
+        { time_range: '30.0-33.0s', animation: 'Past duration' },
+        { time_range: '-2.0-0.0s', animation: 'Before zero' },
+        { time_range: '0.4-3.4s', animation: 'Starts in first second' },
+        { time_range: '28.5-31.0s', animation: 'Too short after duration clamp' },
+        { time_range: '2.0-3.5s', animation: 'Under 2s minimum' },
+        { time_range: '10.0-12.0s', animation: 'Touches drawing within 0.01s tolerance' },
+        { time_range: '18.0-22.0s', animation: 'Overlaps slide change' },
+        { time_range: '14.0-17.0s', animation: 'Kept later slot' },
+        { time_range: '6.0-9.0s', animation: 'Kept earlier slot' },
+        { time_range: '7.5-10.0s', animation: 'Overlaps earlier kept slot' },
+      ];
+
+      const res = parseHtmlAnimationDecisions(JSON.stringify(entries), {
+        durationS: 30,
+        activity,
+      });
+
+      expect(res.rawCount).toBe(entries.length);
+      expect(res.jobs).toEqual([
+        {
+          index: 11,
+          start: 6,
+          end: 9,
+          duration_s: 3,
+          creative_direction: 'Kept earlier slot',
+          reason: 'html_animation',
+        },
+        {
+          index: 10,
+          start: 14,
+          end: 17,
+          duration_s: 3,
+          creative_direction: 'Kept later slot',
+          reason: 'html_animation',
+        },
+      ]);
+
+      expect(res.slots).toHaveLength(entries.length);
+      expect(res.slots.map((s) => [s.status, s.reason_code])).toEqual([
+        ['dropped', 'empty_animation'],
+        ['dropped', 'invalid_time_range'],
+        ['dropped', 'invalid_time_range'],
+        ['dropped', 'out_of_bounds'],
+        ['dropped', 'out_of_bounds'],
+        ['dropped', 'first_second_guard'],
+        ['dropped', 'too_short'],
+        ['dropped', 'too_short'],
+        ['dropped', 'on_activity'],
+        ['dropped', 'on_activity'],
+        ['kept', null],
+        ['kept', null],
+        ['dropped', 'overlap'],
+      ]);
+      expect(res.slots[5].animation).toBe('Starts in first second');
+      expect(res.slots[8].animation).toBe('Touches drawing within 0.01s tolerance');
+      expect(res.slots[12].animation).toBe('Overlaps earlier kept slot');
+    });
+
+    it('caps kept jobs at HTML_ANIM_MAX_PER_VIDEO and marks extras as over_cap', () => {
+      const entries = Array.from({ length: 20 }, (_, i) => {
+        const start = 1.0 + i * 3.0;
+        const end = start + 2.0;
+        return {
+          time_range: `${start.toFixed(2)}-${end.toFixed(2)}s`,
+          animation: `Animation ${i}`,
+        };
+      });
+
+      const res = parseHtmlAnimationDecisions(JSON.stringify(entries), {
+        durationS: 100,
+        activity: [],
+      });
+
+      expect(res.rawCount).toBe(20);
+      expect(res.jobs).toHaveLength(HTML_ANIM_MAX_PER_VIDEO);
+      expect(res.slots.filter((s) => s.status === 'kept')).toHaveLength(
+        HTML_ANIM_MAX_PER_VIDEO
+      );
+      expect(res.slots[18]).toMatchObject({
+        animation: 'Animation 18',
+        status: 'dropped',
+        reason_code: 'over_cap',
+      });
+      expect(res.slots[19]).toMatchObject({
+        animation: 'Animation 19',
+        status: 'dropped',
+        reason_code: 'over_cap',
+      });
     });
   });
 });

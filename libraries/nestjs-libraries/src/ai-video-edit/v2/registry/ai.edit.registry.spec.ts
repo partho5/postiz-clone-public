@@ -1,5 +1,5 @@
 // TS2-04: the registry mirror and the effect menu against the sim's own output, printed by
-// `to-build/golden/print_effect_menu.py` (run.py: collection_rows, collection_menu, look_groups_text, limits, still_text).
+// `scripts/golden/print_effect_menu.py` (run.py: collection_rows, collection_menu, look_groups_text, limits, still_text).
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
@@ -186,7 +186,7 @@ describe('registry: html_animation gate', () => {
     expect(withDefaultSwitch.allowed.get('html_animation')).toEqual({
       describe: '',
       minS: 2,
-      maxS: 5,
+      maxS: 6,
       maxPerVideo: 18,
       gapS: 0,
     });

@@ -31,6 +31,7 @@ export type TraceStep =
   | 'clef_profile'
   | 'pause_labels'
   | 'plan_request'
+  | 'html_animation_decision'
   | 'text'
   | 'effects'
   | 'html_animation'
