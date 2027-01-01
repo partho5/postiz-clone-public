@@ -1,9 +1,15 @@
 // AI video editing (ai.video-editing): the Clef-omni client with the network stubbed. Covers the request it sends,
 // the answers it reads, a refusal, a timeout and the question limit.
-import { ClefError, ClefOmniClient } from './clef.omni.client';
+import { ClefError, ClefOmniClient, is_advanced_video_emotion_analysis } from './clef.omni.client';
 import { ClefQuestion, MAX_QUESTIONS } from './core/edit.perception';
 
 const question = (id: string): ClefQuestion => ({ id, type: 'noul', instruction: 'x' });
+
+const enabledClient = () => {
+  const client = new ClefOmniClient();
+  client.enabled = true;
+  return client;
+};
 
 const respond = (body: unknown, status = 200) =>
   jest.fn().mockResolvedValue({
@@ -24,8 +30,22 @@ describe('ai.video-editing: ClefOmniClient', () => {
     process.env = saved;
   });
 
-  it('posts the piece and the questions to the model with the bearer token and reads the answers', async () => {
+  it('disables live Clef-omni calls by default via is_advanced_video_emotion_analysis', async () => {
+    expect(is_advanced_video_emotion_analysis).toBe(false);
     const client = new ClefOmniClient();
+    const fetchMock = respond({ result: { answers: { mood: 'calm' } } });
+    client.fetchImpl = fetchMock as any;
+
+    expect(client.isConfigured()).toBe(false);
+    await expect(client.ask(Buffer.from('v'), [question('a')])).rejects.toBeInstanceOf(ClefError);
+    await expect(
+      client.askClip(Buffer.from('clip'), 'state', { q: { type: 'noul', instructions: 'x' } })
+    ).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('posts the piece and the questions to the model with the bearer token and reads the answers', async () => {
+    const client = enabledClient();
     const fetchMock = respond({
       result: { answers: { mood: 'calm', emph_1: 0.7 } },
       success: true,
@@ -50,7 +70,7 @@ describe('ai.video-editing: ClefOmniClient', () => {
   });
 
   it('reads answers given as a list', async () => {
-    const client = new ClefOmniClient();
+    const client = enabledClient();
     client.fetchImpl = respond({
       result: { answers: [{ id: 'a', answer: 1 }, { id: 'b', value: 'x' }] },
     }) as any;
@@ -59,7 +79,7 @@ describe('ai.video-editing: ClefOmniClient', () => {
   });
 
   it('fails with a ClefError on a refusal, a timeout and an answer without answers', async () => {
-    const client = new ClefOmniClient();
+    const client = enabledClient();
     client.fetchImpl = respond({}, 503) as any;
     await expect(client.ask(Buffer.from('v'), [question('a')])).rejects.toBeInstanceOf(
       ClefError
@@ -79,7 +99,7 @@ describe('ai.video-editing: ClefOmniClient', () => {
   });
 
   it('refuses without a call when over 64 questions or unconfigured', async () => {
-    const client = new ClefOmniClient();
+    const client = enabledClient();
     const fetchMock = respond({ result: { answers: {} } });
     client.fetchImpl = fetchMock as any;
 
@@ -95,7 +115,7 @@ describe('ai.video-editing: ClefOmniClient', () => {
   });
   describe('usage', () => {
     it('adds the tokens the response reports, under the provider model id, and answers the same', async () => {
-      const client = new ClefOmniClient();
+      const client = enabledClient();
       client.fetchImpl = respond({
         result: { answers: { mood: 'calm' }, usage: { prompt_tokens: 5400, completion_tokens: 12, total_tokens: 5412 } },
       }) as any;
@@ -108,7 +128,7 @@ describe('ai.video-editing: ClefOmniClient', () => {
     });
 
     it('estimates from the questions and the answers when the response reports no usage', async () => {
-      const client = new ClefOmniClient();
+      const client = enabledClient();
       client.fetchImpl = respond({ result: { answers: { mood: 'calm' } } }) as any;
       const usage: any[] = [];
 
@@ -124,7 +144,7 @@ describe('ai.video-editing: ClefOmniClient', () => {
       ['a call that does not complete', () => jest.fn().mockRejectedValue(new Error('timed out'))],
       ['an answer without answers', () => respond({ result: {} })],
     ])('adds a failed, estimated call for %s and still throws', async (_name, make) => {
-      const client = new ClefOmniClient();
+      const client = enabledClient();
       client.fetchImpl = make() as any;
       const usage: any[] = [];
 
@@ -135,7 +155,7 @@ describe('ai.video-editing: ClefOmniClient', () => {
     });
 
     it('adds nothing for a call it refuses before making it', async () => {
-      const client = new ClefOmniClient();
+      const client = enabledClient();
       client.fetchImpl = respond({ result: { answers: {} } }) as any;
       const usage: any[] = [];
 
@@ -160,7 +180,7 @@ describe('ai.video-editing: ClefOmniClient', () => {
     };
     const clip = (client: ClefOmniClient) => client.askClip(Buffer.from('clip'), { transcript_with_times_in_clip: ['0.0s Hi'] }, questions as any);
     const make = () => {
-      const client = new ClefOmniClient();
+      const client = enabledClient();
       client.sleepImpl = jest.fn().mockResolvedValue(undefined);
       return client;
     };

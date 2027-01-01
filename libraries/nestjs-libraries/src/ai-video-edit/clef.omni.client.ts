@@ -27,6 +27,9 @@ export const CLEF_MODEL = 'clef-omni';
 // The model's id at the provider (Cloudflare Workers AI), as the usage ledger names it.
 export const CLEF_MODEL_ID = `@cf/cloudflare/${CLEF_MODEL}`;
 
+// Single switch for live Clef-omni video emotion/tone analysis (flip to true to re-enable).
+export const is_advanced_video_emotion_analysis = false;
+
 // The call's address (the account is the workspace of the Cloudflare AI token).
 const clefUrl = () =>
   `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/cloudflare/${CLEF_MODEL}`;
@@ -119,9 +122,12 @@ export class ClefOmniClient {
   // The wait before the second try (a test sets a shorter one).
   sleepImpl: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  // Whether the account and token are set; without them perception is skipped.
+  // Defaults to the module switch; unit tests may override this instance field to test enabled calls.
+  enabled = is_advanced_video_emotion_analysis;
+
+  // Whether the feature switch, account, and token are all enabled; without them perception is skipped.
   isConfigured() {
-    return !!(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_AI_TOKEN);
+    return this.enabled && !!(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_AI_TOKEN);
   }
 
   // Asks the questions about one piece, in one call; the caller batches by MAX_QUESTIONS. Throws ClefError on a
