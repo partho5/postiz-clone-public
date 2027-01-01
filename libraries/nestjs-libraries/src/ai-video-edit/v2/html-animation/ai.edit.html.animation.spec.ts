@@ -3,6 +3,7 @@ import { EffectItem } from '../effects/ai.edit.effects';
 import { ActivityRow } from '../plan/ai.edit.abridge';
 import { SubtitleWord } from '../plan/ai.edit.transcript';
 import { AnswerError } from '../py/answer';
+import { pyRound } from '../py/format';
 import {
   HTML_ANIM_DEFAULT_FADE_MS,
   HTML_ANIM_FIRST_FREE_S,
@@ -707,6 +708,91 @@ const x = 1;`,
         status: 'dropped',
         reason_code: 'over_cap',
       });
+    });
+
+    it('rounds float timings consistently to ms so windows stay in [2000, 6000] and <= outputMs', () => {
+      const exactTail = parseHtmlAnimationDecisions(
+        JSON.stringify([
+          { time_range: '11.4806-13.48s', animation: 'Tail flow diagram' },
+        ]),
+        { durationS: 13.48, activity: [] }
+      );
+      expect(exactTail.jobs).toEqual([
+        {
+          index: 0,
+          start: 11.48,
+          end: 13.48,
+          duration_s: 2,
+          creative_direction: 'Tail flow diagram',
+          reason: 'html_animation',
+        },
+      ]);
+      expect(exactTail.slots[0]).toMatchObject({
+        start: 11.48,
+        end: 13.48,
+        duration_s: 2,
+        status: 'kept',
+        reason_code: null,
+      });
+      const tailStartMs = pyRound(exactTail.jobs[0].start * 1000);
+      const tailEndMs = pyRound(exactTail.jobs[0].end * 1000);
+      expect(tailEndMs - tailStartMs).toBe(2000);
+      expect(tailEndMs).toBeLessThanOrEqual(pyRound(13.48 * 1000));
+
+      const clampedToOutputMs = parseHtmlAnimationDecisions(
+        JSON.stringify([
+          { time_range: '11.48-14.0s', animation: 'Clamped to millisecond durationS' },
+        ]),
+        { durationS: 13.487, activity: [] }
+      );
+      expect(clampedToOutputMs.jobs).toHaveLength(1);
+      expect(pyRound(clampedToOutputMs.jobs[0].end * 1000)).toBe(13487);
+      expect(clampedToOutputMs.jobs[0].duration_s).toBe(2.01);
+
+      const roundedTooShort = parseHtmlAnimationDecisions(
+        JSON.stringify([
+          { time_range: '11.486-13.48s', animation: 'Drops to 1990ms after rounding' },
+        ]),
+        { durationS: 13.48, activity: [] }
+      );
+      expect(roundedTooShort.jobs).toEqual([]);
+      expect(roundedTooShort.slots[0]).toMatchObject({
+        status: 'dropped',
+        reason_code: 'too_short',
+      });
+    });
+
+    it('keeps boundary-adjacent rounded ranges without 1 ms overlap', () => {
+      const res = parseHtmlAnimationDecisions(
+        JSON.stringify([
+          { time_range: '11.4806-13.4804s', animation: 'First adjacent segment' },
+          { time_range: '13.4804-16.0s', animation: 'Second adjacent segment' },
+        ]),
+        { durationS: 20, activity: [] }
+      );
+
+      expect(res.jobs).toEqual([
+        {
+          index: 0,
+          start: 11.48,
+          end: 13.48,
+          duration_s: 2,
+          creative_direction: 'First adjacent segment',
+          reason: 'html_animation',
+        },
+        {
+          index: 1,
+          start: 13.48,
+          end: 16,
+          duration_s: 2.52,
+          creative_direction: 'Second adjacent segment',
+          reason: 'html_animation',
+        },
+      ]);
+      expect(res.slots.map((s) => s.status)).toEqual(['kept', 'kept']);
+      expect(pyRound(res.jobs[0].end * 1000)).toBeLessThanOrEqual(
+        pyRound(res.jobs[1].start * 1000)
+      );
     });
   });
 });

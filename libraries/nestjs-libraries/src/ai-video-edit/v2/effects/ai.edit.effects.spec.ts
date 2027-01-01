@@ -21,6 +21,7 @@ import {
   dropHtmlAnimations,
   dropPictures,
   effectsCachePrefix,
+  filterEffectsOffHtmlWindows,
   hydrateEffectLineIds,
   mergeEffects,
   momentRows,
@@ -794,5 +795,42 @@ describe('effects call: html_animation (Phase 2.5)', () => {
     expect(log.rows).toHaveLength(1);
     expect(log.rows[0].candidates[0].reason).toBe('html_animation_disabled');
     expect(JSON.stringify(log.rows)).not.toContain('Secret visual prompt');
+  });
+
+  it('filterEffectsOffHtmlWindows drops non-facecam overlapping effects while keeping facecam moves and non-overlapping effects', () => {
+    const registry = buildRegistry({ level: 'heavy' });
+    const facecamIds = registry.layers.get('facecam');
+    const log = new CandidatesLog();
+    const items: EffectItem[] = [
+      { effect_id: 'v_push_in', start: 4.5, end: 6.0 },
+      { effect_id: 'icon', start: 6.995, end: 8.2, visual: 'chart' },
+      { effect_id: 'f_dodge', start: 5.0, end: 6.5 },
+      { effect_id: 'v_spotlight', start: 8.0, end: 10.0 },
+      { effect_id: 'tr_whip', start: 1.5, end: 2.0 },
+      { effect_id: 'v_zoom_out' },
+    ];
+    const kept = filterEffectsOffHtmlWindows(
+      items,
+      [
+        [4.0, 7.0],
+        [10.0, 10.0],
+        [Number.NaN, 12.0],
+      ],
+      facecamIds,
+      log
+    );
+
+    expect(kept).toEqual([
+      { effect_id: 'f_dodge', start: 5.0, end: 6.5 },
+      { effect_id: 'v_spotlight', start: 8.0, end: 10.0 },
+      { effect_id: 'tr_whip', start: 1.5, end: 2.0 },
+      { effect_id: 'v_zoom_out' },
+    ]);
+    expect(log.rows).toHaveLength(2);
+    expect(log.rows.map((r) => [r.point, r.subject.effect_id, r.subject.index, r.candidates[0].reason])).toEqual([
+      ['effect_check', 'v_push_in', 1, 'on_activity'],
+      ['effect_check', 'icon', 2, 'on_activity'],
+    ]);
+    expect(filterEffectsOffHtmlWindows(items, [])).toBe(items);
   });
 });

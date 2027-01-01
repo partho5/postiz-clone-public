@@ -431,6 +431,49 @@ export const dropHtmlAnimations = (effects: EffectItem[], log?: CandidatesLog): 
     return keep;
   });
 
+// Drops non-facecam timed effects whose window overlaps any pre-planned HTML animation window.
+export const filterEffectsOffHtmlWindows = (
+  effects: EffectItem[],
+  windows: ReadonlyArray<readonly [number, number]>,
+  facecamIds?: ReadonlySet<string>,
+  log?: CandidatesLog
+): EffectItem[] => {
+  const htmlActivity: ActivityRow[] = validHtmlWindows(windows).map(
+    ([a, b]): ActivityRow => [a, b, 'html animation']
+  );
+  if (htmlActivity.length === 0) {
+    return effects;
+  }
+  return effects.filter((e, index) => {
+    if (!timed(e)) {
+      return true;
+    }
+    const isFacecam = typeof e.effect_id === 'string' && !!facecamIds?.has(e.effect_id);
+    if (isFacecam) {
+      return true;
+    }
+    const busy = activityOverlap(htmlActivity, e.start, e.end);
+    if (!busy) {
+      return true;
+    }
+    log?.add(() => ({
+      point: 'effect_check',
+      subject: effectSubject(e, { index: index + 1 }),
+      picked: null,
+      candidates: [
+        {
+          id: effectTag(e),
+          ok: false,
+          reason: 'on_activity',
+          detail: { activity_start: busy[0], activity_end: busy[1], activity: busy[2] },
+        },
+      ],
+      note: `overlaps the activity ${formatG(busy[0])}-${formatG(busy[1])} (${busy[2]})`,
+    }));
+    return false;
+  });
+};
+
 type HtmlAnimCheck =
   | { ok: true; item: Timed & { duration_s: number; creative_direction: string } }
   | { ok: false; code: string; why: string; detail?: { [key: string]: unknown } };

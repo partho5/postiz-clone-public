@@ -565,7 +565,6 @@ ${activityBlock}`;
 
 const JSON_FENCE_RE = /```(?:json)?\s*([\s\S]*?)```/gi;
 const TIME_RANGE_RE = /^\s*(-?\d+(?:\.\d+)?)\s*s?\s*[-–—]\s*(-?\d+(?:\.\d+)?)\s*s?\s*$/i;
-const MIN_DURATION_EPS = 1e-9;
 
 const tryParseJsonFromText = (text: string): { ok: true; value: unknown } | { ok: false } => {
   const trimmed = text.trim();
@@ -656,6 +655,8 @@ interface DecisionCandidate {
   index: number;
   start: number;
   end: number;
+  startMs: number;
+  endMs: number;
   duration_s: number;
   animation: string;
 }
@@ -671,6 +672,10 @@ export const parseHtmlAnimationDecisions = (
   }
 
   const durationValid = isFiniteNumber(ctx.durationS) && ctx.durationS > 0;
+  const outputMs = durationValid ? pyRound(ctx.durationS * 1000) : 0;
+  const minDurationMs = HTML_ANIM_MIN_DURATION_S * 1000;
+  const maxDurationMs = HTML_ANIM_MAX_DURATION_S * 1000;
+  const firstFreeMs = HTML_ANIM_FIRST_FREE_S * 1000;
   const activity = Array.isArray(ctx.activity) ? ctx.activity : [];
   const slots: HtmlAnimationDecisionSlot[] = [];
   const candidates: DecisionCandidate[] = [];
@@ -717,52 +722,70 @@ export const parseHtmlAnimationDecisions = (
       continue;
     }
 
-    if (start < HTML_ANIM_FIRST_FREE_S) {
+    const roundedStart = pyRound(start, 2);
+    const startMs = pyRound(roundedStart * 1000);
+
+    if (startMs < firstFreeMs) {
       drop('first_second_guard', start, rawEnd, pyRound(rawEnd - start, 2));
       continue;
     }
 
-    const maxEnd = pyRound(start + HTML_ANIM_MAX_DURATION_S, 6);
-    const clampedEnd = Math.min(rawEnd, ctx.durationS, maxEnd);
-    const durationS = pyRound(clampedEnd - start, 2);
+    const roundedMaxEnd = pyRound(roundedStart + HTML_ANIM_MAX_DURATION_S, 2);
+    let roundedEnd = pyRound(Math.min(rawEnd, ctx.durationS, roundedMaxEnd), 2);
+    let endMs = pyRound(roundedEnd * 1000);
 
-    if (clampedEnd - start + MIN_DURATION_EPS < HTML_ANIM_MIN_DURATION_S) {
-      drop('too_short', start, clampedEnd, durationS);
+    if (endMs > outputMs) {
+      endMs = outputMs;
+      roundedEnd = endMs / 1000;
+    }
+
+    if (endMs - startMs > maxDurationMs) {
+      endMs = startMs + maxDurationMs;
+      roundedEnd = endMs / 1000;
+    }
+
+    const windowMs = endMs - startMs;
+    const durationS = pyRound(windowMs / 1000, 2);
+
+    if (windowMs < minDurationMs) {
+      drop('too_short', roundedStart, roundedEnd, durationS);
       continue;
     }
 
     const onActivity = activity.some(
-      ([x, y]) => start < y + 0.01 && x - 0.01 < clampedEnd
+      ([x, y]) => roundedStart < y + 0.01 && x - 0.01 < roundedEnd
     );
     if (onActivity) {
-      drop('on_activity', start, clampedEnd, durationS);
+      drop('on_activity', roundedStart, roundedEnd, durationS);
       continue;
     }
 
     slots.push({
       time_range: timeRange,
       animation,
-      start,
-      end: clampedEnd,
+      start: roundedStart,
+      end: roundedEnd,
       duration_s: durationS,
       status: 'kept',
       reason_code: null,
     });
     candidates.push({
       index,
-      start,
-      end: clampedEnd,
+      start: roundedStart,
+      end: roundedEnd,
+      startMs,
+      endMs,
       duration_s: durationS,
       animation,
     });
   }
 
-  candidates.sort((a, b) => a.start - b.start || a.index - b.index);
+  candidates.sort((a, b) => a.startMs - b.startMs || a.index - b.index);
 
   const jobs: HtmlAnimationJob[] = [];
+  let prevEndMs = -Infinity;
   for (const candidate of candidates) {
-    const prev = jobs[jobs.length - 1];
-    if (prev && candidate.start < prev.end) {
+    if (candidate.startMs < prevEndMs) {
       slots[candidate.index].status = 'dropped';
       slots[candidate.index].reason_code = 'overlap';
       continue;
@@ -772,6 +795,7 @@ export const parseHtmlAnimationDecisions = (
       slots[candidate.index].reason_code = 'over_cap';
       continue;
     }
+    prevEndMs = candidate.endMs;
     jobs.push({
       index: candidate.index,
       start: candidate.start,

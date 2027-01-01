@@ -1068,6 +1068,80 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       expect(JSON.stringify(traced(off))).not.toContain(secretDirection);
     });
 
+    it('filters non-facecam plain effects overlapping decided htmlAnimationWindows before saving plan_effects', async () => {
+      const answer = JSON.stringify({
+        effects: [
+          { script_reference: 'x', effect_id: 'tr_whip', anchor: 'x', start: 4.5, end: 4.7, visual: null },
+          { script_reference: 'x', effect_id: 'v_push_in', anchor: 'x', start: 5.0, end: 7.0, visual: null },
+          { script_reference: 'x', effect_id: 'f_step_aside', anchor: 'x', start: 4.2, end: 5.8, visual: null },
+          { script_reference: 'x', effect_id: 'tr_flash_cut', anchor: 'x', start: 9.0, end: 9.2, visual: null },
+        ],
+      });
+      const h = build({
+        level: 'heavy',
+        request: {
+          activity_map: [],
+          facecam_track: [],
+          switches: { html_animations: true },
+          capabilities: { effects: ['html_animation', 'tr_whip', 'v_push_in', 'f_step_aside', 'tr_flash_cut'] },
+        },
+        answer,
+      });
+      withInputs(h, 'newest', false);
+      h.rows.push({
+        editId: EDIT,
+        stage: 'plan_html_animation_decision',
+        taskId: '',
+        request: {},
+        answer: {
+          jobs: [{ index: 0, start: 4, end: 6, duration_s: 2, creative_direction: 'Visual demo' }],
+          slots: [],
+          rawCount: 1,
+        },
+      });
+
+      await h.service.planEffects(EDIT);
+
+      const savedEffects = (effectsRow(h)!.answer as any).effects;
+      expect(savedEffects.map((e: any) => e.effect_id)).toEqual(['f_step_aside', 'tr_flash_cut']);
+      const candidates = traced(h).find((t: any) => t.payload?.decision === 'candidates')?.payload?.rows ?? [];
+      expect(
+        candidates.filter((r: any) => r.candidates?.[0]?.reason === 'on_activity' && r.candidates?.[0]?.detail?.activity === 'html animation')
+      ).toHaveLength(2);
+    });
+
+    it('preserves sanitized html_animation items when plan_html_animation_decision is absent (v2.0.2 in-flight compatibility)', async () => {
+      const secretDirection = 'In-flight v2.0.2 chart';
+      const answer = JSON.stringify({
+        effects: [
+          {
+            script_reference: 'x',
+            effect_id: 'html_animation',
+            anchor: 'x',
+            start: 4,
+            end: 7,
+            duration_s: 3,
+            creative_direction: secretDirection,
+            reason: 'chart',
+          },
+          { script_reference: 'x', effect_id: 'tr_whip', anchor: 'x', start: 9, end: 9.2, visual: null },
+        ],
+      });
+      const h = build({
+        level: 'heavy',
+        request: { activity_map: [], facecam_track: [], switches: { html_animations: true }, capabilities: { effects: ['html_animation', 'tr_whip'] } },
+        answer,
+      });
+      withInputs(h, 'newest', false);
+
+      await h.service.planEffects(EDIT);
+
+      const savedEffects = (effectsRow(h)!.answer as any).effects;
+      expect(savedEffects.map((e: any) => e.effect_id)).toEqual(['html_animation', 'tr_whip']);
+      expect(savedEffects[0]).toMatchObject({ effect_id: 'html_animation', start: 4, end: 7, duration_s: 3 });
+      expect(JSON.stringify(traced(h))).not.toContain(secretDirection);
+    });
+
     it('traces the candidates of the merge and the check (TSD-04): one row per Clef item and per problem; the stage row carries none', async () => {
       const f = effectsFixture('reference');
       const h = build({ answerFor: answersOf('reference') });
@@ -1905,6 +1979,56 @@ describe('ai.video-editing flow v2: workflow steps', () => {
       await gateOff.service.planBuild(EDIT);
       expect(gateOff.stages.find).not.toHaveBeenCalledWith(EDIT, 'plan_html_animations', '');
       expect((buildRow(gateOff)!.answer as any).plan).toEqual(baselinePlan);
+    });
+
+    it('inserts a valid v_push_in fallback when plan_html_animation_decision has a slot dropped by plan_html_animations and passes checkGates', async () => {
+      const gateOnRequest = {
+        activity_map: [],
+        facecam_track: [],
+        switches: { html_animations: true },
+        capabilities: { effects: ['html_animation'] },
+      };
+      const h = build({ level: 'heavy', request: gateOnRequest });
+      withRows(h, 'reference');
+      h.rows.push(
+        {
+          editId: EDIT,
+          stage: 'plan_html_animation_decision',
+          taskId: '',
+          request: {},
+          answer: {
+            jobs: [{ index: 0, start: 8, end: 11, duration_s: 3, creative_direction: 'Dropped animation slot' }],
+            slots: [],
+            rawCount: 1,
+          },
+        },
+        {
+          editId: EDIT,
+          stage: 'plan_html_animations',
+          taskId: '',
+          request: {},
+          answer: { animations: [], requested: 1, placed: 0, retried: 1, dropped: 1 },
+        }
+      );
+
+      await h.service.planBuild(EDIT);
+      const builtPlan = (buildRow(h)!.answer as any).plan;
+      expect(builtPlan.items).toContainEqual(
+        expect.objectContaining({
+          layer: 'video',
+          effect: 'v_push_in',
+          target: 'full_frame',
+          start_ms: 8000,
+          end_ms: 11000,
+          params: { scale_to: 1.08, ease: 'out_cubic', curve: 'smooth' },
+          reason: 'html_animation_fallback',
+        })
+      );
+      expect(builtPlan.items.map((it: any) => it.id)).toEqual(builtPlan.items.map((_: any, idx: number) => `e${idx + 1}`));
+
+      await h.service.checkGates(EDIT);
+      const gates = traced(h).find((t: any) => t.step === 'gates' && t.kind === 'output');
+      expect(gates).toMatchObject({ ok: true, payload: expect.objectContaining({ decision: 'gates_passed', fails: [] }) });
     });
   });
 

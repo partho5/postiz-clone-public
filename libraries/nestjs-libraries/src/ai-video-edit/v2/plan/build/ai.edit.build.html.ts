@@ -3,12 +3,13 @@
 // text (including `x_pop`) and icon items are dropped; facecam, captions (`c_*`), sound/audio and any unexpected upstream
 // `b_roll` items are left untouched (so the layout gate catches any unexpected `b_roll` collision without a tie-breaker).
 // Never logs customer scripts or `creative_direction` text.
-import { ContractEffect } from '../../data/contract.mirror';
+import { CONTRACT_MIRROR, ContractEffect } from '../../data/contract.mirror';
 import {
   HTML_ANIM_DEFAULT_FADE_MS,
   HTML_ANIM_MAX_DURATION_S,
   HTML_ANIM_MIN_DURATION_S,
 } from '../../html-animation/ai.edit.html.animation';
+import { EFFECT_FIRST_FREE_S } from '../../layout/ai.edit.layout.constants';
 import { formatFixed, pyRound } from '../../py/format';
 import { head } from './ai.edit.build.guards';
 import { FateTable, Placement, PlanItem, SmoothRow } from './ai.edit.build.types';
@@ -206,4 +207,130 @@ export const placeHtmlAnimations = (
     windows.push([a, b]);
     log.push(`html_animation ${sec2(a)}-${sec2(b)} s: placed asset ${assetId}`);
   }
+};
+
+export interface HtmlAnimationSlotWindow {
+  start_ms: number;
+  end_ms: number;
+}
+
+interface FallbackEffectSpec {
+  id: 'v_push_in' | 'l_film_grain';
+  minMs: number;
+  maxMs: number;
+  maxPerVideo: number;
+  cooldownMs: number;
+  params: { [name: string]: unknown };
+}
+
+const FALLBACK_CONFLICTS_WITH: ReadonlySet<string> = new Set(['video', 'transition']);
+const FALLBACK_REASON = 'html_animation_fallback';
+
+const contractEntry = (id: string): ContractEffect | undefined => CONTRACT_MIRROR.effects.find((e) => e.id === id);
+
+const FALLBACK_SPECS: readonly FallbackEffectSpec[] = [
+  (() => {
+    const entry = contractEntry('v_push_in');
+    return {
+      id: 'v_push_in',
+      minMs: entry?.smooth_duration_ms?.[0] ?? 2000,
+      maxMs: entry?.smooth_duration_ms?.[1] ?? 4000,
+      maxPerVideo: entry?.max_per_video ?? 3,
+      cooldownMs: entry?.cooldown_ms ?? 8000,
+      params: { ...(entry?.default_params ?? { scale_to: 1.08, ease: 'out_cubic' }), curve: 'smooth' },
+    };
+  })(),
+  (() => {
+    const entry = contractEntry('l_film_grain');
+    return {
+      id: 'l_film_grain',
+      minMs: entry?.min_duration_ms ?? 400,
+      maxMs: entry?.max_duration_ms ?? 2000,
+      maxPerVideo: entry?.max_per_video ?? 2,
+      cooldownMs: entry?.cooldown_ms ?? 10000,
+      params: { ...(entry?.default_params ?? { intensity: 0.12 }) },
+    };
+  })(),
+];
+
+/**
+ * Inserts non-overlapping fallback motion/look items (`v_push_in`, or `l_film_grain` when `v_push_in` is at cap/cooldown)
+ * into decided HTML-animation windows that had no animation placed, preventing dead stretches.
+ */
+export const placeFallbackForMissingHtmlAnimations = (
+  plan: { items: PlanItem[] },
+  missingSlots: readonly HtmlAnimationSlotWindow[] | null | undefined,
+  outputMs: number,
+  log: string[]
+): number => {
+  if (!missingSlots?.length || !Number.isFinite(outputMs) || outputMs <= 0) {
+    return 0;
+  }
+  const firstFreeMs = pyRound(EFFECT_FIRST_FREE_S * 1000);
+  const boundOutMs = pyRound(outputMs);
+  const sorted = [...missingSlots].sort(
+    (x, y) => numOrInf(x?.start_ms) - numOrInf(y?.start_ms) || numOrInf(x?.end_ms) - numOrInf(y?.end_ms)
+  );
+  let inserted = 0;
+
+  for (const slot of sorted) {
+    if (!slot || !Number.isFinite(slot.start_ms) || !Number.isFinite(slot.end_ms)) {
+      log.push('html_animation fallback: invalid slot timing, skipped');
+      continue;
+    }
+    const startMs = Math.max(firstFreeMs, pyRound(slot.start_ms));
+    const slotEnd = Math.min(boundOutMs, pyRound(slot.end_ms));
+    if (slotEnd <= startMs) {
+      log.push(`html_animation ${sec2(slot.start_ms)}-${sec2(slot.end_ms)} s: missing asset, fallback skipped (outside valid bounds)`);
+      continue;
+    }
+
+    let placed = false;
+    let skipReason = 'no_candidate';
+    for (const spec of FALLBACK_SPECS) {
+      const endMs = Math.min(slotEnd, startMs + spec.maxMs);
+      if (endMs - startMs < spec.minMs) {
+        skipReason = `${spec.id} duration ${endMs - startMs} ms below ${spec.minMs} ms`;
+        continue;
+      }
+      const same = plan.items.filter((it) => it.effect === spec.id);
+      if (same.length >= spec.maxPerVideo) {
+        skipReason = `${spec.id} at cap (${spec.maxPerVideo})`;
+        continue;
+      }
+      if (same.some((it) => startMs - it.end_ms < spec.cooldownMs && it.start_ms - endMs < spec.cooldownMs)) {
+        skipReason = `${spec.id} within ${spec.cooldownMs} ms cooldown`;
+        continue;
+      }
+      if (plan.items.some((it) => FALLBACK_CONFLICTS_WITH.has(it.layer) && it.start_ms < endMs && startMs < it.end_ms)) {
+        skipReason = `${spec.id} overlaps video/transition item`;
+        continue;
+      }
+      plan.items.push({
+        id: '',
+        layer: 'video',
+        effect: spec.id,
+        target: 'full_frame',
+        start_ms: startMs,
+        end_ms: endMs,
+        params: { ...spec.params },
+        reason: FALLBACK_REASON,
+      });
+      log.push(`html_animation ${sec2(startMs)}-${sec2(slotEnd)} s: missing asset, placed ${spec.id} fallback (${sec2(startMs)}-${sec2(endMs)} s)`);
+      inserted += 1;
+      placed = true;
+      break;
+    }
+    if (!placed) {
+      log.push(`html_animation ${sec2(startMs)}-${sec2(slotEnd)} s: missing asset, fallback skipped (${skipReason})`);
+    }
+  }
+
+  if (inserted > 0) {
+    plan.items.sort((x, y) => x.start_ms - y.start_ms);
+    plan.items.forEach((it, k) => {
+      it.id = `e${k + 1}`;
+    });
+  }
+  return inserted;
 };

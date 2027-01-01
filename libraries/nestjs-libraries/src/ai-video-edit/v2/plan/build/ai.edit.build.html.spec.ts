@@ -6,6 +6,7 @@ import {
   HTML_ANIM_DROP_WHY,
   HtmlAnimationContext,
   PlacedHtmlAnimation,
+  placeFallbackForMissingHtmlAnimations,
   placeHtmlAnimations,
 } from './ai.edit.build.html';
 import { BuildCuts } from './ai.edit.build.finish';
@@ -503,5 +504,109 @@ describe('placeHtmlAnimations & PlanBuild integration', () => {
     expect(built.plan.items).toHaveLength(1);
     expect(built.plan.items[0].params.asset).toBe(anim.assetId);
     expect(built.plan.assets).toHaveLength(1);
+  });
+
+  describe('placeFallbackForMissingHtmlAnimations', () => {
+    const baseItem = (overrides: Partial<PlanItem>): PlanItem => ({
+      id: 'e1',
+      layer: 'video',
+      effect: 'v_punch_in',
+      target: 'full_frame',
+      start_ms: 2000,
+      end_ms: 3000,
+      params: {},
+      ...overrides,
+    });
+
+    it('inserts clamped v_push_in fallback, sorts items, re-numbers e1..eN, and logs', () => {
+      const plan = {
+        items: [
+          baseItem({ id: 'e1', layer: 'text', effect: 'x_pop', target: 'overlay', start_ms: 1500, end_ms: 2500 }),
+          baseItem({ id: 'e2', layer: 'video', effect: 'v_reframe', start_ms: 15000, end_ms: 18000 }),
+        ],
+      };
+      const log: string[] = [];
+      const inserted = placeFallbackForMissingHtmlAnimations(
+        plan,
+        [{ start_ms: 4000, end_ms: 9500 }],
+        20000,
+        log
+      );
+      expect(inserted).toBe(1);
+      expect(plan.items.map((it) => [it.id, it.effect, it.start_ms, it.end_ms])).toEqual([
+        ['e1', 'x_pop', 1500, 2500],
+        ['e2', 'v_push_in', 4000, 8000],
+        ['e3', 'v_reframe', 15000, 18000],
+      ]);
+      expect(plan.items[1]).toMatchObject({
+        layer: 'video',
+        effect: 'v_push_in',
+        target: 'full_frame',
+        params: { scale_to: 1.08, ease: 'out_cubic', curve: 'smooth' },
+        reason: 'html_animation_fallback',
+      });
+      expect(log.some((l) => l.includes('placed v_push_in fallback'))).toBe(true);
+    });
+
+    it('falls back to l_film_grain when v_push_in is at cap or within cooldown, and skips when both are exhausted', () => {
+      const plan = {
+        items: [
+          baseItem({ id: 'e1', effect: 'v_push_in', start_ms: 2000, end_ms: 4500 }),
+          baseItem({ id: 'e2', effect: 'v_push_in', start_ms: 13000, end_ms: 15500 }),
+          baseItem({ id: 'e3', effect: 'v_push_in', start_ms: 24000, end_ms: 26500 }),
+        ],
+      };
+      const log: string[] = [];
+      const inserted = placeFallbackForMissingHtmlAnimations(
+        plan,
+        [
+          { start_ms: 6000, end_ms: 9000 },
+          { start_ms: 18000, end_ms: 21000 },
+          { start_ms: 30000, end_ms: 33000 },
+        ],
+        40000,
+        log
+      );
+      expect(inserted).toBe(2);
+      const grains = plan.items.filter((it) => it.effect === 'l_film_grain');
+      expect(grains).toHaveLength(2);
+      expect(grains.map((g) => [g.start_ms, g.end_ms])).toEqual([
+        [6000, 8000],
+        [18000, 20000],
+      ]);
+      expect(grains[0]).toMatchObject({
+        layer: 'video',
+        target: 'full_frame',
+        params: { intensity: 0.12 },
+        reason: 'html_animation_fallback',
+      });
+      expect(log.some((l) => l.includes('fallback skipped'))).toBe(true);
+    });
+
+    it('clamps start_ms >= 1000, falls back to l_film_grain if shortened below 2000 ms, and skips overlapping video/transition items', () => {
+      const plan = {
+        items: [
+          baseItem({ id: 'e1', layer: 'video', effect: 'b_roll', start_ms: 8000, end_ms: 11000 }),
+          baseItem({ id: 'e2', layer: 'transition', effect: 'tr_whip', start_ms: 14500, end_ms: 14700 }),
+        ],
+      };
+      const log: string[] = [];
+      const inserted = placeFallbackForMissingHtmlAnimations(
+        plan,
+        [
+          { start_ms: 0, end_ms: 2500 }, // clamped to 1000..2500 (1500 ms -> l_film_grain)
+          { start_ms: 9000, end_ms: 12000 }, // overlaps b_roll
+          { start_ms: 14000, end_ms: 16500 }, // overlaps tr_whip
+        ],
+        20000,
+        log
+      );
+      expect(inserted).toBe(1);
+      expect(plan.items.map((it) => [it.id, it.effect, it.start_ms, it.end_ms])).toEqual([
+        ['e1', 'l_film_grain', 1000, 2500],
+        ['e2', 'b_roll', 8000, 11000],
+        ['e3', 'tr_whip', 14500, 14700],
+      ]);
+    });
   });
 });

@@ -24,10 +24,12 @@ import {
   dropHtmlAnimations,
   dropPictures,
   effectsCachePrefix,
+  filterEffectsOffHtmlWindows,
   hydrateEffectLineIds,
   mergeEffects,
   parseEffects,
   parsePlainEffects,
+  sanitizeHtmlAnimations,
 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/effects/ai.edit.effects';
 import {
   MIDDLE_MIN_MS,
@@ -77,7 +79,7 @@ import {
   parseHtmlAnimationDecisions,
   validateAnimationHtml,
 } from '@gitroom/nestjs-libraries/ai-video-edit/v2/html-animation/ai.edit.html.animation';
-import { PlacedHtmlAnimation } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/build/ai.edit.build.html';
+import { PlacedHtmlAnimation, placeFallbackForMissingHtmlAnimations } from '@gitroom/nestjs-libraries/ai-video-edit/v2/plan/build/ai.edit.build.html';
 import { EditAssetsService } from '@gitroom/nestjs-libraries/ai-video-edit/assets/edit.assets.service';
 import { MUSE_CHAT_DEFAULT_MODEL, MuseEmptyContentError } from '@gitroom/nestjs-libraries/muse/muse.chat.service';
 import { PyRandom } from '@gitroom/nestjs-libraries/ai-video-edit/v2/py/random';
@@ -784,7 +786,14 @@ export class AiVideoEditFlowService {
       const candidatesLog = new CandidatesLog();
       const merged = clefItems ? mergeEffects(plain, clefItems, built.spans, built.context, built.mood, transcriptText, candidatesLog) : null;
       const withPictures = registry.allowed.has('icon') ? (merged?.merged ?? plain) : dropPictures(merged?.merged ?? plain, candidatesLog);
-      const kept = dropHtmlAnimations(withPictures, candidatesLog);
+      const afterHtml =
+        htmlAnimation && !decided.hasStage
+          ? sanitizeHtmlAnimations(withPictures, built.context, candidatesLog)
+          : dropHtmlAnimations(withPictures, candidatesLog);
+      const kept =
+        decided.hasStage && htmlAnimationWindows.length
+          ? filterEffectsOffHtmlWindows(afterHtml, htmlAnimationWindows, new Set(registry.layers.get('facecam')?.keys()), candidatesLog)
+          : afterHtml;
       const problems = checkEffects(kept, built.context, candidatesLog);
       await this._stages.put({
         editId,
@@ -1313,11 +1322,12 @@ export class AiVideoEditFlowService {
       const registry = this.registryOf(edit);
       // no pictures row (Basic, or the pictures are off): no picture has an asset; no B-roll row: no clip
       const pictures = picturesStateOf((await this._stages.find(editId, 'plan_pictures', ''))?.answer);
-      const rawHtmlAnimations = htmlAnimationEnabled({
+      const htmlOn = htmlAnimationEnabled({
         level: edit.level,
         switches: request.switches,
         capabilities: request.capabilities,
-      })
+      });
+      const rawHtmlAnimations = htmlOn
         ? ((await this._stages.find(editId, 'plan_html_animations', ''))?.answer as { animations?: unknown } | null | undefined)?.animations
         : undefined;
       const htmlAnimations = Array.isArray(rawHtmlAnimations) ? (rawHtmlAnimations as PlacedHtmlAnimation[]) : [];
@@ -1339,6 +1349,18 @@ export class AiVideoEditFlowService {
         undefined,
         candidatesLog
       );
+      if (htmlOn) {
+        const decided = await this.decidedHtmlAnimationJobs(editId, inputs.output_ms);
+        const missingSlots = decided.jobs
+          .map((job) => ({ start_ms: pyRound(job.start * 1000), end_ms: pyRound(job.end * 1000) }))
+          .filter(
+            ({ start_ms, end_ms }) =>
+              !htmlAnimations.some((a) => Number.isFinite(a?.start_ms) && Number.isFinite(a?.end_ms) && a.start_ms < end_ms && start_ms < a.end_ms)
+          );
+        if (missingSlots.length) {
+          placeFallbackForMissingHtmlAnimations(built.plan, missingSlots, inputs.output_ms, built.log);
+        }
+      }
       await this._stages.put({
         editId,
         stage: 'plan_build',
